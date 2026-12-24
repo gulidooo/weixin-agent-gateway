@@ -20,7 +20,7 @@ export default {
  async fetch(request:Request,env:{ACCOUNTS:DurableObjectNamespace<TestAccount>}) {
   const stub=env.ACCOUNTS.getByName('test');
   const path=new URL(request.url).pathname;
-  const data=request.method==='POST'?await request.json() as {id?:string;text?:string;imageBase64?:string;index?:number}:{};
+  const data=request.method==='POST'?await request.json() as any:{};
   try{
    let value:unknown;
    switch(path){
@@ -39,6 +39,10 @@ export default {
     case '/start':value=await stub.startLogin();break;
     case '/diagnostics':value=await stub.getCallbackDiagnostics();break;
     case '/inspect':value=await stub.inspect();break;
+    case '/ctx-get':value=await stub.ctxGet(data);break;
+    case '/ctx-append':value=await stub.ctxAppend(data);break;
+    case '/ctx-search':value=await stub.ctxSearch(data);break;
+    case '/ctx-compact':value=await stub.ctxCompact(data);break;
     default:return new Response('not found',{status:404});
    }
    return Response.json(value);
