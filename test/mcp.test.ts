@@ -184,3 +184,43 @@ test('native file tool advertises only when enabled and accepts an exact 1 MB de
  assert.equal((await handleMcp(req(call('wechat_reply_file',valid)),implementation)).status,200);
  assert.deepEqual(calls,[['389','test.zip',valid.fileBase64]]);
 });
+
+test('Context MCP tools (ctx_get, ctx_append, ctx_search, ctx_compact) are advertised alongside all 8 wechat_* tools and validate params', async () => {
+  const ctxCalls: Array<{ name: string; params: unknown }> = [];
+  const { implementation } = backend();
+  const fullBackend: McpBackend = {
+    ...implementation,
+    getAttachment: async () => ({ kind: 'image' as const, mimeType: 'image/png', name: 'a.png', size: 1, base64: 'AQ==' }),
+    replyImage: async () => ({ status: 'sent' }),
+    replyFile: async () => ({ status: 'sent' }),
+    ctxGet: async (p) => { ctxCalls.push({ name: 'ctx_get', params: p }); return { session: { id: 'default', name: 'default', summary: '' }, entries: [] }; },
+    ctxAppend: async (p) => { ctxCalls.push({ name: 'ctx_append', params: p }); return { id: 1, deduplicated: false }; },
+    ctxSearch: async (p) => { ctxCalls.push({ name: 'ctx_search', params: p }); return { query: '五粮液', matches: [] }; },
+    ctxCompact: async (p) => { ctxCalls.push({ name: 'ctx_compact', params: p }); return { compacted_now: 3, remaining_uncompacted: 12 }; },
+  };
+  const invoke = async (payload: unknown) => JSON.parse(await (await handleMcp(req(payload), fullBackend)).text());
+
+  // tools/list returns all 8 wechat_* + 4 ctx_* = 12 tools
+  const listBody = await invoke({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const names = listBody.result.tools.map((t: { name: string }) => t.name);
+  for (const expected of [
+    'wechat_status', 'wechat_receive', 'wechat_reply', 'wechat_get_attachment',
+    'wechat_reply_image', 'wechat_reply_file', 'wechat_push', 'wechat_disconnect',
+    'ctx_get', 'ctx_append', 'ctx_search', 'ctx_compact',
+  ]) {
+    assert.ok(names.includes(expected), 'missing tool: ' + expected);
+  }
+  assert.equal(names.length, 12);
+
+  // Valid calls
+  assert.equal((await invoke(call('ctx_get', { limit: 15 }))).result.isError, false);
+  assert.equal((await invoke(call('ctx_append', { role: 'user', content: '五粮液持仓' }))).result.isError, false);
+  assert.equal((await invoke(call('ctx_search', { query: '五粮液', limit: 5 }))).result.isError, false);
+  assert.equal((await invoke(call('ctx_compact', { summary: '重点摘要', keep_recent: 10 }))).result.isError, false);
+  assert.equal(ctxCalls.length, 4);
+
+  // Invalid arguments rejected with -32602
+  assert.equal((await invoke(call('ctx_append', { role: 'invalid', content: 'hi' }))).error.code, -32602);
+  assert.equal((await invoke(call('ctx_search', { query: '   ' }))).error.code, -32602);
+  assert.equal((await invoke(call('ctx_compact', { summary: 'ok', keep_recent: -1 }))).error.code, -32602);
+});

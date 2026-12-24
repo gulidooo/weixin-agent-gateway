@@ -9,6 +9,7 @@ import { WeixinClient, WeixinError, validateWeixinBaseUrl } from './weixin';
 import {CREATE_GROK_OUTBOX,GROK_MAX_ATTEMPTS,GROK_RETENTION_MS,backoffMs} from './grok-webhook';
 import {buildNormalizedBurstEvent,buildNormalizedTestEvent,postWebhook,resolveWebhookTargets} from './webhook-adapter';
 import {SessionStore} from './session-store';
+import {ContextStore,type ContextRole} from './context-store';
 import {executeGatewayCommand,parseGatewayCommand} from './command-router';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
@@ -39,8 +40,11 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_GROK_BURST);
   this.ensureOutboxTargetColumn();
   this.sessions().init();
+  this.context().init();
  }
+ private _context?: ContextStore;
  private sessions() { return new SessionStore(this.ctx.storage.sql); }
+ private context() { return (this._context ??= new ContextStore(this.ctx.storage.sql)); }
  private ensureOutboxTargetColumn() {
   try{this.ctx.storage.sql.exec("ALTER TABLE grok_outbox ADD COLUMN target TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
  }
@@ -234,6 +238,7 @@ export class WeixinAccount extends DurableObject<Env> {
       if(inserted.length){
        batch.inserted++;
        if(attachments.length)this.ctx.storage.sql.exec('INSERT INTO attachments VALUES (?,?,?)',msg.message_id,JSON.stringify(attachments),now+ATTACHMENT_TTL_MS);
+       try{const activeSession=this.sessions().getActiveSession(now);this.context().append({sessionId:activeSession.id,role:'user',content:visible,messageId:msg.message_id,now});}catch{/* Context capture must never block ingestion. */}
        events.enqueue({messageId:msg.message_id,senderId:msg.from_user_id,text:visible},now);
        // Only bound-owner messages reach this point. The webhook is queued durably here and
        // delivered after the poll commits, so a failing endpoint can never block ingestion.
@@ -369,7 +374,11 @@ export class WeixinAccount extends DurableObject<Env> {
  }
  async reply(messageId:string,text:string) {
   if(!text.trim() || text.length>4000 || text.includes('\u0000'))throw new Error('Invalid reply');
-  return this.sendReply(messageId,text,(client,b,row,clientId)=>client.sendText({toUserId:row.sender,text,contextToken:row.context,clientId}));
+  const res=await this.sendReply(messageId,text,(client,b,row,clientId)=>client.sendText({toUserId:row.sender,text,contextToken:row.context,clientId}));
+  if(res.status==='sent'&&!('duplicateSuppressed' in res&&res.duplicateSuppressed)){
+   try{this.context().append({role:'assistant',content:text,now:Date.now()});}catch{/* Best-effort context capture. */}
+  }
+  return res;
  }
  async replyImage(messageId:string,imageBase64:string,oauthGrant?:string) {
   const image=decodeOutboundImage(imageBase64);
@@ -495,9 +504,22 @@ export class WeixinAccount extends DurableObject<Env> {
       :'WeChat rejected the send (ret=-2), usually a burst or per-window message quota (about 10 pushes per owner message). Do not retry immediately; wait, or ask the owner to send a message first.'};
    }
    this.ctx.storage.sql.exec("UPDATE pushes SET state=? WHERE id=? AND client_id=? AND state='sending'",sent?'sent':'uncertain',id,clientId);
+   if(sent){try{this.context().append({role:'assistant',content:text,messageId:'push:'+id,now:Date.now()});}catch{/* Best-effort context capture. */}}
    await this.ctx.storage.sync();
    return sent?{status:'sent'}:{status:'outcome_unknown',retryAllowed:false};
   });
+ }
+ async ctxGet(params?:{session_id?:string;limit?:number}) {
+  return this.context().get({sessionId:params?.session_id,limit:params?.limit});
+ }
+ async ctxAppend(params:{role:ContextRole;content:string;session_id?:string;message_id?:string}) {
+  return this.context().append({role:params.role,content:params.content,sessionId:params.session_id,messageId:params.message_id});
+ }
+ async ctxSearch(params:{query:string;session_id?:string;limit?:number}) {
+  return this.context().search({query:params.query,sessionId:params.session_id,limit:params.limit});
+ }
+ async ctxCompact(params:{summary:string;session_id?:string;keep_recent?:number}) {
+  return this.context().compact({summary:params.summary,sessionId:params.session_id,keepRecent:params.keep_recent});
  }
  async disconnect() {
   return this.ctx.blockConcurrencyWhile(async()=>{
@@ -513,6 +535,8 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
    this.ensureOutboxTargetColumn();
    this.sessions().init();
+   this._context=new ContextStore(this.ctx.storage.sql);
+   this._context.init();
    return {connected:false};
   });
  }

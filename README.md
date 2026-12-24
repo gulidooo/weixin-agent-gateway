@@ -80,6 +80,21 @@ Pure text commands (without attachments) are executed directly in the Durable Ob
 
 ---
 
+## Context MCP Tools & FTS5 Search
+
+All 8 original `wechat_*` MCP tools remain 100% intact, alongside 4 standard Context MCP tools backed by DO SQLite (`context_entries` + FTS5 `context_fts` with CJK-friendly substring fallback):
+
+| MCP Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `ctx_get` | `{ session_id?, limit? }` | Read active (or specified) session metadata, rolling `summary`, and recent non-compacted entries (default 20) |
+| `ctx_append` | `{ role, content, session_id?, message_id? }` | Append an entry to a session and index it in FTS5 (deduplicates on `session_id + role + message_id`) |
+| `ctx_search` | `{ query, session_id?, limit? }` | Full-text search across all sessions (including archived & compacted entries), supporting Chinese (1–2 char & 3+ char) and English queries |
+| `ctx_compact` | `{ summary, session_id?, keep_recent? }` | Persist a rolling summary on the session and mark entries older than `keep_recent` (default 12) as compacted while keeping them searchable |
+
+Inbound owner messages and outbound `wechat_reply` / `wechat_push` text replies are automatically captured into the active session's `context_entries` and indexed in FTS5.
+
+---
+
 ## Configuration Guide
 
 ### 1. Backward-Compatible Grok Bot Mode (Default)

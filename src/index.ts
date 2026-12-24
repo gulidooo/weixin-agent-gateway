@@ -23,7 +23,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  const account=env.ACCOUNTS.getByName('self-hosted-owner');
  try {
   if(url.pathname==='/mcp')return handleMcp(request,{
-   status:()=>account.status(),receive:(seconds)=>account.receive(seconds),reply:(id,text)=>account.reply(id,text),getAttachment:(id,index)=>account.getAttachment(id,index,grant?.id),replyImage:(id,base64)=>account.replyImage(id,base64,grant?.id),replyFile:(id,name,b64)=>account.replyFile(id,name,b64,grant?.id),push:(id,text)=>account.push(id,text,grant?.id),disconnect:()=>account.disconnect(),
+   status:()=>account.status(),receive:(seconds)=>account.receive(seconds),reply:(id,text)=>account.reply(id,text),getAttachment:(id,index)=>account.getAttachment(id,index,grant?.id),replyImage:(id,base64)=>account.replyImage(id,base64,grant?.id),replyFile:(id,name,b64)=>account.replyFile(id,name,b64,grant?.id),push:(id,text)=>account.push(id,text,grant?.id),disconnect:()=>account.disconnect(),ctxGet:(p)=>account.ctxGet(p),ctxAppend:(p)=>account.ctxAppend(p),ctxSearch:(p)=>account.ctxSearch(p),ctxCompact:(p)=>account.ctxCompact(p),
    eventsEnabled:env.EVENTS_DISCOVERY_ENABLED==='true'||!!env.CALLBACK_HOSTS?.trim(),subscribe:async(p)=>{
     const hostname=new URL(p.delivery.url).hostname;
     // Structured, host-only onboarding signal remains available during DO rollout.

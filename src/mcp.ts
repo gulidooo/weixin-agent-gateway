@@ -25,6 +25,10 @@ export interface McpBackend {
   eventsEnabled?: boolean;
   subscribe?(params: EventSubscribeParams): Promise<EventSubscriptionResult>;
   unsubscribe?(params: EventUnsubscribeParams): Promise<Record<string, never>>;
+  ctxGet?(params: { session_id?: string; limit?: number }): Promise<unknown>;
+  ctxAppend?(params: { role: 'user' | 'assistant' | 'system'; content: string; session_id?: string; message_id?: string }): Promise<unknown>;
+  ctxSearch?(params: { query: string; session_id?: string; limit?: number }): Promise<unknown>;
+  ctxCompact?(params: { summary: string; session_id?: string; keep_recent?: number }): Promise<unknown>;
 }
 
 const VERSIONS = ["2025-06-18", "2025-03-26"] as const;
@@ -99,6 +103,65 @@ const TOOLS = [
       text: {type: "string", minLength: 1, maxLength: 4000},
     }, required: ["idempotencyKey", "text"], additionalProperties: false},
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true},
+  },
+  {
+    name: "ctx_get",
+    description: "Read the active (or specified) gateway session metadata, rolling summary, and recent non-compacted conversation entries.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string", minLength: 1, maxLength: 128, description: "Optional session ID; defaults to the currently active session." },
+        limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Maximum number of recent non-compacted entries to return." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "ctx_append",
+    description: "Append a conversation entry to the active (or specified) gateway session and index it for full-text search.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        role: { type: "string", enum: ["user", "assistant", "system"], description: "Speaker role." },
+        content: { type: "string", minLength: 1, maxLength: 16000, description: "Entry text content." },
+        session_id: { type: "string", minLength: 1, maxLength: 128, description: "Optional session ID; defaults to active session." },
+        message_id: { type: "string", minLength: 1, maxLength: 256, description: "Optional idempotency message ID for deduplication." },
+      },
+      required: ["role", "content"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "ctx_search",
+    description: "Full-text search conversation history across all gateway sessions (including archived and compacted entries) or within a single session. Supports Chinese and English queries.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", minLength: 1, maxLength: 256, description: "Search query text (Chinese or English)." },
+        session_id: { type: "string", minLength: 1, maxLength: 128, description: "Optional session ID filter." },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 10, description: "Maximum number of matching entries to return." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "ctx_compact",
+    description: "Save a rolling summary on the active (or specified) session and mark older entries beyond keep_recent as compacted while keeping them searchable via ctx_search.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        summary: { type: "string", minLength: 1, maxLength: 8000, description: "Structured rolling summary to persist on the session." },
+        session_id: { type: "string", minLength: 1, maxLength: 128, description: "Optional session ID; defaults to active session." },
+        keep_recent: { type: "integer", minimum: 0, maximum: 100, default: 12, description: "Number of most recent entries to keep uncompacted." },
+      },
+      required: ["summary"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: "wechat_disconnect",
@@ -263,7 +326,7 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
     case "ping": return replyResult({});
     case "tools/list":
       if (params.cursor !== undefined) return error(id, -32602, "No pagination cursor is supported");
-      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile)) });
+      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile) && (tool.name!=="ctx_get" || backend.ctxGet) && (tool.name!=="ctx_append" || backend.ctxAppend) && (tool.name!=="ctx_search" || backend.ctxSearch) && (tool.name!=="ctx_compact" || backend.ctxCompact)) });
     case "tools/call": {
       const args = params.arguments ?? {};
       if (typeof params.name !== "string" || !object(args)) return error(id, -32602, "Invalid tool call");
@@ -339,6 +402,46 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
               typeof text !== "string" || !text.trim() || text.length > 4000)
             return error(id, -32602, "Provide a stable idempotencyKey and 1–4000 characters of text");
           operation = () => backend.push(idempotencyKey, text); break;
+        }
+        case "ctx_get": {
+          if (!backend.ctxGet) return error(id, -32602, "Unknown tool");
+          const { session_id, limit } = args;
+          if (!onlyKeys(args, ["session_id", "limit"]) ||
+              (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)) ||
+              (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100)))
+            return error(id, -32602, "Provide optional session_id (1–128 chars) and limit (integer 1–100)");
+          operation = () => backend.ctxGet!({ ...(session_id ? { session_id } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
+        }
+        case "ctx_append": {
+          if (!backend.ctxAppend) return error(id, -32602, "Unknown tool");
+          const { role, content, session_id, message_id } = args;
+          if (!onlyKeys(args, ["role", "content", "session_id", "message_id"]) ||
+              (role !== "user" && role !== "assistant" && role !== "system") ||
+              typeof content !== "string" || !content.trim() || content.length > 16000 ||
+              (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)) ||
+              (message_id !== undefined && (typeof message_id !== "string" || !message_id.trim() || message_id.length > 256)))
+            return error(id, -32602, "Provide role (user|assistant|system), content (1–16000 chars), and optional session_id/message_id");
+          operation = () => backend.ctxAppend!({ role, content, ...(session_id ? { session_id } : {}), ...(message_id ? { message_id } : {}) }); break;
+        }
+        case "ctx_search": {
+          if (!backend.ctxSearch) return error(id, -32602, "Unknown tool");
+          const { query, session_id, limit } = args;
+          if (!onlyKeys(args, ["query", "session_id", "limit"]) ||
+              typeof query !== "string" || !query.trim() || query.length > 256 ||
+              (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)) ||
+              (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)))
+            return error(id, -32602, "Provide query (1–256 chars) and optional session_id/limit (1–50)");
+          operation = () => backend.ctxSearch!({ query, ...(session_id ? { session_id } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
+        }
+        case "ctx_compact": {
+          if (!backend.ctxCompact) return error(id, -32602, "Unknown tool");
+          const { summary, session_id, keep_recent } = args;
+          if (!onlyKeys(args, ["summary", "session_id", "keep_recent"]) ||
+              typeof summary !== "string" || !summary.trim() || summary.length > 8000 ||
+              (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)) ||
+              (keep_recent !== undefined && (typeof keep_recent !== "number" || !Number.isInteger(keep_recent) || keep_recent < 0 || keep_recent > 100)))
+            return error(id, -32602, "Provide summary (1–8000 chars) and optional session_id/keep_recent (0–100)");
+          operation = () => backend.ctxCompact!({ summary, ...(session_id ? { session_id } : {}), ...(keep_recent !== undefined ? { keep_recent } : {}) }); break;
         }
         case "wechat_disconnect":
           if (!onlyKeys(args, [])) return error(id, -32602, "wechat_disconnect takes no arguments");
