@@ -1,0 +1,55 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+
+# Cloudflare local state
+.wrangler/
+
+# Secrets and local environment (never commit)
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+secrets.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Ad-hoc cloud diagnostics
+docs/cloud-*.json
+
+__pycache__/
+*.pyc
+
+# Additional local credentials and diagnostic artifacts
+.envrc
+*.local.json
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.har
+logs/
+credentials.json
+service-account*.json
+*.secret
+*.secrets
+.bridge-token
