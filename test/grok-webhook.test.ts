@@ -190,3 +190,95 @@ test('signature depends on the exact body and secret, and retries are signed wit
   assert.equal(h.body.text,'签名测试');
  }finally{await mf.dispose();}
 });
+
+test('multi-target strategy routing: /new, /route agy, /route orca, /use default dispatch to each runtime with session metadata',{timeout:20000},async()=>{
+ const AGY_HOOK='https://agy.example.test/webhooks/weixin';
+ const AGY_SECRET='agy-secret-for-tests-0123456789';
+ const ORCA_HOOK='https://orca.example.test/webhooks/weixin';
+ const ORCA_SECRET='orca-secret-for-tests-0123456789';
+ let pending:unknown[]=[];
+ const hooks:Hook[]=[];
+ const replies:string[]=[];
+ const acks:string[]=[];
+ const mf=new Miniflare(convertV4MiniflareOptions({
+  modules:true,script:await bundle,compatibilityDate:'2026-10-30',compatibilityFlags:['nodejs_compat'],
+  bindings:{
+   GROK_DEBOUNCE_MS:'0',
+   GROK_WEBHOOK_URL:HOOK,
+   GROK_WEBHOOK_SECRET:SECRET,
+   WEBHOOK_TARGETS_JSON:JSON.stringify([
+    {name:'agy',adapter:'agy',url:AGY_HOOK,secret:AGY_SECRET},
+    {name:'orca',adapter:'orca',url:ORCA_HOOK,secret:ORCA_SECRET},
+   ]),
+  },
+  durableObjects:{ACCOUNTS:{className:'TestAccount',useSQLite:true}},
+  outboundService:async request=>{
+   const url=new URL(request.url);
+   if(url.hostname==='grok.example.test'||url.hostname==='agy.example.test'||url.hostname==='orca.example.test'){
+    const raw=await request.text();
+    hooks.push({headers:Object.fromEntries(request.headers),body:JSON.parse(raw),raw,url:request.url});
+    return new Response('ok');
+   }
+   if(url.pathname.endsWith('/getupdates')){const msgs=pending;pending=[];return Response.json({msgs,get_updates_buf:'next'});}
+   if(url.pathname.endsWith('/sendmessage')){
+    const {msg}=await request.json() as {msg:{item_list:Array<{text_item:{text:string}}>}};
+    const body=msg.item_list[0]!.text_item.text;
+    if(body==='收到，正在处理。')acks.push(body);else replies.push(body);
+    return Response.json({ret:0,message_id:'sent'});
+   }
+   throw new Error('Unexpected outbound: '+request.url);
+  },
+ }));
+ const call=async(path:string,body?:unknown)=>{const r=await mf.dispatchFetch('https://fixture.test'+path,{method:body===undefined?'GET':'POST',...(body===undefined?{}:{body:JSON.stringify(body)})});return {status:r.status,data:await r.json() as any};};
+ const poll=async(msgs:unknown[])=>{pending=msgs;await call('/poll');};
+ try{
+  await call('/seed');
+  // 1. Default session goes to Grok with sessionId/sessionName='default'
+  await poll([text('mt-1','owner','默认路由测试')]);
+  assert.equal(hooks.length,1);
+  assert.equal(hooks[0]!.url,HOOK);
+  assert.equal(hooks[0]!.body.sessionId,'default');
+  assert.equal(hooks[0]!.body.sessionName,'default');
+  await assertSigned(hooks[0]!);
+
+  // 2. /new 研发 && /route agy -> Zero-LLM commands (no hooks, no instant acks)
+  const ackCountBefore=acks.length;
+  await poll([text('cmd-1','owner','/new 研发')]);
+  await poll([text('cmd-2','owner','/route agy')]);
+  assert.equal(hooks.length,1,'commands must not trigger webhooks');
+  assert.equal(acks.length,ackCountBefore,'commands must not trigger instant ack');
+  assert.match(replies[0]!,/已开启新会话：研发/);
+  assert.match(replies[1]!,/绑定到路由：agy/);
+
+  // 3. Message in session '研发' routes to Agy strategy with X-Agy-Signature
+  await poll([text('mt-2','owner','帮我调研本地模型')]);
+  assert.equal(hooks.length,2);
+  const agyHook=hooks[1]!;
+  assert.equal(agyHook.url,AGY_HOOK);
+  assert.equal(agyHook.body.protocol,'weixin-agent-gateway/v1');
+  assert.equal(agyHook.body.runtime,'agy');
+  assert.equal(agyHook.body.session.name,'研发');
+  assert.equal(agyHook.body.message.text,'帮我调研本地模型');
+  assert.equal(agyHook.headers['x-agy-signature'],'sha256='+await independentHmac(AGY_SECRET,agyHook.raw));
+
+  // 4. Switch route to Orca and verify X-Orca-Signature
+  await poll([text('cmd-3','owner','/route orca')]);
+  await poll([text('mt-3','owner','发给 Orca 处理')]);
+  assert.equal(hooks.length,3);
+  const orcaHook=hooks[2]!;
+  assert.equal(orcaHook.url,ORCA_HOOK);
+  assert.equal(orcaHook.body.runtime,'orca');
+  assert.equal(orcaHook.body.session.name,'研发');
+  assert.equal(orcaHook.body.payload.text,'发给 Orca 处理');
+  const orcaSig=orcaHook.headers['x-orca-signature']??'';
+  const [,ot,ov1]=/^t=(\d+),v1=([0-9a-f]{64})$/.exec(orcaSig)!;
+  assert.equal(ov1,await independentHmac(ORCA_SECRET,`${ot}.${orcaHook.raw}`));
+
+  // 5. Switch back to default session -> routes back to Grok
+  await poll([text('cmd-4','owner','/use default')]);
+  await poll([text('mt-4','owner','回到默认会话')]);
+  assert.equal(hooks.length,4);
+  assert.equal(hooks[3]!.url,HOOK);
+  assert.equal(hooks[3]!.body.sessionId,'default');
+ }finally{await mf.dispose();}
+});

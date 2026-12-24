@@ -1,0 +1,291 @@
+// Durable Object SQLite Multi-Session State Machine.
+// Persists active/paused/archived conversation sessions and per-session webhook target bindings.
+
+export const CREATE_SESSIONS =
+  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
+
+export const CREATE_SESSION_META =
+  'CREATE TABLE IF NOT EXISTS session_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
+
+export type SessionStatus = 'active' | 'paused' | 'archived';
+
+export interface SessionRecord {
+  id: string;
+  name: string;
+  status: SessionStatus;
+  target: string;
+  summary: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+}
+
+type SessionRow = {
+  id: string;
+  name: string;
+  status: string;
+  target: string;
+  summary: string;
+  message_count: number;
+  created_at: number;
+  updated_at: number;
+  archived_at: number | null;
+};
+
+export interface SqlExecutor {
+  exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(
+    query: string,
+    ...bindings: unknown[]
+  ): { toArray(): T[] };
+}
+
+function toRecord(row: SessionRow): SessionRecord {
+  const status: SessionStatus =
+    row.status === 'active' || row.status === 'paused' || row.status === 'archived'
+      ? row.status
+      : 'paused';
+  return {
+    id: row.id,
+    name: row.name,
+    status,
+    target: row.target,
+    summary: row.summary,
+    messageCount: row.message_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+  };
+}
+
+function formatAutoSessionName(now: number): string {
+  const d = new Date(now);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `session-${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}`;
+}
+
+export class SessionStore {
+  constructor(private readonly sql: SqlExecutor) {}
+
+  init(): void {
+    this.sql.exec(CREATE_SESSIONS);
+    this.sql.exec(CREATE_SESSION_META);
+  }
+
+  private getById(id: string): SessionRecord | null {
+    const rows = this.sql.exec<SessionRow>('SELECT * FROM sessions WHERE id = ?', id).toArray();
+    return rows.length ? toRecord(rows[0]!) : null;
+  }
+
+  private setActiveMeta(id: string): void {
+    this.sql.exec(
+      'INSERT INTO session_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      'active_session_id',
+      id,
+    );
+  }
+
+  /** Ensures the default session exists and returns the currently active session. */
+  getActiveSession(now: number = Date.now()): SessionRecord {
+    const meta = this.sql
+      .exec<{ value: string }>("SELECT value FROM session_meta WHERE key = 'active_session_id'")
+      .toArray()[0];
+
+    if (meta?.value) {
+      const existing = this.getById(meta.value);
+      if (existing) {
+        if (existing.status !== 'active') {
+          this.sql.exec(
+            "UPDATE sessions SET status = 'active', updated_at = ?, archived_at = NULL WHERE id = ?",
+            now,
+            existing.id,
+          );
+          return { ...existing, status: 'active', updatedAt: now, archivedAt: null };
+        }
+        return existing;
+      }
+    }
+
+    // Bootstrap default session
+    const existingDefault = this.getById('default');
+    if (existingDefault) {
+      this.sql.exec(
+        "UPDATE sessions SET status = 'active', updated_at = ?, archived_at = NULL WHERE id = 'default'",
+        now,
+      );
+      this.setActiveMeta('default');
+      return { ...existingDefault, status: 'active', updatedAt: now, archivedAt: null };
+    }
+
+    this.sql.exec(
+      "INSERT INTO sessions (id, name, status, target, summary, message_count, created_at, updated_at, archived_at) VALUES ('default', 'default', 'active', '', '', 0, ?, ?, NULL)",
+      now,
+      now,
+    );
+    this.setActiveMeta('default');
+    return {
+      id: 'default',
+      name: 'default',
+      status: 'active',
+      target: '',
+      summary: '',
+      messageCount: 0,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    };
+  }
+
+  /** Archives the previous active session and creates + activates a new session. */
+  createNewSession(
+    name?: string,
+    target?: string,
+    now: number = Date.now(),
+  ): { previous: SessionRecord | null; current: SessionRecord } {
+    const previous = this.getActiveSession(now);
+    if (previous) {
+      this.sql.exec(
+        "UPDATE sessions SET status = 'archived', archived_at = ?, updated_at = ? WHERE id = ?",
+        now,
+        now,
+        previous.id,
+      );
+    }
+
+    const cleanName = name?.trim().slice(0, 64) || formatAutoSessionName(now);
+    const cleanTarget = target?.trim().toLowerCase() ?? '';
+    const id = `s-${now.toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
+
+    this.sql.exec(
+      "INSERT INTO sessions (id, name, status, target, summary, message_count, created_at, updated_at, archived_at) VALUES (?, ?, 'active', ?, '', 0, ?, ?, NULL)",
+      id,
+      cleanName,
+      cleanTarget,
+      now,
+      now,
+    );
+    this.setActiveMeta(id);
+
+    const current: SessionRecord = {
+      id,
+      name: cleanName,
+      status: 'active',
+      target: cleanTarget,
+      summary: '',
+      messageCount: 0,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    };
+
+    const archivedPrev: SessionRecord | null = previous
+      ? { ...previous, status: 'archived', archivedAt: now, updatedAt: now }
+      : null;
+
+    return { previous: archivedPrev, current };
+  }
+
+  /** Lists active and recent sessions ordered by updated_at DESC. */
+  listSessions(limit: number = 10): SessionRecord[] {
+    this.getActiveSession();
+    const bounded = Math.max(1, Math.min(50, Math.floor(limit)));
+    const rows = this.sql
+      .exec<SessionRow>("SELECT * FROM sessions ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, updated_at DESC, created_at DESC LIMIT ?", bounded)
+      .toArray();
+    return rows.map(toRecord);
+  }
+
+  /**
+   * Switches active session by exact id, case-insensitive name, or unique prefix.
+   * Marks the previous active session as 'paused' and activates the matched session.
+   */
+  switchSession(
+    query: string,
+    now: number = Date.now(),
+  ):
+    | { ok: true; previous: SessionRecord | null; current: SessionRecord }
+    | { ok: false; reason: 'not_found' | 'ambiguous'; matches?: SessionRecord[] } {
+    const trimmed = query.trim();
+    if (!trimmed) return { ok: false, reason: 'not_found' };
+
+    const previous = this.getActiveSession(now);
+    const all = this.sql
+      .exec<SessionRow>('SELECT * FROM sessions ORDER BY updated_at DESC, created_at DESC')
+      .toArray()
+      .map(toRecord);
+
+    const lower = trimmed.toLowerCase();
+
+    // 1. Exact ID match
+    let matched = all.find((s) => s.id === trimmed);
+
+    // 2. Exact case-insensitive name match
+    if (!matched) {
+      const exactNames = all.filter((s) => s.name.toLowerCase() === lower);
+      if (exactNames.length >= 1) {
+        matched = exactNames[0];
+      }
+    }
+
+    // 3. Unique prefix match on id or case-insensitive name
+    if (!matched) {
+      const prefixMatches = all.filter(
+        (s) => s.id.toLowerCase().startsWith(lower) || s.name.toLowerCase().startsWith(lower),
+      );
+      if (prefixMatches.length === 1) {
+        matched = prefixMatches[0];
+      } else if (prefixMatches.length > 1) {
+        return { ok: false, reason: 'ambiguous', matches: prefixMatches.slice(0, 5) };
+      }
+    }
+
+    if (!matched) return { ok: false, reason: 'not_found' };
+
+    if (matched.id === previous.id) {
+      return { ok: true, previous, current: matched };
+    }
+
+    this.sql.exec(
+      "UPDATE sessions SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'active'",
+      now,
+      previous.id,
+    );
+    this.sql.exec(
+      "UPDATE sessions SET status = 'active', updated_at = ?, archived_at = NULL WHERE id = ?",
+      now,
+      matched.id,
+    );
+    this.setActiveMeta(matched.id);
+
+    return {
+      ok: true,
+      previous: { ...previous, status: 'paused', updatedAt: now },
+      current: { ...matched, status: 'active', updatedAt: now, archivedAt: null },
+    };
+  }
+
+  /** Binds a session to a named webhook target (e.g. 'grok', 'agy', 'orca', or '' for default). */
+  setSessionTarget(sessionId: string, targetName: string, now: number = Date.now()): SessionRecord | null {
+    const existing = this.getById(sessionId);
+    if (!existing) return null;
+    const cleanTarget = targetName.trim().toLowerCase();
+    this.sql.exec(
+      'UPDATE sessions SET target = ?, updated_at = ? WHERE id = ?',
+      cleanTarget,
+      now,
+      sessionId,
+    );
+    return { ...existing, target: cleanTarget, updatedAt: now };
+  }
+
+  /** Increments message_count and updates updated_at for a session. */
+  touchSession(sessionId: string, now: number = Date.now(), delta: number = 1): void {
+    const inc = Math.max(1, Math.floor(delta));
+    this.sql.exec(
+      'UPDATE sessions SET message_count = message_count + ?, updated_at = ? WHERE id = ?',
+      inc,
+      now,
+      sessionId,
+    );
+  }
+}
