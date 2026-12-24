@@ -159,7 +159,8 @@ export class WeixinAccount extends DurableObject<Env> {
   const rows=this.burstRows();
   const now=Date.now();
   const session=this.sessions().getActiveSession(now);
-  this.sessions().touchSession(session.id,now,rows.length);
+  // message_count is synced from context_entries by ContextStore (append/init reconciliation);
+  // incrementing here as well would double-count inbound messages.
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
   const resolved=(session.target?targets.get(session.target):null)??defaultTarget;
   if(resolved){
