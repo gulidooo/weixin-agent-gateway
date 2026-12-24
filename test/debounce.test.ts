@@ -53,7 +53,8 @@ test('debounce: a single message is held during the quiet window, then flushed w
   await h.poll();
   assert.equal(h.hooks.length,1);
   const b=h.hooks[0]!.body;
-  assert.deepEqual(Object.keys(b),['event','messageId','text','hasAttachment','attachmentCount','attachments','createdAt']);
+  assert.deepEqual(Object.keys(b),['event','messageId','text','hasAttachment','attachmentCount','attachments','createdAt','sessionId','sessionName']);
+  assert.equal(b.sessionId,'default');assert.equal(b.sessionName,'default');
   assert.equal(b.event,'wechat.message.created');assert.equal(b.messageId,'s1');assert.equal(b.text,'你好');
   assert.equal(b.hasAttachment,false);assert.equal(b.attachmentCount,0);assert.deepEqual(b.attachments,[]);
   assert.ok(Number.isFinite(Date.parse(b.createdAt)));

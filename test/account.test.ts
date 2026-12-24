@@ -298,3 +298,35 @@ test('proactive push reports an expired bot session (errcode -14) without allowi
   assert.equal(r.status,'rejected');assert.equal(r.reason,'session_expired');assert.equal(r.retryAllowed,false);
  }finally{await mf.dispose();}
 });
+
+test('Durable Object: Zero-LLM gateway commands reply directly, skip instant ack & queue, and dedupe on replay',{timeout:15000},async()=>{
+ let pending:unknown[]=[];
+ const sent:string[]=[];
+ const acks:unknown[]=[];
+ const {mf,call}=await harness(async request=>{
+  const path=new URL(request.url).pathname;
+  if(path.endsWith('/getupdates')){const msgs=pending;pending=[];return Response.json({msgs,get_updates_buf:'next'});}
+  if(path.endsWith('/sendmessage')){
+   const {msg}=await request.json() as {msg:{item_list:Array<{text_item:{text:string}}>}};
+   sent.push(msg.item_list[0]!.text_item.text);
+   return Response.json({ret:0,message_id:'cmd-sent'});
+  }
+  throw new Error('Unexpected outbound: '+path);
+ },acks);
+ const mk=(id:string,text:string)=>({message_id:id,from_user_id:'owner',message_type:1,context_token:'ctx-'+id,item_list:[{type:1,text_item:{text}}]});
+ try{
+  await call('/seed');
+  pending=[mk('c1','/help'),mk('c1','/help'),mk('c2','新对话 投资复盘'),mk('c3','/list')];
+  await call('/poll');
+  assert.equal(acks.length,0,'gateway commands must never trigger instant ack');
+  assert.equal(sent.length,3,'duplicate command messageId c1 must be deduplicated');
+  assert.match(sent[0]!,/Weixin Agent Gateway/);
+  assert.match(sent[1]!,/已开启新会话：投资复盘/);
+  assert.match(sent[2]!,/\[当前\] 投资复盘/);
+  // Commands must not remain pending for wechat_receive
+  assert.deepEqual((await call('/receive')).data.messages,[]);
+  const st=(await call('/status')).data as any;
+  assert.equal(st.pending,0);
+  assert.equal(st.activeSession.name,'投资复盘');
+ }finally{await mf.dispose();}
+});
