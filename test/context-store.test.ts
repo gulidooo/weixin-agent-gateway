@@ -210,3 +210,141 @@ test('Durable Object SQLite integration: auto-capture inbound/reply/push + real 
     await mf.dispose();
   }
 });
+
+// ---- PR #3: sessions.message_count sync ----
+import { executeGatewayCommand } from '../src/command-router';
+
+test('PR3: ctx_append raises sessions.message_count, /list shows it, and duplicate message_id does not inflate it', () => {
+  const { sql } = createMemorySql();
+  const sessions = new SessionStore(sql);
+  const ctx = new ContextStore(sql);
+  ctx.init();
+  sessions.getActiveSession(1000);
+
+  ctx.append({ role: 'user', content: '第一条', messageId: 'a1', now: 1100 });
+  ctx.append({ role: 'assistant', content: '回复第一条', now: 1200 });
+  ctx.append({ role: 'user', content: '第二条', messageId: 'a2', now: 1300 });
+  assert.equal(sessions.listSessions(10).find((s) => s.id === 'default')!.messageCount, 3);
+
+  const dup = ctx.append({ role: 'user', content: '第二条', messageId: 'a2', now: 1400 });
+  assert.equal(dup.deduplicated, true);
+  assert.equal(sessions.listSessions(10).find((s) => s.id === 'default')!.messageCount, 3);
+
+  const listOut = executeGatewayCommand({ type: 'list' }, {
+    store: sessions,
+    availableTargets: ['grok'],
+    defaultTargetName: 'grok',
+    now: 1500,
+  });
+  assert.match(listOut, /default .*消息：3 条/);
+});
+
+test('PR3: append to a specific (non-active) session only updates that session count', () => {
+  const { sql } = createMemorySql();
+  const sessions = new SessionStore(sql);
+  const ctx = new ContextStore(sql);
+  ctx.init();
+  sessions.getActiveSession(1000);
+  const other = sessions.createNewSession('新话题', '', 2000).current;
+
+  ctx.append({ sessionId: 'default', role: 'user', content: '归档会话补录', messageId: 'x1', now: 2100 });
+  const list = sessions.listSessions(10);
+  assert.equal(list.find((s) => s.id === 'default')!.messageCount, 1);
+  assert.equal(list.find((s) => s.id === other.id)!.messageCount, 0);
+  assert.equal(sessions.getActiveSession(2200).id, other.id);
+});
+
+test('PR3: ContextStore.init() reconciles pre-existing context_entries whose sessions.message_count stayed 0', () => {
+  const { db, sql } = createMemorySql();
+  const sessions = new SessionStore(sql);
+  const ctx = new ContextStore(sql);
+  ctx.init();
+  sessions.getActiveSession(1000);
+
+  // Simulate entries imported before count sync existed (direct inserts, count left at 0)
+  for (let i = 1; i <= 36; i++) {
+    db.prepare(
+      "INSERT INTO context_entries (session_id, role, content, message_id, compacted, created_at) VALUES ('default', ?, ?, ?, 0, ?)",
+    ).run(i % 2 ? 'user' : 'assistant', '归档 ' + i, 'archive-20261224-' + i, 1000 + i);
+  }
+  db.prepare("UPDATE sessions SET message_count = 0 WHERE id = 'default'").run();
+  assert.equal(sessions.listSessions(10).find((s) => s.id === 'default')!.messageCount, 0);
+
+  // First wake after deploy re-runs init -> reconciliation
+  new ContextStore(sql).init();
+  assert.equal(sessions.listSessions(10).find((s) => s.id === 'default')!.messageCount, 36);
+
+  // Reconciliation never lowers a higher stored count
+  db.prepare("UPDATE sessions SET message_count = 40 WHERE id = 'default'").run();
+  new ContextStore(sql).init();
+  assert.equal(sessions.listSessions(10).find((s) => s.id === 'default')!.messageCount, 40);
+});
+
+test('PR3: Durable Object live inbound + reply flow counts each turn once (no double count)', { timeout: 20000 }, async () => {
+  const bundle = await build({
+    entryPoints: ['test/fixtures/worker.ts'],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    external: ['cloudflare:workers', 'node:crypto', 'node:buffer'],
+  }).then((r) => r.outputFiles[0]!.text);
+
+  let pending: unknown[] = [];
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: bundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: { GROK_DEBOUNCE_MS: '0' },
+      durableObjects: { ACCOUNTS: { className: 'TestAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith('/getupdates')) {
+          const msgs = pending;
+          pending = [];
+          return Response.json({ msgs, get_updates_buf: 'next' });
+        }
+        if (path.endsWith('/sendmessage')) return Response.json({ ret: 0, message_id: 'sent-ok' });
+        throw new Error('Unexpected outbound: ' + path);
+      },
+    }),
+  );
+  const call = async (path: string, body?: unknown) => {
+    const r = await mf.dispatchFetch('https://fixture.test' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: r.status, data: (await r.json()) as any };
+  };
+  const mk = (id: string, text: string) => ({
+    message_id: id,
+    from_user_id: 'owner',
+    message_type: 1,
+    context_token: 'ctx-' + id,
+    item_list: [{ type: 1, text_item: { text } }],
+  });
+
+  try {
+    await call('/seed');
+    pending = [mk('live-1', '帮我看看五粮液持仓')];
+    await call('/poll');
+    await call('/poll'); // let the burst flush (debounce 0)
+    assert.equal((await call('/reply', { id: 'live-1', text: '五粮液 2000 股。' })).data.status, 'sent');
+    // Duplicate reply is suppressed and must not be counted again
+    await call('/reply', { id: 'live-1', text: '五粮液 2000 股。' });
+
+    const got = (await call('/ctx-get', { session_id: 'default' })).data;
+    assert.equal(got.totalEntries, 2);
+    assert.equal(got.session.messageCount, 2, 'one inbound + one reply = 2, not 3');
+
+    // Zero-LLM commands are not conversation entries and do not change the count
+    pending = [mk('cmd-1', '/list')];
+    await call('/poll');
+    const after = (await call('/ctx-get', { session_id: 'default' })).data;
+    assert.equal(after.session.messageCount, 2);
+  } finally {
+    await mf.dispose();
+  }
+});

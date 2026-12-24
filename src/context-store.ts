@@ -111,6 +111,31 @@ export class ContextStore {
         this.ftsMode = 'none';
       }
     }
+    this.reconcileMessageCounts();
+  }
+
+  /**
+   * Migration-safe reconciliation: sessions whose stored message_count lags behind the
+   * number of context_entries (e.g. entries imported via ctx_append before counts were synced)
+   * are raised to that count. Never lowers an existing count and never touches other data.
+   */
+  reconcileMessageCounts(): void {
+    this.sql.exec(
+      'UPDATE sessions SET message_count = (SELECT COUNT(*) FROM context_entries WHERE context_entries.session_id = sessions.id) WHERE (SELECT COUNT(*) FROM context_entries WHERE context_entries.session_id = sessions.id) > message_count',
+    );
+  }
+
+  /**
+   * Keeps sessions.message_count in sync with context_entries after a new entry is stored:
+   * raises it to the entry count when it lags (never lowers it) and bumps updated_at forward only.
+   */
+  private syncSessionMessageCount(sessionId: string, now: number): void {
+    this.sql.exec(
+      'UPDATE sessions SET message_count = MAX(message_count, (SELECT COUNT(*) FROM context_entries WHERE session_id = ?)), updated_at = MAX(updated_at, ?) WHERE id = ?',
+      sessionId,
+      now,
+      sessionId,
+    );
   }
 
   getFtsMode(): FtsMode {
@@ -185,6 +210,7 @@ export class ContextStore {
           /* Best-effort FTS sync; LIKE fallback remains intact. */
         }
       }
+      this.syncSessionMessageCount(session.id, now);
       return {
         id: newId,
         session_id: session.id,
