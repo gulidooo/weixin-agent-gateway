@@ -16,7 +16,6 @@ import {
   createGatewayReaderDoc,
   discoverLocalWorkspaces,
   extractAndStripTitle,
-  formatForWeChat,
   isAutoSessionName,
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
@@ -26,10 +25,8 @@ import {
   runAgyTurn,
   runOrcaTurn,
   sendFallbackWeChatReply,
-  sendWeChatImage,
   shortModelTag,
 } from './executors.mjs';
-import { renderMarkdownToCards } from './card-renderer.mjs';
 
 function parseBool(raw, fallback = false) {
   if (raw === undefined || raw === '') return fallback;
@@ -91,7 +88,7 @@ function loadConfig() {
     fallbackReply: parseBool(process.env.FALLBACK_REPLY_ENABLED, true),
     showNodeFooter: parseBool(process.env.SHOW_NODE_FOOTER, true),
     defaultViewMode: (process.env.DEFAULT_VIEW_MODE || 'auto').trim().toLowerCase(),
-    cardThresholdChars: Math.max(50, Number(process.env.CARD_THRESHOLD_CHARS || 200)),
+    readerThresholdChars: Math.max(50, Number(process.env.READER_THRESHOLD_CHARS || process.env.CARD_THRESHOLD_CHARS || 200)),
     debugLogText: parseBool(process.env.DEBUG_LOG_TEXT, false),
     stateFile:
       process.env.STATE_FILE ||
@@ -453,23 +450,23 @@ async function main() {
           try {
             const safeMarkdown = redactSecrets(strippedResponse, [config.bridgeToken]);
             const effectiveViewMode = event.viewMode || config.defaultViewMode || 'auto';
-            const pres = analyzeReplyPresentation(safeMarkdown, effectiveViewMode, config.cardThresholdChars);
+            const pres = analyzeReplyPresentation(safeMarkdown, effectiveViewMode, config.readerThresholdChars);
             const modelUsed = outcome.modelUsed || event.model || config.agyModel || 'default';
             const workspaceUsed = outcome.workspaceUsed || resolvedWs.name;
-            const docTitle = extractedTitle || (isAutoSessionName(event.sessionName) ? 'AI 分析卡片' : event.sessionName) || 'AI 分析卡片';
+            const docTitle =
+              extractedTitle ||
+              (isAutoSessionName(event.sessionName) ? 'AI 分析报告' : event.sessionName) ||
+              'AI 分析报告';
 
             if (outcome.ok && pres.plainText) {
-              let sentAsCard = false;
               let readerUrl = '';
-
-              const maybeCreateReader = async (force = false) => {
-                if (!force && !pres.shouldCreateReader) return '';
-                if (readerUrl) return readerUrl;
+              if (pres.shouldUseReader) {
                 try {
                   const created = await createGatewayReaderDoc(config.gatewayUrl, config.bridgeToken, {
                     title: docTitle,
                     markdown: safeMarkdown,
                     meta: {
+                      sessionId,
                       sessionName: extractedTitle || event.sessionName || 'default',
                       workerLabel: config.workerLabel,
                       model: shortModelTag(modelUsed),
@@ -478,92 +475,43 @@ async function main() {
                   });
                   readerUrl = created?.url || '';
                 } catch (err) {
-                  log('WARN', 'Reader doc creation failed (non-fatal)', {
-                    messageId,
-                    error: err instanceof Error ? err.message : String(err),
-                  });
-                }
-                return readerUrl;
-              };
-
-              if (pres.shouldRenderCard) {
-                try {
-                  const [cardRes] = await Promise.all([
-                    renderMarkdownToCards(safeMarkdown, {
-                      title: docTitle,
-                      sessionName: extractedTitle || event.sessionName || '',
-                      workerLabel: config.workerLabel,
-                      model: shortModelTag(modelUsed),
-                      workspace: workspaceUsed,
-                    }),
-                    pres.shouldCreateReader ? maybeCreateReader(false) : Promise.resolve(''),
-                  ]);
-                  if (cardRes.truncated) {
-                    await maybeCreateReader(true);
-                  }
-                  if (cardRes.images.length > 0) {
-                    for (const img of cardRes.images) {
-                      await sendWeChatImage(config.gatewayUrl, config.bridgeToken, messageId, img.base64);
-                    }
-                    const summaryLines = [buildWeChatSummary(safeMarkdown, 160)];
-                    if (readerUrl) {
-                      summaryLines.push(`📄 完整排版 / 复制代码：${readerUrl}`);
-                    }
-                    const caption = appendSourceFooter(summaryLines.filter(Boolean).join('\n\n'), {
-                      workerLabel: config.workerLabel,
-                      model: modelUsed,
-                      workspace: workspaceUsed,
-                      enabled: config.showNodeFooter,
-                    });
-                    const parts = await sendFallbackWeChatReply(
-                      config.gatewayUrl,
-                      config.bridgeToken,
-                      messageId,
-                      caption,
-                      fetch,
-                      [config.bridgeToken],
-                    );
-                    deliveredParts = parts;
-                    sentAsCard = true;
-                    log('INFO', 'Delivered HD card reply via gateway MCP', {
-                      messageId,
-                      cards: cardRes.images.length,
-                      hasReader: Boolean(readerUrl),
-                      parts,
-                    });
-                  }
-                } catch (err) {
-                  log('WARN', 'Card rendering failed, falling back to formatted text', {
+                  log('WARN', 'Reader doc creation failed, falling back to formatted text', {
                     messageId,
                     error: err instanceof Error ? err.message : String(err),
                   });
                 }
               }
 
-              if (!sentAsCard) {
-                if (pres.shouldCreateReader) {
-                  await maybeCreateReader(false);
-                }
-                const bodyWithReader = readerUrl
-                  ? `${pres.plainText}\n\n📄 完整排版 / 复制代码：${readerUrl}`
-                  : pres.plainText;
-                const withFooter = appendSourceFooter(bodyWithReader, {
-                  workerLabel: config.workerLabel,
-                  model: modelUsed,
-                  workspace: workspaceUsed,
-                  enabled: config.showNodeFooter,
-                });
-                const parts = await sendFallbackWeChatReply(
-                  config.gatewayUrl,
-                  config.bridgeToken,
-                  messageId,
-                  withFooter,
-                  fetch,
-                  [config.bridgeToken],
-                );
-                deliveredParts = parts;
-                log('INFO', 'Delivered text reply via gateway MCP', { messageId, parts, hasReader: Boolean(readerUrl), ok: true });
-              }
+              const textPayload = readerUrl
+                ? [
+                    buildWeChatSummary(safeMarkdown, 260, 5),
+                    `📖 完整排版（表格排序/导出CSV/复制代码）：${readerUrl}`,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n')
+                : pres.plainText;
+
+              const withFooter = appendSourceFooter(textPayload, {
+                workerLabel: config.workerLabel,
+                model: modelUsed,
+                workspace: workspaceUsed,
+                enabled: config.showNodeFooter,
+              });
+              const parts = await sendFallbackWeChatReply(
+                config.gatewayUrl,
+                config.bridgeToken,
+                messageId,
+                withFooter,
+                fetch,
+                [config.bridgeToken],
+              );
+              deliveredParts = parts;
+              log('INFO', 'Delivered reply via gateway MCP', {
+                messageId,
+                parts,
+                mode: readerUrl ? 'reader_summary' : 'clean_text',
+                ok: true,
+              });
             } else {
               const stillPending = await isMessageStillPending(
                 config.gatewayUrl,

@@ -33,7 +33,7 @@ export interface InboundEventLike {
   sessionMessageCount?: number;
   model?: string;
   workspace?: string;
-  viewMode?: 'auto' | 'card' | 'text';
+  viewMode?: 'auto' | 'reader' | 'text';
   workerSessions?: Record<string, string>;
   text?: string;
   hasAttachment?: boolean;
@@ -86,18 +86,17 @@ export function formatForWeChat(text: string): string;
 export function analyzeReplyPresentation(
   markdown: string,
   viewMode?: string,
-  cardThresholdChars?: number,
+  readerThresholdChars?: number,
 ): {
-  mode: 'auto' | 'card' | 'text';
+  mode: 'auto' | 'reader' | 'text';
   plainText: string;
   plainLen: number;
   hasTable: boolean;
   hasCodeBlock: boolean;
-  shouldRenderCard: boolean;
-  shouldCreateReader: boolean;
+  shouldUseReader: boolean;
 };
 
-export function buildWeChatSummary(markdown: string, maxChars?: number): string;
+export function buildWeChatSummary(markdown: string, maxChars?: number, maxLines?: number): string;
 
 export function shortModelTag(modelId: string): string;
 
@@ -156,7 +155,7 @@ export function createGatewayReaderDoc(
   payload: {
     title?: string;
     markdown: string;
-    meta?: { sessionName?: string; workerLabel?: string; model?: string; workspace?: string };
+    meta?: { sessionId?: string; sessionName?: string; workerLabel?: string; model?: string; workspace?: string };
     ttlSeconds?: number;
   },
   fetcher?: typeof fetch,

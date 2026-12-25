@@ -369,9 +369,9 @@ test('/ps command shows live task progress and idle state, while bare ps passes 
   assert.match(activeOut, /发送 \/stop 可立即中断/);
 });
 
-test('/view command switches display mode (auto/card/text) while bare view passes through', () => {
+test('/view command switches display mode (auto/reader/text) while bare view passes through', () => {
   assert.deepEqual(parseGatewayCommand('/view', false), { type: 'view' });
-  assert.deepEqual(parseGatewayCommand('/view card', false), { type: 'view', mode: 'card' });
+  assert.deepEqual(parseGatewayCommand('/view reader', false), { type: 'view', mode: 'reader' });
   assert.deepEqual(parseGatewayCommand('view 2', false), { type: 'view', mode: '2' });
   assert.deepEqual(parseGatewayCommand('视图 纯文本', false), { type: 'view', mode: '纯文本' });
   assert.equal(parseGatewayCommand('view this file please', false), null);
@@ -388,12 +388,12 @@ test('/view command switches display mode (auto/card/text) while bare view passe
   const menu = executeGatewayCommand({ type: 'view' }, { ...baseCtx, now: 1000 });
   assert.match(menu, /显示模式：auto/);
   assert.match(menu, /1\. auto/);
-  assert.match(menu, /2\. card/);
+  assert.match(menu, /2\. reader/);
   assert.match(menu, /3\. text/);
 
-  const setCard = executeGatewayCommand({ type: 'view', mode: '2' }, { ...baseCtx, now: 1100 });
-  assert.match(setCard, /切换为：card/);
-  assert.equal(store.getActiveSession(1200).viewMode, 'card');
+  const setReader = executeGatewayCommand({ type: 'view', mode: '2' }, { ...baseCtx, now: 1100 });
+  assert.match(setReader, /切换为：reader/);
+  assert.equal(store.getActiveSession(1200).viewMode, 'reader');
 
   const setText = executeGatewayCommand({ type: 'view', mode: 'text' }, { ...baseCtx, now: 1300 });
   assert.match(setText, /切换为：text/);
