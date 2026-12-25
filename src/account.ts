@@ -188,8 +188,8 @@ export class WeixinAccount extends DurableObject<Env> {
     try{event=JSON.parse(row.normalized) as NormalizedWeixinEvent;}catch{event=null;}
     if(!event)continue;
 
-    // 1. Try another online ready local Mac matching this target (or runtime pool 'agy') first.
-    const runtimeTarget=row.target.endsWith('-agy')?'agy':row.target.endsWith('-orca')?'orca':row.target;
+    // 1. Try another online ready local Mac matching this target (or runtime pool) first.
+    const runtimeTarget=this.inferRuntimeName(row.target,this.wsPool().listWorkers(Date.now()));
     const wsRes=await this.wsPool().dispatch(runtimeTarget,event,Date.now(),excluded);
     if((await this.ctx.storage.get<Binding>('binding'))?.generation!==b.generation)return;
     if(wsRes.ok&&wsRes.workerId){
@@ -233,6 +233,16 @@ export class WeixinAccount extends DurableObject<Env> {
    await this.flushGrok(b.generation);
   }catch{/* Never break WebSocket connect on background flush failure. */}
  }
+ private inferRuntimeName(target:string,workers:readonly {workerId:string;runtime:string}[]):string {
+  const lower=(target||'').trim().toLowerCase();
+  if(!lower)return 'agy';
+  const hit=workers.find(w=>w.workerId.toLowerCase()===lower||w.runtime.toLowerCase()===lower);
+  if(hit)return hit.runtime.toLowerCase();
+  if(lower==='codex'||lower.endsWith('-codex'))return 'codex';
+  if(lower==='pi'||lower.endsWith('-pi'))return 'pi';
+  if(lower==='orca'||lower.endsWith('-orca'))return 'orca';
+  return 'agy';
+ }
  private availableRouteTargets(now=Date.now()) {
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
   const workers=this.wsPool().listWorkers(now);
@@ -240,8 +250,9 @@ export class WeixinAccount extends DurableObject<Env> {
   const names=new Set<string>(targets.keys());
   for(const w of workers){names.add(w.runtime);}
   for(const w of workers){names.add(w.workerId);}
-  const readyRuntime=workers.find(w=>w.ready)?.runtime??null;
-  const effectiveDefaultTarget=readyRuntime??defaultTarget?.name??workers[0]?.runtime??null;
+  const readyAgy=workers.find(w=>w.ready&&w.runtime.toLowerCase()==='agy')?.runtime??null;
+  const readyAny=workers.find(w=>w.ready)?.runtime??null;
+  const effectiveDefaultTarget=readyAgy??readyAny??defaultTarget?.name??workers[0]?.runtime??null;
   const fallback=resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,'agy');
   return {targets,defaultTarget,effectiveDefaultTarget,workers,availableTargets:Array.from(names),offlineFallbackTarget:fallback?.name??null};
  }
@@ -435,7 +446,8 @@ export class WeixinAccount extends DurableObject<Env> {
         }else{
          const {availableTargets,effectiveDefaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
          const activeSession=this.sessions().getActiveSession(now);
-         const availableModels=this.wsPool().getAvailableModels('agy',now);
+         const activeRuntime=this.inferRuntimeName(activeSession.target||effectiveDefaultTarget||'agy',workers);
+         const availableModels=this.wsPool().getAvailableModels(activeRuntime,now);
          const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
          const activeTask=this.wsPool().getActiveTask(activeSession.id,now);
          const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:effectiveDefaultTarget,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},now});
@@ -1271,8 +1283,9 @@ export class WeixinAccount extends DurableObject<Env> {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession(now);
   const {availableTargets,effectiveDefaultTarget,workers}=this.availableRouteTargets(now);
-  const reportedModels=this.wsPool().getAvailableModels('agy',now);
-  const {topModels,allModels}=buildOrderedModels(reportedModels);
+  const activeRuntime=this.inferRuntimeName(active.target||effectiveDefaultTarget||'agy',workers);
+  const reportedModels=this.wsPool().getAvailableModels(activeRuntime,now);
+  const {topModels,allModels}=buildOrderedModels(reportedModels,activeRuntime);
   const workspaces=this.wsPool().getAvailableWorkspaces(active.target,now);
   const eff=resolveEffectiveModelAndWorkspace(active,workers,allModels,workspaces);
   const activeRoute=(active.target||effectiveDefaultTarget||'grok').toLowerCase();
@@ -1374,6 +1387,7 @@ export class WeixinAccount extends DurableObject<Env> {
   return {
    connected:!!b,
    defaultTargetName:effectiveDefaultTarget,
+   activeRuntime,
    activeSession:active,
    activeTask:this.wsPool().getActiveTask(active.id,now),
    allActiveTasks,
@@ -1397,10 +1411,15 @@ export class WeixinAccount extends DurableObject<Env> {
   switch(action){
    case 'route':{
     const target=typeof body.target==='string'?body.target.trim():'';
-    const {availableTargets}=this.availableRouteTargets(now);
+    const {availableTargets,effectiveDefaultTarget,workers}=this.availableRouteTargets(now);
     const matched=availableTargets.find(t=>t.toLowerCase()===target.toLowerCase());
     if(!matched)throw new Error('目标不可用');
+    const prevRt=this.inferRuntimeName(active.target||effectiveDefaultTarget||'agy',workers);
+    const nextRt=this.inferRuntimeName(matched,workers);
     this.sessions().setSessionTarget(active.id,matched,now);
+    if(active.model&&prevRt!==nextRt){
+     this.sessions().setSessionModel(active.id,'',now);
+    }
     this.recordGatewayEvent('info','operator',`控制台切换路由至 ${matched}`,{target:matched});
     message=`已切换路由至 ${matched}`;
     break;
@@ -1476,14 +1495,15 @@ export class WeixinAccount extends DurableObject<Env> {
     const msgId=typeof body.messageId==='string'?body.messageId.trim():'';
     if(!msgId)throw new Error('缺少 messageId');
     const excludeRaw=typeof body.excludeWorkerId==='string'?body.excludeWorkerId.trim():'';
-    const currentInf=this.ctx.storage.sql.exec<{worker_id:string}>('SELECT worker_id FROM in_flight_dispatches WHERE message_id=?',msgId).toArray()[0];
+    const currentInf=this.ctx.storage.sql.exec<{worker_id:string;target:string}>('SELECT worker_id,target FROM in_flight_dispatches WHERE message_id=?',msgId).toArray()[0];
     const excludeId=excludeRaw||currentInf?.worker_id||'';
     const event=this.buildNormalizedForMessage(msgId,now);
     this.wsPool().cancelSession(event.sessionId||active.id,now);
     this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',msgId);
     this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',msgId);
     const excluded=excludeId?new Set([excludeId]):undefined;
-    const wsRes=await this.wsPool().dispatch('agy',event,now,excluded);
+    const retryRuntime=this.inferRuntimeName(currentInf?.target||active.target||'agy',this.wsPool().listWorkers(now));
+    const wsRes=await this.wsPool().dispatch(retryRuntime,event,now,excluded);
     if(!wsRes.ok||!wsRes.workerId){
      this.recordGatewayEvent('warn','operator','控制台换机重试失败：无其他就绪本地节点',{messageId:msgId});
      throw new Error('没有其他就绪的本地 Mac 可接单，可改点「立即转 Grok」');

@@ -21,10 +21,14 @@ import {
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
   probeAgyReadiness,
+  probeCodexReadiness,
+  probePiReadiness,
   redactSecrets,
   resolveWorkspaceDir,
   runAgyTurn,
+  runCodexTurn,
   runOrcaTurn,
+  runPiTurn,
   sendFallbackWeChatReply,
   shortModelTag,
 } from './executors.mjs';
@@ -76,6 +80,11 @@ function loadConfig() {
     agyMode: (process.env.AGY_MODE || 'auto').trim(),
     agySandbox: parseBool(process.env.AGY_SANDBOX, false),
     agySkipPermissions: parseBool(process.env.AGY_SKIP_PERMISSIONS, false),
+    codexBin: process.env.CODEX_BIN || 'codex',
+    codexModel: (process.env.CODEX_MODEL || '').trim(),
+    codexSandbox: (process.env.CODEX_SANDBOX || 'workspace-write').trim(),
+    piBin: process.env.PI_BIN || 'pi',
+    piModel: (process.env.PI_MODEL || '').trim(),
     orcaBin: process.env.ORCA_BIN || 'orca',
     orcaAgent: (process.env.ORCA_AGENT || 'claude').trim(),
     orcaWorktree: (process.env.ORCA_WORKTREE || '').trim(),
@@ -118,11 +127,13 @@ async function main() {
   let lastWatchdogTick = Date.now();
 
   let workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
+  const probesReadiness = config.runtime === 'agy' || config.runtime === 'codex' || config.runtime === 'pi';
   let capabilities = {
-    ready: config.runtime !== 'agy',
-    reason: config.runtime === 'agy' ? '启动探活中...' : '',
-    supportsModel: config.runtime === 'agy' || config.runtime === 'orca',
-    supportsWorkspace: config.runtime === 'agy' || config.runtime === 'orca',
+    ready: !probesReadiness,
+    reason: probesReadiness ? '启动探活中...' : '',
+    supportsModel: config.runtime === 'agy' || config.runtime === 'codex' || config.runtime === 'pi' || config.runtime === 'orca',
+    supportsWorkspace: config.runtime === 'agy' || config.runtime === 'codex' || config.runtime === 'pi' || config.runtime === 'orca',
+    defaultModel: '',
     models: [],
     workspaces: workspaceCatalog.map((w) => ({ name: w.name, label: w.label })),
   };
@@ -139,6 +150,13 @@ async function main() {
     return false;
   };
 
+  const configuredDefaultModel = () => {
+    if (config.runtime === 'codex') return config.codexModel || capabilities.defaultModel || capabilities.models[0]?.id || '';
+    if (config.runtime === 'pi') return config.piModel || capabilities.defaultModel || capabilities.models[0]?.id || '';
+    if (config.runtime === 'orca') return config.orcaModel || config.orcaAgent || '';
+    return config.agyModel || capabilities.defaultModel || capabilities.models[0]?.id || '';
+  };
+
   const publishCapabilities = () => {
     sendFrame({
       type: 'capabilities',
@@ -146,7 +164,7 @@ async function main() {
       reason: capabilities.reason,
       supportsModel: capabilities.supportsModel,
       supportsWorkspace: capabilities.supportsWorkspace,
-      defaultModel: config.agyModel || capabilities.models[0]?.id || '',
+      defaultModel: configuredDefaultModel(),
       defaultWorkspace: workspaceCatalog[0]?.name || path.basename(path.resolve(config.workdir)) || 'workspace',
       models: capabilities.models,
       workspaces: capabilities.workspaces,
@@ -157,22 +175,31 @@ async function main() {
     workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
     const wsSummaries = workspaceCatalog.map((w) => ({ name: w.name, label: w.label }));
 
-    if (config.runtime !== 'agy') {
+    if (!probesReadiness) {
       capabilities = { ...capabilities, ready: true, reason: '', workspaces: wsSummaries };
       publishCapabilities();
       return;
     }
 
     try {
-      const next = await probeAgyReadiness(config);
+      const next =
+        config.runtime === 'codex'
+          ? await probeCodexReadiness(config)
+          : config.runtime === 'pi'
+            ? await probePiReadiness(config)
+            : await probeAgyReadiness(config);
       capabilities = {
         ...capabilities,
         ready: next.ready,
         reason: next.reason,
+        defaultModel: next.defaultModel || '',
         models: next.models,
         workspaces: wsSummaries,
       };
+      if (config.runtime === 'codex' && next.defaultModel) config.codexDefaultModel = next.defaultModel;
+      if (config.runtime === 'pi' && next.defaultModel) config.piDefaultModel = next.defaultModel;
       log(next.ready ? 'INFO' : 'WARN', 'Readiness probe completed', {
+        runtime: config.runtime,
         ready: next.ready,
         reason: next.reason || undefined,
         modelCount: next.models.length,
@@ -180,7 +207,7 @@ async function main() {
       });
       publishCapabilities();
     } catch (err) {
-      log('WARN', 'Readiness probe failed', { error: err instanceof Error ? err.message : String(err) });
+      log('WARN', 'Readiness probe failed', { runtime: config.runtime, error: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -386,10 +413,20 @@ async function main() {
             ? event.workerSessions[`${config.workerId}::${resolvedWs.name}`]
             : '';
         const sessionState =
-          !localSession.agyConversationId && !localSession.orcaSessionId && cloudConvId
+          !localSession.agyConversationId &&
+          !localSession.codexThreadId &&
+          !localSession.piSessionId &&
+          !localSession.orcaSessionId &&
+          cloudConvId
             ? {
                 ...localSession,
-                ...(config.runtime === 'orca' ? { orcaSessionId: cloudConvId } : { agyConversationId: cloudConvId }),
+                ...(config.runtime === 'orca'
+                  ? { orcaSessionId: cloudConvId }
+                  : config.runtime === 'codex'
+                    ? { codexThreadId: cloudConvId }
+                    : config.runtime === 'pi'
+                      ? { piSessionId: cloudConvId }
+                      : { agyConversationId: cloudConvId }),
               }
             : localSession;
         const { contextBlock, gatewayCount, fetched } = await maybeFetchCrossDeviceContext(
@@ -414,7 +451,7 @@ async function main() {
         activeControllers.set(sessionId, controller);
 
         const startedAt = Date.now();
-        const effectiveModel = event.model || config.agyModel || 'default';
+        const effectiveModel = event.model || configuredDefaultModel() || 'default';
         let liveStatus = {
           currentStep: '正在分析问题',
           stepCount: 0,
@@ -473,6 +510,40 @@ async function main() {
                 lastGatewayMessageCount: gatewayCount + 1,
               });
             }
+          } else if (config.runtime === 'codex') {
+            outcome = await runCodexTurn(event, sessionState, config, undefined, {
+              crossDeviceContext: contextBlock,
+              signal: controller.signal,
+              cwd: resolvedWs.path,
+              workspaceName: resolvedWs.name,
+              onStatus: (snapshot) => {
+                liveStatus = snapshot;
+                pushLiveStatus();
+              },
+            });
+            if (outcome.conversationId) {
+              state.updateSession(stateKey, {
+                codexThreadId: outcome.conversationId,
+                lastGatewayMessageCount: gatewayCount + 1,
+              });
+            }
+          } else if (config.runtime === 'pi') {
+            outcome = await runPiTurn(event, sessionState, config, undefined, {
+              crossDeviceContext: contextBlock,
+              signal: controller.signal,
+              cwd: resolvedWs.path,
+              workspaceName: resolvedWs.name,
+              onStatus: (snapshot) => {
+                liveStatus = snapshot;
+                pushLiveStatus();
+              },
+            });
+            if (outcome.conversationId) {
+              state.updateSession(stateKey, {
+                piSessionId: outcome.conversationId,
+                lastGatewayMessageCount: gatewayCount + 1,
+              });
+            }
           } else {
             outcome = await runAgyTurn(event, sessionState, config, undefined, {
               crossDeviceContext: contextBlock,
@@ -525,7 +596,7 @@ async function main() {
             const safeMarkdown = redactSecrets(strippedResponse, [config.bridgeToken]);
             const effectiveViewMode = event.viewMode || config.defaultViewMode || 'auto';
             const pres = analyzeReplyPresentation(safeMarkdown, effectiveViewMode, config.readerThresholdChars);
-            const modelUsed = outcome.modelUsed || event.model || config.agyModel || 'default';
+            const modelUsed = outcome.modelUsed || event.model || configuredDefaultModel() || 'default';
             const workspaceUsed = outcome.workspaceUsed || resolvedWs.name;
             const docTitle =
               extractedTitle ||

@@ -1,5 +1,7 @@
 export interface SessionMapping {
   agyConversationId?: string;
+  codexThreadId?: string;
+  piSessionId?: string;
   orcaSessionId?: string;
   lastGatewayMessageCount?: number;
   updatedAt?: string;
@@ -247,5 +249,104 @@ export function runOrcaTurn(
   responseText: string;
   modelUsed?: string;
   workspaceUsed?: string;
+  error: string;
+}>;
+
+export function discoverCodexModels(codexHome?: string): { defaultModel: string; models: ModelEntry[] };
+
+export function probeCodexReadiness(
+  config: { codexBin?: string; workdir: string },
+  runner?: typeof spawnCommand,
+): Promise<{ ready: boolean; reason: string; models: ModelEntry[]; defaultModel: string }>;
+
+export function describeCodexItem(item: unknown): { label: string; isTool: boolean } | null;
+
+export function parseCodexJsonOutput(stdout: string): {
+  ok: boolean;
+  conversationId: string;
+  response: string;
+  error: string;
+};
+
+export function runCodexTurn(
+  event: InboundEventLike,
+  sessionState: SessionMapping,
+  config: {
+    workerLabel: string;
+    codexBin?: string;
+    codexModel?: string;
+    codexDefaultModel?: string;
+    codexSandbox?: string;
+    workdir: string;
+    timeoutMs: number;
+    idleTimeoutMs?: number;
+    maxDurationMs?: number;
+  },
+  runner?: typeof spawnCommand,
+  opts?: {
+    crossDeviceContext?: string;
+    signal?: AbortSignal;
+    cwd?: string;
+    workspaceName?: string;
+    onStatus?: (snapshot: AgyStatusSnapshot) => void;
+  },
+): Promise<{
+  ok: boolean;
+  timedOut: boolean;
+  cancelled: boolean;
+  conversationId: string;
+  responseText: string;
+  modelUsed: string;
+  workspaceUsed: string;
+  error: string;
+}>;
+
+export function readPiDefaultModel(piDir?: string): string;
+
+export function parsePiModelsOutput(stdout: string, defaultModelId?: string): ModelEntry[];
+
+export function probePiReadiness(
+  config: { piBin?: string; piModel?: string; workdir: string },
+  runner?: typeof spawnCommand,
+): Promise<{ ready: boolean; reason: string; models: ModelEntry[]; defaultModel: string }>;
+
+export function parsePiJsonOutput(stdout: string): {
+  ok: boolean;
+  conversationId: string;
+  response: string;
+  error: string;
+};
+
+export function describePiEvent(obj: unknown): { label: string; state: string; isTool: boolean } | null;
+
+export function runPiTurn(
+  event: InboundEventLike,
+  sessionState: SessionMapping,
+  config: {
+    workerLabel: string;
+    piBin?: string;
+    piModel?: string;
+    piDefaultModel?: string;
+    workdir: string;
+    timeoutMs: number;
+    idleTimeoutMs?: number;
+    maxDurationMs?: number;
+  },
+  runner?: typeof spawnCommand,
+  opts?: {
+    crossDeviceContext?: string;
+    signal?: AbortSignal;
+    cwd?: string;
+    workspaceName?: string;
+    onStatus?: (snapshot: AgyStatusSnapshot) => void;
+  },
+): Promise<{
+  ok: boolean;
+  timedOut: boolean;
+  cancelled: boolean;
+  conversationId: string;
+  responseText: string;
+  modelUsed: string;
+  workspaceUsed: string;
   error: string;
 }>;

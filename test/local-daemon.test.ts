@@ -19,10 +19,17 @@ import {
   maybeFetchCrossDeviceContext,
   parseAgyJsonOutput,
   parseAgyModelsOutput,
+  parseCodexJsonOutput,
+  parsePiJsonOutput,
+  parsePiModelsOutput,
   probeAgyReadiness,
+  probeCodexReadiness,
+  probePiReadiness,
   redactSecrets,
   resolveWorkspaceDir,
   runAgyTurn,
+  runCodexTurn,
+  runPiTurn,
   sendFallbackWeChatReply,
   spawnCommand,
   splitWeChatText,
@@ -465,4 +472,117 @@ test('presentation routing: table-to-mobile-cards, 200-char threshold -> interac
   ].join('\n');
   const cleanSummary = buildWeChatSummary(withOrphanHeading, 260, 5);
   assert.doesNotMatch(cleanSummary, /二、均线系统/);
+});
+
+test('parseAgyJsonOutput falls back to last step_update text when final result.response is empty', () => {
+  const stdout = [
+    '{"event":"init","conversation_id":"conv-step-1"}',
+    '{"event":"step_update","step_update":{"planner_response":{"modified_response":"已为你完成腾讯控股技术面分析。"}} }',
+    '{"event":"result","result":{"conversation_id":"conv-step-1","status":"SUCCESS","response":""}}',
+  ].join('\n');
+  const parsed = parseAgyJsonOutput(stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.conversationId, 'conv-step-1');
+  assert.equal(parsed.response, '已为你完成腾讯控股技术面分析。');
+});
+
+test('codex executor: parses JSONL, probes login status, runs fresh/resume turns with live steps', async () => {
+  const probeOk = await probeCodexReadiness({ codexBin: 'codex', workdir: '/tmp' }, async () => ({
+    exitCode: 0,
+    stdout: 'Logged in using ChatGPT\n',
+    stderr: '',
+    timedOut: false,
+  }));
+  assert.equal(probeOk.ready, true);
+
+  const probeFail = await probeCodexReadiness({ codexBin: 'codex', workdir: '/tmp' }, async () => ({
+    exitCode: 1,
+    stdout: '',
+    stderr: 'Not logged in',
+    timedOut: false,
+  }));
+  assert.equal(probeFail.ready, false);
+
+  const jsonl = [
+    'WARNING: banner line',
+    '{"type":"thread.started","thread_id":"thr-123"}',
+    '{"type":"item.completed","item":{"id":"item_0","type":"error","message":"config warn","severity":"warning"}}',
+    '{"type":"turn.started"}',
+    '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"分析完成：当前仓位健康。","phase":"final_answer"}}',
+    '{"type":"turn.completed","usage":{"output_tokens":12}}',
+  ].join('\n');
+  const parsed = parseCodexJsonOutput(jsonl);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.conversationId, 'thr-123');
+  assert.equal(parsed.response, '分析完成：当前仓位健康。');
+
+  const calls: string[][] = [];
+  const statuses: string[] = [];
+  const res = await runCodexTurn(
+    { messageId: 'm-c1', sessionId: 's1', sessionName: '代码审查', text: '检查一下 git diff', model: 'gpt-6.3-astra' },
+    { codexThreadId: 'thr-prev' },
+    { codexBin: 'codex', codexSandbox: 'workspace-write', workdir: '/tmp', workerLabel: 'Mac-A', timeoutMs: 30_000 },
+    async (_bin, args, opts) => {
+      calls.push(args);
+      opts?.onLine?.('{"type":"item.started","item":{"type":"command_execution","command":"git diff"}}');
+      opts?.onLine?.('{"type":"item.completed","item":{"type":"command_execution"}}');
+      return { exitCode: 0, stdout: jsonl, stderr: '', timedOut: false, cancelled: false };
+    },
+    { onStatus: (s: any) => statuses.push(s.currentStep) },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.conversationId, 'thr-123');
+  assert.equal(calls[0]![0], 'exec');
+  assert.equal(calls[0]![1], 'resume');
+  assert.ok(calls[0]!.includes('thr-prev'));
+  assert.ok(calls[0]!.includes('gpt-6.3-astra'));
+  assert.ok(statuses.includes('执行终端命令'));
+});
+
+test('pi executor: parses --list-models table, JSONL output, and runs persistent session turns', async () => {
+  const modelsTable = [
+    'provider  model                 context  max-out  thinking  images',
+    'deepseek  deepseek-flash        1M       384K     yes       yes',
+    'google    gemini-4-neon         1.0M     32.8K    yes       yes',
+  ].join('\n');
+  const models = parsePiModelsOutput(modelsTable, 'google/gemini-4-neon');
+  assert.equal(models.length, 2);
+  assert.equal(models[0]!.id, 'google/gemini-4-neon');
+  assert.equal(models[1]!.id, 'deepseek/deepseek-flash');
+
+  const probe = await probePiReadiness({ piBin: 'pi', workdir: '/tmp', piModel: 'deepseek/deepseek-flash' }, async () => ({
+    exitCode: 0,
+    stdout: modelsTable,
+    stderr: '',
+    timedOut: false,
+  }));
+  assert.equal(probe.ready, true);
+  assert.equal(probe.models.length, 2);
+
+  const piJsonl = [
+    '{"type":"session","version":3,"id":"pi-sess-99","cwd":"/tmp"}',
+    '{"type":"turn_start"}',
+    '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Pi 已检查完仓库，一切正常。"}]}}',
+    '{"type":"agent_settled","aborted":false}',
+  ].join('\n');
+  const parsed = parsePiJsonOutput(piJsonl);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.conversationId, 'pi-sess-99');
+  assert.equal(parsed.response, 'Pi 已检查完仓库，一切正常。');
+
+  const calls: string[][] = [];
+  const res = await runPiTurn(
+    { messageId: 'm-p1', sessionId: 's-pi', sessionName: 'Pi 调试', text: '看看目录结构', model: 'deepseek/deepseek-flash' },
+    {},
+    { piBin: 'pi', workdir: '/tmp', workerLabel: 'Mac-A (pi)', timeoutMs: 30_000 },
+    async (_bin, args) => {
+      calls.push(args);
+      return { exitCode: 0, stdout: piJsonl, stderr: '', timedOut: false, cancelled: false };
+    },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.conversationId, 'pi-sess-99');
+  assert.ok(calls[0]!.includes('--mode') && calls[0]!.includes('json'));
+  assert.ok(calls[0]!.includes('--model') && calls[0]!.includes('deepseek/deepseek-flash'));
+  assert.ok(calls[0]!.includes('--session-id'));
 });

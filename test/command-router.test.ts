@@ -445,3 +445,44 @@ test('/new inherits route/model/workspace/viewMode from previous session, and /c
   const helpOut = executeGatewayCommand({ type: 'help' }, { ...ctx, now: 2400 });
   assert.match(helpOut, /\/console/);
 });
+
+test('multi-runtime codex & pi: /route resets incompatible model across runtimes and /model supports provider/model IDs', () => {
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  store.getActiveSession(1000);
+  store.setSessionTarget('default', 'agy', 1001);
+  store.setSessionModel('default', 'gemini-4-neon-high', 1002);
+
+  const workers = [
+    { workerId: 'mac-a-agy', runtime: 'agy', priority: 100, label: 'Mac-A', lastSeenAgoMs: 1000, defaultModel: 'gemini-4-neon-high' },
+    { workerId: 'mac-a-codex', runtime: 'codex', priority: 100, label: 'Mac-A (codex)', lastSeenAgoMs: 1000, defaultModel: 'gpt-6.3-astra' },
+    { workerId: 'mac-a-pi', runtime: 'pi', priority: 100, label: 'Mac-A (pi)', lastSeenAgoMs: 1000, defaultModel: 'deepseek/deepseek-flash' },
+  ];
+
+  // Switching from agy -> codex clears incompatible agy model automatically
+  executeGatewayCommand(
+    { type: 'route', target: 'codex' },
+    { store, availableTargets: ['grok', 'agy', 'codex', 'pi'], defaultTargetName: 'agy', onlineWorkers: workers, now: 1100 },
+  );
+  assert.equal(store.getActiveSession(1110).target, 'codex');
+  assert.equal(store.getActiveSession(1110).model, '');
+
+  // Switching to pi and picking a provider/model ID works cleanly
+  executeGatewayCommand(
+    { type: 'route', target: 'pi' },
+    { store, availableTargets: ['grok', 'agy', 'codex', 'pi'], defaultTargetName: 'agy', onlineWorkers: workers, now: 1200 },
+  );
+  const piModelOut = executeGatewayCommand(
+    { type: 'model', model: 'deepseek/deepseek-flash' },
+    {
+      store,
+      availableTargets: ['grok', 'agy', 'codex', 'pi'],
+      defaultTargetName: 'agy',
+      onlineWorkers: workers,
+      availableModels: [{ id: 'deepseek/deepseek-flash', label: 'deepseek-flash (deepseek)' }],
+      now: 1300,
+    },
+  );
+  assert.match(piModelOut, /deepseek\/deepseek-flash/);
+  assert.equal(store.getActiveSession(1310).model, 'deepseek/deepseek-flash');
+});
