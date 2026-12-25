@@ -2,9 +2,9 @@
 
 Universal **Weixin ClawBot Agent Gateway** on Cloudflare Workers — turning WeChat into a multi-session, multi-runtime Agent entry point with **Strategy-based Webhooks** (`grok` / `agy` / `orca` / `generic`), **Durable Object SQLite Session State Machine**, **Zero-LLM Command Router**, and **Bidirectional MCP**.
 
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE) ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![WeChat](https://img.shields.io/badge/WeChat-07C160)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE) ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![WeChat](https://img.shields.io/badge/WeChat-07C160)
 
-> **Upstream Attribution**: Evolved independently from [pjcoding/weixin-grokbot-bridge](https://github.com/pjcoding/weixin-grokbot-bridge) (MIT), which built upon [devinqiu888/weixin-agent-bridge](https://github.com/devinqiu888/weixin-agent-bridge) (MIT). Full upstream MIT notices and third-party attributions are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); this repository's work is licensed under [MITNC-1.1](LICENSE).
+> **Upstream Attribution**: Evolved independently from [pjcoding/weixin-grokbot-bridge](https://github.com/pjcoding/weixin-grokbot-bridge) (MIT), which built upon [devinqiu888/weixin-agent-bridge](https://github.com/devinqiu888/weixin-agent-bridge) (MIT). Full upstream MIT notices and third-party attributions are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); this repository's work is licensed under [MITNC-1.0](LICENSE) (MIT + NO CLAUDE License).
 
 ---
 
@@ -167,4 +167,4 @@ See [DEPLOY_GROKBOT.md](DEPLOY_GROKBOT.md) and [docs/SECURITY.md](docs/SECURITY.
 
 ## License
 
-[MITNC-1.1](LICENSE) (MIT + No Capture License, Source-Available) — see [LICENSE](LICENSE). Upstream MIT-licensed components and notices are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MITNC-1.0](LICENSE) (MIT + NO CLAUDE License, Source-Available) — see [LICENSE](LICENSE). Upstream MIT-licensed components and notices are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
