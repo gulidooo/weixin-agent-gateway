@@ -241,6 +241,19 @@ test('production router enforces owner Bearer auth and Upgrade header on GET /ws
       headers: { Authorization: 'Bearer ' + AGENT_TOK, Origin: ORIGIN },
     });
     assert.equal(agentDisconnect.status, 401);
+    const agentMcpList = await mf.dispatchFetch(ORIGIN + '/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + AGENT_TOK,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/list', params: {} }),
+    });
+    assert.equal(agentMcpList.status, 200);
+    const agentTools = ((await agentMcpList.json()) as any).result.tools.map((t: any) => t.name);
+    assert.equal(agentTools.includes('wechat_disconnect'), false, 'AGENT_TOKEN tools/list must hide wechat_disconnect');
+
     const agentMcpDisconnect = await mf.dispatchFetch(ORIGIN + '/mcp', {
       method: 'POST',
       headers: {
@@ -252,7 +265,7 @@ test('production router enforces owner Bearer auth and Upgrade header on GET /ws
     });
     assert.equal(agentMcpDisconnect.status, 200);
     const agentMcpDisconnectBody = (await agentMcpDisconnect.json()) as any;
-    assert.equal(agentMcpDisconnectBody.result.isError, true);
+    assert.equal(agentMcpDisconnectBody.error?.code, -32602);
     agentWorker.close();
     await new Promise((r) => setTimeout(r, 40));
 
@@ -527,24 +540,33 @@ test('readiness probe skips unready Mac, dynamic models update /model, progress 
       type: 'capabilities',
       ready: true,
       reason: '',
+      supportsModel: true,
+      supportsWorkspace: true,
       models: [
         { id: 'gemini-5-preview', label: 'Gemini 5 Preview' },
         { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
       ],
+      workspaces: [
+        { name: 'workspace', label: '默认总工作区' },
+        { name: 'weixin-agent-gateway', label: 'weixin-agent-gateway' },
+      ],
     });
     await new Promise((r) => setTimeout(r, 60));
 
-    // /nodes shows Mac-A as unready and /model shows Mac-B's dynamically reported models!
-    nextMsgs = [textMsg('c-nodes', 'nodes'), textMsg('c-route', 'route 2'), textMsg('c-model', 'model')];
+    // /nodes shows Mac-A as unready, /model shows dynamic models, and ws 2 binds workspace!
+    nextMsgs = [textMsg('c-nodes', 'nodes'), textMsg('c-route', 'route 2'), textMsg('c-model', 'model'), textMsg('c-ws', 'ws 2')];
     await call('/poll');
     assert.ok(wechatSent.some((t) => t.includes('未就绪(未登录 agy)')));
-    assert.ok(wechatSent.some((t) => t.includes('1. Gemini 5 Preview (gemini-5-preview)')));
+    assert.ok(wechatSent.some((t) => t.includes('Claude Opus 5.5 (High)')));
+    assert.ok(wechatSent.some((t) => t.includes('工作区切换为：[2] weixin-agent-gateway')));
 
-    // Even though route 2 picked mac-a-agy (higher priority), mac-a is unready -> automatically dispatches to mac-b!
+    // Even though route 2 picked mac-a-agy (higher priority), mac-a is unready -> automatically dispatches to mac-b with workspace & sessionMessageCount!
     nextMsgs = [textMsg('m-skip-unready', '测试跳过未登录节点')];
     await call('/poll');
     const bDispatch = await macB.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-skip-unready');
     assert.equal(bDispatch.event.text, '测试跳过未登录节点');
+    assert.equal(bDispatch.event.workspace, 'weixin-agent-gateway');
+    assert.equal(typeof bDispatch.event.sessionMessageCount, 'number');
     assert.equal(macA.received.filter((m) => m.type === 'dispatch').length, 0);
 
     // Progress frame delivers hint without marking message sent (stays pending for final reply)

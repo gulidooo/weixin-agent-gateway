@@ -21,7 +21,7 @@ export interface McpBackend {
   replyImage?(messageId: string, imageBase64: string): Promise<unknown>;
   replyFile?(messageId:string,fileName:string,fileBase64:string):Promise<unknown>;
   push(idempotencyKey: string, text: string): Promise<unknown>;
-  disconnect(): Promise<unknown>;
+  disconnect?(): Promise<unknown>;
   eventsEnabled?: boolean;
   subscribe?(params: EventSubscribeParams): Promise<EventSubscriptionResult>;
   unsubscribe?(params: EventUnsubscribeParams): Promise<Record<string, never>>;
@@ -326,7 +326,7 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
     case "ping": return replyResult({});
     case "tools/list":
       if (params.cursor !== undefined) return error(id, -32602, "No pagination cursor is supported");
-      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile) && (tool.name!=="ctx_get" || backend.ctxGet) && (tool.name!=="ctx_append" || backend.ctxAppend) && (tool.name!=="ctx_search" || backend.ctxSearch) && (tool.name!=="ctx_compact" || backend.ctxCompact)) });
+      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile) && (tool.name!=="wechat_disconnect" || backend.disconnect) && (tool.name!=="ctx_get" || backend.ctxGet) && (tool.name!=="ctx_append" || backend.ctxAppend) && (tool.name!=="ctx_search" || backend.ctxSearch) && (tool.name!=="ctx_compact" || backend.ctxCompact)) });
     case "tools/call": {
       const args = params.arguments ?? {};
       if (typeof params.name !== "string" || !object(args)) return error(id, -32602, "Invalid tool call");
@@ -444,8 +444,9 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
           operation = () => backend.ctxCompact!({ summary, ...(session_id ? { session_id } : {}), ...(keep_recent !== undefined ? { keep_recent } : {}) }); break;
         }
         case "wechat_disconnect":
+          if (!backend.disconnect) return error(id, -32602, "Disconnect is not enabled for this token");
           if (!onlyKeys(args, [])) return error(id, -32602, "wechat_disconnect takes no arguments");
-          operation = () => backend.disconnect(); break;
+          operation = () => backend.disconnect!(); break;
         default: return error(id, -32602, "Unknown tool");
       }
       try {

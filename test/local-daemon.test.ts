@@ -5,13 +5,18 @@ import path from 'node:path';
 import { rmSync } from 'node:fs';
 import {
   LocalStateStore,
+  appendSourceFooter,
   buildAgentPrompt,
+  discoverLocalWorkspaces,
   formatCrossDeviceContext,
+  formatForWeChat,
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
   parseAgyJsonOutput,
   parseAgyModelsOutput,
   probeAgyReadiness,
+  redactSecrets,
+  resolveWorkspaceDir,
   runAgyTurn,
   sendFallbackWeChatReply,
   splitWeChatText,
@@ -39,12 +44,12 @@ test('parseAgyJsonOutput parses valid agy JSON (SUCCESS and OK) even with leadin
   assert.equal(errParsed.error, 'invalid model');
 });
 
-test('splitWeChatText splits long text cleanly at paragraph boundaries', () => {
+test('splitWeChatText splits long text cleanly at paragraph boundaries with (1/N) prefixes', () => {
   assert.deepEqual(splitWeChatText('短消息', 100), ['短消息']);
-  const p1 = 'A'.repeat(60);
-  const p2 = 'B'.repeat(60);
-  const chunks = splitWeChatText(`${p1}\n\n${p2}`, 80);
-  assert.deepEqual(chunks, [p1, p2]);
+  const p1 = 'A'.repeat(160);
+  const p2 = 'B'.repeat(160);
+  const chunks = splitWeChatText(`${p1}\n\n${p2}`, 220);
+  assert.deepEqual(chunks, [`(1/2)\n${p1}`, `(2/2)\n${p2}`]);
 });
 
 test('buildAgentPrompt includes sessionId, messageId, and MCP instructions', () => {
@@ -232,7 +237,67 @@ test('cross-device context auto-injection triggers on first local turn or extern
     'm-cur',
     { agyConversationId: 'conv-1', lastGatewayMessageCount: 5 },
     mockFetch as any,
+    10,
   );
   assert.match(diverged.contextBlock, /Cross-Device Context Snapshot/);
   assert.match(formatCrossDeviceContext(ctxPayload, 'm-cur'), /建议 78-85 分批换腾讯/);
+
+  // 4. 0ms fast-path: skips HTTP fetch completely when eventSessionMessageCount <= localCount + 1
+  let fastPathFetchCount = 0;
+  const fastRes = await maybeFetchCrossDeviceContext(
+    'https://gw.test',
+    'tok',
+    'default',
+    'm-cur',
+    { agyConversationId: 'conv-1', lastGatewayMessageCount: 9 },
+    (async () => {
+      fastPathFetchCount++;
+      return mockFetch();
+    }) as any,
+    10,
+  );
+  assert.equal(fastPathFetchCount, 0);
+  assert.equal(fastRes.fetched, false);
+  assert.equal(fastRes.contextBlock, '');
+});
+
+test('redactSecrets blocks full token, partial slices, and common API key patterns', () => {
+  const token = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const input = [
+    `Full: ${token}`,
+    `Head: ${token.slice(0, 16)}`,
+    `Header: Bearer someSuperSecretBearerToken123456`,
+    `GH: gho_abcdefghijklmnopqrstuvwxyz123456`,
+  ].join('\n');
+  const safe = redactSecrets(input, [token]);
+  assert.ok(!safe.includes(token));
+  assert.ok(!safe.includes(token.slice(0, 16)));
+  assert.ok(!safe.includes('someSuperSecretBearerToken123456'));
+  assert.ok(!safe.includes('gho_abcdefghijklmnopqrstuvwxyz123456'));
+  assert.match(safe, /\[REDACTED_SECRET\]/);
+});
+
+test('formatForWeChat cleans Markdown noise and appendSourceFooter adds compact node/model/workspace tag', () => {
+  const md = '### 结论\n\n这是**加粗重点**和`代码片段`，详见 [文档](https://example.com)。\n\n---\n\n```ts\nconst x = 1;\n```';
+  const clean = formatForWeChat(md);
+  assert.match(clean, /【结论】/);
+  assert.match(clean, /这是加粗重点和代码片段/);
+  assert.match(clean, /文档 \(https:\/\/example\.com\)/);
+  assert.ok(!clean.includes('**'));
+  assert.ok(!clean.includes('```'));
+
+  const withFooter = appendSourceFooter(clean, {
+    workerLabel: 'Daniels-MacBook-Pro-14',
+    model: 'gemini-4-neon-high',
+    workspace: 'weixin-agent-gateway',
+    enabled: true,
+  });
+  assert.match(withFooter, /— Daniels-MacBook-Pro-14 · neon-high · weixin-agent-gateway$/);
+});
+
+test('discoverLocalWorkspaces & resolveWorkspaceDir enforce strict whitelist against traversal', () => {
+  const catalog = discoverLocalWorkspaces(process.cwd());
+  assert.ok(catalog.length >= 1);
+  const traversal = resolveWorkspaceDir('../../etc', catalog, process.cwd());
+  assert.equal(traversal.path, path.resolve(process.cwd()));
 });

@@ -2,7 +2,7 @@
 // Persists active/paused/archived conversation sessions and per-session webhook target bindings.
 
 export const CREATE_SESSIONS =
-  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
+  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
 
 export const CREATE_SESSION_META =
   'CREATE TABLE IF NOT EXISTS session_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
@@ -15,6 +15,7 @@ export interface SessionRecord {
   status: SessionStatus;
   target: string;
   model: string;
+  workspace: string;
   summary: string;
   messageCount: number;
   createdAt: number;
@@ -28,6 +29,7 @@ type SessionRow = {
   status: string;
   target: string;
   model?: string;
+  workspace?: string;
   summary: string;
   message_count: number;
   created_at: number;
@@ -53,6 +55,7 @@ function toRecord(row: SessionRow): SessionRecord {
     status,
     target: row.target,
     model: row.model ?? '',
+    workspace: row.workspace ?? '',
     summary: row.summary,
     messageCount: row.message_count,
     createdAt: row.created_at,
@@ -75,6 +78,11 @@ export class SessionStore {
     this.sql.exec(CREATE_SESSION_META);
     try {
       this.sql.exec("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+    } catch {
+      /* Column already exists. */
+    }
+    try {
+      this.sql.exec("ALTER TABLE sessions ADD COLUMN workspace TEXT NOT NULL DEFAULT ''");
     } catch {
       /* Column already exists. */
     }
@@ -137,6 +145,7 @@ export class SessionStore {
       status: 'active',
       target: '',
       model: '',
+      workspace: '',
       summary: '',
       messageCount: 0,
       createdAt: now,
@@ -181,6 +190,7 @@ export class SessionStore {
       status: 'active',
       target: cleanTarget,
       model: '',
+      workspace: '',
       summary: '',
       messageCount: 0,
       createdAt: now,
@@ -300,6 +310,20 @@ export class SessionStore {
       sessionId,
     );
     return { ...existing, model: cleanModel, updatedAt: now };
+  }
+
+  /** Binds a session to a named local workspace (e.g. 'weixin-agent-gateway', or '' for node default). */
+  setSessionWorkspace(sessionId: string, workspaceName: string, now: number = Date.now()): SessionRecord | null {
+    const existing = this.getById(sessionId);
+    if (!existing) return null;
+    const cleanWs = workspaceName.trim().slice(0, 128);
+    this.sql.exec(
+      'UPDATE sessions SET workspace = ?, updated_at = ? WHERE id = ?',
+      cleanWs,
+      now,
+      sessionId,
+    );
+    return { ...existing, workspace: cleanWs, updatedAt: now };
   }
 
   /** Increments message_count and updates updated_at for a session. */

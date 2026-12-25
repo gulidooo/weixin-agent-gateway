@@ -25,7 +25,9 @@ export interface NormalizedWeixinEvent {
   createdAt: string;
   sessionId?: string;
   sessionName?: string;
+  sessionMessageCount?: number;
   model?: string;
+  workspace?: string;
 }
 
 export interface WebhookHeaderParams {
@@ -126,6 +128,7 @@ export class AgyWebhookStrategy implements WebhookStrategy {
         id: event.sessionId ?? 'default',
         name: event.sessionName ?? 'default',
         ...(event.model ? { model: event.model } : {}),
+        ...(event.workspace ? { workspace: event.workspace } : {}),
       },
       message: {
         id: event.messageId,
@@ -165,6 +168,7 @@ export class OrcaWebhookStrategy implements WebhookStrategy {
         id: event.sessionId ?? 'default',
         name: event.sessionName ?? 'default',
         ...(event.model ? { model: event.model } : {}),
+        ...(event.workspace ? { workspace: event.workspace } : {}),
       },
       payload: {
         messageId: event.messageId,
@@ -204,6 +208,7 @@ export class GenericWebhookStrategy implements WebhookStrategy {
         id: event.sessionId ?? 'default',
         name: event.sessionName ?? 'default',
         ...(event.model ? { model: event.model } : {}),
+        ...(event.workspace ? { workspace: event.workspace } : {}),
       },
       message: {
         messageId: event.messageId,
@@ -358,10 +363,16 @@ export function resolveWebhookTargets(env: WebhookEnv): ResolvedWebhookTargets {
 
 export function buildNormalizedBurstEvent(
   messages: readonly BurstMessage[],
-  session?: { id: string; name: string; model?: string },
+  session?: { id: string; name: string; model?: string; workspace?: string; messageCount?: number },
 ): NormalizedWeixinEvent {
   const sessionFields = session
-    ? { sessionId: session.id, sessionName: session.name, ...(session.model ? { model: session.model } : {}) }
+    ? {
+        sessionId: session.id,
+        sessionName: session.name,
+        ...(session.model ? { model: session.model } : {}),
+        ...(session.workspace ? { workspace: session.workspace } : {}),
+        ...(typeof session.messageCount === 'number' ? { sessionMessageCount: session.messageCount } : {}),
+      }
     : {};
   if (messages.length === 1) {
     const m = messages[0]!;

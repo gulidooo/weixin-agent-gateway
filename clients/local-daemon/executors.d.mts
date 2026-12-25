@@ -10,26 +10,42 @@ export interface ModelEntry {
   label: string;
 }
 
+export interface WorkspaceEntry {
+  name: string;
+  label: string;
+  path: string;
+}
+
 export class LocalStateStore {
   constructor(filePath: string);
   load(): void;
   save(): void;
   hasProcessed(messageId: string): boolean;
   markProcessed(messageId: string): void;
-  getSession(sessionId: string): SessionMapping;
-  updateSession(sessionId: string, patch: Partial<SessionMapping>): void;
+  getSession(sessionKey: string): SessionMapping;
+  updateSession(sessionKey: string, patch: Partial<SessionMapping>): void;
 }
 
 export interface InboundEventLike {
   messageId: string;
   sessionId?: string;
   sessionName?: string;
+  sessionMessageCount?: number;
   model?: string;
+  workspace?: string;
   text?: string;
   hasAttachment?: boolean;
   attachments?: unknown[];
   createdAt?: string;
 }
+
+export function discoverLocalWorkspaces(defaultWorkdir: string, extraSpec?: string): WorkspaceEntry[];
+
+export function resolveWorkspaceDir(
+  workspaceName: string | undefined,
+  catalog: WorkspaceEntry[],
+  defaultWorkdir: string,
+): { name: string; path: string };
 
 export function parseAgyModelsOutput(stdout: string): ModelEntry[];
 
@@ -47,12 +63,25 @@ export function maybeFetchCrossDeviceContext(
   currentMessageId: string,
   sessionState: SessionMapping,
   fetcher?: typeof fetch,
-): Promise<{ contextBlock: string; gatewayCount: number }>;
+  eventSessionMessageCount?: number,
+): Promise<{ contextBlock: string; gatewayCount: number; fetched: boolean }>;
 
 export function buildAgentPrompt(
   event: InboundEventLike,
   workerLabel: string,
   crossDeviceContext?: string,
+  workspaceName?: string,
+): string;
+
+export function redactSecrets(text: string, secrets?: string[]): string;
+
+export function formatForWeChat(text: string): string;
+
+export function shortModelTag(modelId: string): string;
+
+export function appendSourceFooter(
+  text: string,
+  opts: { workerLabel: string; model?: string; workspace?: string; enabled?: boolean },
 ): string;
 
 export function parseAgyJsonOutput(stdout: string): {
@@ -86,6 +115,7 @@ export function sendFallbackWeChatReply(
   messageId: string,
   text: string,
   fetcher?: typeof fetch,
+  secrets?: string[],
 ): Promise<number>;
 
 export interface SpawnResult {
@@ -110,18 +140,21 @@ export function runAgyTurn(
     agyBin: string;
     agyMode: string;
     agyModel: string;
+    agySandbox?: boolean;
     agySkipPermissions: boolean;
     workdir: string;
     timeoutMs: number;
   },
   runner?: typeof spawnCommand,
-  opts?: { crossDeviceContext?: string; signal?: AbortSignal },
+  opts?: { crossDeviceContext?: string; signal?: AbortSignal; cwd?: string; workspaceName?: string },
 ): Promise<{
   ok: boolean;
   timedOut: boolean;
   cancelled: boolean;
   conversationId: string;
   responseText: string;
+  modelUsed: string;
+  workspaceUsed: string;
   error: string;
 }>;
 
@@ -138,12 +171,14 @@ export function runOrcaTurn(
     timeoutMs: number;
   },
   runner?: typeof spawnCommand,
-  opts?: { crossDeviceContext?: string; signal?: AbortSignal },
+  opts?: { crossDeviceContext?: string; signal?: AbortSignal; cwd?: string; workspaceName?: string },
 ): Promise<{
   ok: boolean;
   timedOut: boolean;
   cancelled: boolean;
   orcaSessionId: string;
   responseText: string;
+  modelUsed?: string;
+  workspaceUsed?: string;
   error: string;
 }>;
