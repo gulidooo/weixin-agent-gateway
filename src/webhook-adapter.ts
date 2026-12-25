@@ -25,6 +25,7 @@ export interface NormalizedWeixinEvent {
   createdAt: string;
   sessionId?: string;
   sessionName?: string;
+  model?: string;
 }
 
 export interface WebhookHeaderParams {
@@ -124,6 +125,7 @@ export class AgyWebhookStrategy implements WebhookStrategy {
       session: {
         id: event.sessionId ?? 'default',
         name: event.sessionName ?? 'default',
+        ...(event.model ? { model: event.model } : {}),
       },
       message: {
         id: event.messageId,
@@ -162,6 +164,7 @@ export class OrcaWebhookStrategy implements WebhookStrategy {
       session: {
         id: event.sessionId ?? 'default',
         name: event.sessionName ?? 'default',
+        ...(event.model ? { model: event.model } : {}),
       },
       payload: {
         messageId: event.messageId,
@@ -200,6 +203,7 @@ export class GenericWebhookStrategy implements WebhookStrategy {
       session: {
         id: event.sessionId ?? 'default',
         name: event.sessionName ?? 'default',
+        ...(event.model ? { model: event.model } : {}),
       },
       message: {
         messageId: event.messageId,
@@ -354,8 +358,11 @@ export function resolveWebhookTargets(env: WebhookEnv): ResolvedWebhookTargets {
 
 export function buildNormalizedBurstEvent(
   messages: readonly BurstMessage[],
-  session?: { id: string; name: string },
+  session?: { id: string; name: string; model?: string },
 ): NormalizedWeixinEvent {
+  const sessionFields = session
+    ? { sessionId: session.id, sessionName: session.name, ...(session.model ? { model: session.model } : {}) }
+    : {};
   if (messages.length === 1) {
     const m = messages[0]!;
     const attachments = attachmentMeta(m.attachments);
@@ -367,7 +374,7 @@ export function buildNormalizedBurstEvent(
       attachmentCount: attachments.length,
       attachments,
       createdAt: new Date(m.createdAt).toISOString(),
-      ...(session ? { sessionId: session.id, sessionName: session.name } : {}),
+      ...sessionFields,
     };
   }
   const latest = messages[messages.length - 1]!;
@@ -383,7 +390,7 @@ export function buildNormalizedBurstEvent(
     attachmentCount: attachments.length,
     attachments,
     createdAt: new Date(latest.createdAt).toISOString(),
-    ...(session ? { sessionId: session.id, sessionName: session.name } : {}),
+    ...sessionFields,
   };
 }
 

@@ -79,10 +79,9 @@ export function buildAgentPrompt(event, workerLabel) {
     `attachments: ${attachmentsSummary}`,
     '',
     'Instructions:',
-    `1. If you need prior cross-device context for this session, call MCP tool ctx_get(session_id="${sessionId}").`,
-    '2. If attachments are present, call MCP tool wechat_get_attachment(messageId, index) to inspect them.',
-    `3. Send your reply to the user by calling MCP tool wechat_reply(messageId="${event.messageId}", text="...") in concise, mobile-friendly plain text (avoid raw Markdown tables/heavy formatting; split long responses into parts under 800 characters).`,
-    '4. If MCP wechat_reply is unavailable, output your plain-text reply directly as your final response and the local daemon will forward it to WeChat.',
+    '1. Reply directly in your final response text using concise, mobile-friendly plain text (avoid raw Markdown tables or heavy formatting). The local daemon automatically chunks and delivers your text response to WeChat — do NOT call MCP wechat_reply for text replies.',
+    `2. If you need prior cross-device conversation history for this session, call MCP tool ctx_get(session_id="${sessionId}") or ctx_search.`,
+    '3. If attachments are present, call MCP tool wechat_get_attachment(messageId, index) to inspect them.',
     '',
     'User message:',
     event.text || '',
@@ -238,12 +237,25 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env } = {}) {
   });
 }
 
+const AGY_SESSION_MCP_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: [
+      'mcp(weixin/ctx_get)',
+      'mcp(weixin/ctx_search)',
+      'mcp(weixin/wechat_get_attachment)',
+      'mcp(weixin/wechat_reply_image)',
+      'mcp(weixin/wechat_reply_file)',
+    ],
+  },
+});
+
 export async function runAgyTurn(event, sessionState, config, runner = spawnCommand) {
   const prompt = buildAgentPrompt(event, config.workerLabel);
+  const effectiveModel = (event.model || config.agyModel || '').trim();
   const buildArgs = (conversationId) => {
-    const args = ['-p', prompt, '--output-format', 'json'];
+    const args = ['-p', prompt, '--output-format', 'json', '--settings', AGY_SESSION_MCP_SETTINGS];
     if (config.agyMode) args.push('--mode', config.agyMode);
-    if (config.agyModel) args.push('--model', config.agyModel);
+    if (effectiveModel) args.push('--model', effectiveModel);
     if (config.agySkipPermissions) args.push('--dangerously-skip-permissions');
     if (conversationId) args.push('--conversation', conversationId);
     return args;
@@ -255,8 +267,8 @@ export async function runAgyTurn(event, sessionState, config, runner = spawnComm
   });
   let parsed = parseAgyJsonOutput(res.stdout);
 
-  // If resuming a previous conversation fails (e.g. deleted or created on another Mac), retry fresh once.
-  if (sessionState.agyConversationId && (!parsed.ok || res.exitCode !== 0) && !res.timedOut) {
+  // If resuming a previous conversation fails (or produced an empty response after an error), retry fresh once.
+  if (sessionState.agyConversationId && (!parsed.ok || res.exitCode !== 0 || !parsed.response.trim()) && !res.timedOut) {
     res = await runner(config.agyBin, buildArgs(''), {
       cwd: config.workdir,
       timeoutMs: config.timeoutMs,

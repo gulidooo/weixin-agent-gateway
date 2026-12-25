@@ -18,6 +18,7 @@ export interface InboundEventLike {
   messageId: string;
   sessionId?: string;
   sessionName?: string;
+  model?: string;
   text?: string;
   hasAttachment?: boolean;
   attachments?: unknown[];

@@ -95,11 +95,12 @@ export class WeixinAccount extends DurableObject<Env> {
  private availableRouteTargets(now=Date.now()) {
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
   const workers=this.wsPool().listWorkers(now);
+  // Only expose actually configured HTTP targets and currently online Mac nodes in the numbered list.
   const names=new Set<string>(targets.keys());
-  for(const rt of BUILTIN_WS_RUNTIMES)names.add(rt);
-  for(const w of workers){names.add(w.runtime);names.add(w.workerId);}
+  const aliases=new Set<string>(BUILTIN_WS_RUNTIMES);
+  for(const w of workers){names.add(w.workerId);aliases.add(w.runtime);}
   const fallback=resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,'agy');
-  return {targets,defaultTarget,workers,availableTargets:Array.from(names),offlineFallbackTarget:fallback?.name??null};
+  return {targets,defaultTarget,workers,availableTargets:Array.from(names),routeAliases:Array.from(aliases),offlineFallbackTarget:fallback?.name??null};
  }
  private events() { return new EventStore(this.ctx,(this.env.CALLBACK_HOSTS ?? '').split(',').map(x=>x.trim()).filter(Boolean)); }
  async subscribe(params:EventSubscribeParams,oauthGrant?:string) { return this.events().subscribe(params,oauthGrant); }
@@ -186,7 +187,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession();
   const {targets,workers,offlineFallbackTarget}=this.availableRouteTargets();
-  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
+  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
  }
  /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS (plain vars) override the defaults, e.g. in tests. */
  private debounceConfig() {
@@ -220,7 +221,7 @@ export class WeixinAccount extends DurableObject<Env> {
   if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
     rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
-    {id:session.id,name:session.name},
+    {id:session.id,name:session.name,model:session.model||undefined},
    );
    const httpTarget=targets.get(requestedTarget);
    const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
@@ -284,8 +285,8 @@ export class WeixinAccount extends DurableObject<Env> {
        const insertedCmd=this.ctx.storage.sql.exec("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,'sent',NULL,NULL,?) RETURNING id",msg.message_id,msg.from_user_id,visible,msg.context_token??'',now).toArray();
        if(insertedCmd.length){
         batch.inserted++;
-        const {availableTargets,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
-        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,now});
+        const {availableTargets,routeAliases,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
+        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,routeAliases,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,now});
         this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
         if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
        }else batch.duplicates++;

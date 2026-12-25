@@ -2,7 +2,7 @@
 // Persists active/paused/archived conversation sessions and per-session webhook target bindings.
 
 export const CREATE_SESSIONS =
-  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
+  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
 
 export const CREATE_SESSION_META =
   'CREATE TABLE IF NOT EXISTS session_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
@@ -14,6 +14,7 @@ export interface SessionRecord {
   name: string;
   status: SessionStatus;
   target: string;
+  model: string;
   summary: string;
   messageCount: number;
   createdAt: number;
@@ -26,6 +27,7 @@ type SessionRow = {
   name: string;
   status: string;
   target: string;
+  model?: string;
   summary: string;
   message_count: number;
   created_at: number;
@@ -50,6 +52,7 @@ function toRecord(row: SessionRow): SessionRecord {
     name: row.name,
     status,
     target: row.target,
+    model: row.model ?? '',
     summary: row.summary,
     messageCount: row.message_count,
     createdAt: row.created_at,
@@ -70,6 +73,11 @@ export class SessionStore {
   init(): void {
     this.sql.exec(CREATE_SESSIONS);
     this.sql.exec(CREATE_SESSION_META);
+    try {
+      this.sql.exec("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+    } catch {
+      /* Column already exists. */
+    }
   }
 
   private getById(id: string): SessionRecord | null {
@@ -128,6 +136,7 @@ export class SessionStore {
       name: 'default',
       status: 'active',
       target: '',
+      model: '',
       summary: '',
       messageCount: 0,
       createdAt: now,
@@ -171,6 +180,7 @@ export class SessionStore {
       name: cleanName,
       status: 'active',
       target: cleanTarget,
+      model: '',
       summary: '',
       messageCount: 0,
       createdAt: now,
@@ -276,6 +286,20 @@ export class SessionStore {
       sessionId,
     );
     return { ...existing, target: cleanTarget, updatedAt: now };
+  }
+
+  /** Binds a session to a preferred model ID (e.g. 'gemini-4-neon-high', or '' for runtime default). */
+  setSessionModel(sessionId: string, modelName: string, now: number = Date.now()): SessionRecord | null {
+    const existing = this.getById(sessionId);
+    if (!existing) return null;
+    const cleanModel = modelName.trim().slice(0, 128);
+    this.sql.exec(
+      'UPDATE sessions SET model = ?, updated_at = ? WHERE id = ?',
+      cleanModel,
+      now,
+      sessionId,
+    );
+    return { ...existing, model: cleanModel, updatedAt: now };
   }
 
   /** Increments message_count and updates updated_at for a session. */
