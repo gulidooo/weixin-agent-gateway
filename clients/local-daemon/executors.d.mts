@@ -22,7 +22,7 @@ export class LocalStateStore {
   save(): void;
   hasProcessed(messageId: string): boolean;
   markProcessed(messageId: string): void;
-  getSession(sessionKey: string): SessionMapping;
+  getSession(sessionKey: string, fallbackKey?: string): SessionMapping;
   updateSession(sessionKey: string, patch: Partial<SessionMapping>): void;
 }
 
@@ -33,6 +33,7 @@ export interface InboundEventLike {
   sessionMessageCount?: number;
   model?: string;
   workspace?: string;
+  workerSessions?: Record<string, string>;
   text?: string;
   hasAttachment?: boolean;
   attachments?: unknown[];

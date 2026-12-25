@@ -634,8 +634,25 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
     case 'progress': {
       const active = store.getActiveSession(now);
       const task = ctx.activeTask;
+      const eff = resolveEffectiveModelAndWorkspace(active, ctx.onlineWorkers, ctx.availableModels, ctx.availableWorkspaces);
+      const workers = ctx.onlineWorkers ?? [];
+      const lowerTarget = active.target.trim().toLowerCase();
+      const targetWorker =
+        (lowerTarget ? workers.find((w) => w.workerId.toLowerCase() === lowerTarget) : undefined) ??
+        workers.find((w) => w.ready !== false) ??
+        workers[0];
+      const exactKey = targetWorker ? `${targetWorker.workerId}::${eff.workspaceLabel}` : '';
+      const linkedConvId =
+        (exactKey && active.workerSessions[exactKey]) ||
+        Object.values(active.workerSessions)[0] ||
+        '';
+
       if (!task) {
-        return `当前会话「${active.name}」暂无正在运行的本地任务。`;
+        const lines = [`当前会话「${active.name}」暂无正在运行的本地任务。`];
+        if (linkedConvId) {
+          lines.push(`电脑接管：agy -r ${linkedConvId}`);
+        }
+        return lines.join('\n');
       }
       const elapsedSec = Math.max(0, Math.round((now - task.startedAt) / 1000));
       const elapsedText =
@@ -655,6 +672,9 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       ];
       if (task.completedSteps.length > 0) {
         lines.push(`已完成：${task.completedSteps.slice(-4).join(' → ')}`);
+      }
+      if (linkedConvId) {
+        lines.push(`电脑接管：agy -r ${linkedConvId}`);
       }
       lines.push('发送 /stop 可立即中断。');
       return lines.join('\n');

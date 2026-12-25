@@ -309,7 +309,19 @@ async function main() {
           ...(config.debugLogText ? { textPreview: rawText.slice(0, 60) } : {}),
         });
 
-        const sessionState = state.getSession(stateKey);
+        const isDefaultWorkspace = resolvedWs.name === (workspaceCatalog[0]?.name || path.basename(path.resolve(config.workdir)));
+        const localSession = state.getSession(stateKey, isDefaultWorkspace ? sessionId : '');
+        const cloudConvId =
+          event.workerSessions && typeof event.workerSessions === 'object'
+            ? event.workerSessions[`${config.workerId}::${resolvedWs.name}`]
+            : '';
+        const sessionState =
+          !localSession.agyConversationId && !localSession.orcaSessionId && cloudConvId
+            ? {
+                ...localSession,
+                ...(config.runtime === 'orca' ? { orcaSessionId: cloudConvId } : { agyConversationId: cloudConvId }),
+              }
+            : localSession;
         const { contextBlock, gatewayCount, fetched } = await maybeFetchCrossDeviceContext(
           config.gatewayUrl,
           config.bridgeToken,
@@ -496,6 +508,7 @@ async function main() {
           state.markProcessed(messageId);
         }
 
+        const externalConvId = outcome.conversationId || outcome.orcaSessionId || '';
         sendFrame({
           type: 'result',
           deliveryId,
@@ -503,6 +516,8 @@ async function main() {
           messageId,
           ok: outcome.ok,
           repliedViaMcp,
+          workspace: resolvedWs.name,
+          ...(externalConvId ? { conversationId: externalConvId } : {}),
           ...(outcome.error ? { error: outcome.error.slice(0, 300) } : {}),
         });
         log(outcome.ok ? 'INFO' : 'ERROR', 'Turn finished', {

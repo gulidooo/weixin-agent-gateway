@@ -79,6 +79,9 @@ export class WeixinAccount extends DurableObject<Env> {
  webSocketMessage(ws:WebSocket,message:string|ArrayBuffer) {
   const res=this.wsPool().handleMessage(ws,message);
   if(res.kind==='result'){
+   if(res.sessionId&&res.workerId&&res.conversationId){
+    try{this.sessions().setWorkerConversation(res.sessionId,`${res.workerId}::${res.workspace||'workspace'}`,res.conversationId);}catch{/* Best-effort conversation ID sync. */}
+   }
    this.ctx.waitUntil(Promise.allSettled([
     this.ctx.storage.put('lastWsResult',{at:new Date().toISOString(),workerId:res.workerId??null,messageId:res.messageId??null,ok:res.ok??false,repliedViaMcp:res.repliedViaMcp??false,error:res.error??null}),
     this.stopTypingIndicator(),
@@ -198,7 +201,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession();
   const {targets,workers,offlineFallbackTarget}=this.availableRouteTargets();
-  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null,workspace:active.workspace||null},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
+  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null,workspace:active.workspace||null,workerSessions:active.workerSessions},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
  }
  /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS (plain vars) override the defaults, e.g. in tests. */
  private debounceConfig() {
@@ -232,7 +235,7 @@ export class WeixinAccount extends DurableObject<Env> {
   if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
     rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
-    {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,messageCount:session.messageCount},
+    {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
    );
    const httpTarget=targets.get(requestedTarget);
    const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;

@@ -2,7 +2,7 @@
 // Persists active/paused/archived conversation sessions and per-session webhook target bindings.
 
 export const CREATE_SESSIONS =
-  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
+  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', worker_sessions TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
 
 export const CREATE_SESSION_META =
   'CREATE TABLE IF NOT EXISTS session_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
@@ -16,6 +16,7 @@ export interface SessionRecord {
   target: string;
   model: string;
   workspace: string;
+  workerSessions: Record<string, string>;
   summary: string;
   messageCount: number;
   createdAt: number;
@@ -30,6 +31,7 @@ type SessionRow = {
   target: string;
   model?: string;
   workspace?: string;
+  worker_sessions?: string;
   summary: string;
   message_count: number;
   created_at: number;
@@ -44,6 +46,23 @@ export interface SqlExecutor {
   ): { toArray(): T[] };
 }
 
+function parseWorkerSessions(raw: string | undefined): Record<string, string> {
+  if (!raw || raw === '{}') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof k === 'string' && typeof v === 'string' && k.trim() && v.trim()) {
+        out[k.trim().slice(0, 128)] = v.trim().slice(0, 128);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function toRecord(row: SessionRow): SessionRecord {
   const status: SessionStatus =
     row.status === 'active' || row.status === 'paused' || row.status === 'archived'
@@ -56,6 +75,7 @@ function toRecord(row: SessionRow): SessionRecord {
     target: row.target,
     model: row.model ?? '',
     workspace: row.workspace ?? '',
+    workerSessions: parseWorkerSessions(row.worker_sessions),
     summary: row.summary,
     messageCount: row.message_count,
     createdAt: row.created_at,
@@ -85,6 +105,11 @@ export class SessionStore {
     }
     try {
       this.sql.exec("ALTER TABLE sessions ADD COLUMN workspace TEXT NOT NULL DEFAULT ''");
+    } catch {
+      /* Column already exists. */
+    }
+    try {
+      this.sql.exec("ALTER TABLE sessions ADD COLUMN worker_sessions TEXT NOT NULL DEFAULT '{}'");
     } catch {
       /* Column already exists. */
     }
@@ -148,6 +173,7 @@ export class SessionStore {
       target: '',
       model: '',
       workspace: '',
+      workerSessions: {},
       summary: '',
       messageCount: 0,
       createdAt: now,
@@ -193,6 +219,7 @@ export class SessionStore {
       target: cleanTarget,
       model: '',
       workspace: '',
+      workerSessions: {},
       summary: '',
       messageCount: 0,
       createdAt: now,
@@ -326,6 +353,30 @@ export class SessionStore {
       sessionId,
     );
     return { ...existing, workspace: cleanWs, updatedAt: now };
+  }
+
+  /** Stores an external worker conversation ID (e.g. agy conversation_id) keyed by workerId::workspace. */
+  setWorkerConversation(
+    sessionId: string,
+    bindingKey: string,
+    conversationId: string,
+    now: number = Date.now(),
+  ): SessionRecord | null {
+    const existing = this.getById(sessionId);
+    if (!existing) return null;
+    const cleanKey = bindingKey.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 128);
+    const cleanConv = conversationId.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 128);
+    if (!cleanKey || !cleanConv || !/^[a-zA-Z0-9._:-]{2,128}$/.test(cleanConv)) return null;
+    const nextMap: Record<string, string> = { ...existing.workerSessions, [cleanKey]: cleanConv };
+    const entries = Object.entries(nextMap);
+    const bounded = entries.length > 20 ? Object.fromEntries(entries.slice(-20)) : nextMap;
+    this.sql.exec(
+      'UPDATE sessions SET worker_sessions = ?, updated_at = MAX(updated_at, ?) WHERE id = ?',
+      JSON.stringify(bounded),
+      now,
+      sessionId,
+    );
+    return { ...existing, workerSessions: bounded, updatedAt: Math.max(existing.updatedAt, now) };
   }
 
   /** Renames an existing session after sanitizing control characters and whitespace. */

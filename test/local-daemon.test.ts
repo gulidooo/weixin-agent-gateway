@@ -68,6 +68,7 @@ test('buildAgentPrompt includes sessionId, messageId, and MCP instructions', () 
     },
     'MacBook-Pro',
   );
+  assert.ok(prompt.startsWith('[Weixin · 研发] 帮我跑一下单测\n'));
   assert.match(prompt, /messageId: msg-99/);
   assert.match(prompt, /sessionId: s-dev \(研发\)/);
   assert.match(prompt, /ctx_get\(session_id="s-dev"\)/);
@@ -131,6 +132,7 @@ test('LocalStateStore persists session state and deduplicates processed messageI
 
     const store2 = new LocalStateStore(tmpFile);
     assert.equal(store2.getSession('s-1').agyConversationId, 'conv-abc');
+    assert.equal(store2.getSession('s-1::workspace', 's-1').agyConversationId, 'conv-abc');
     assert.equal(store2.hasProcessed('m-1'), true);
   } finally {
     rmSync(tmpFile, { force: true });

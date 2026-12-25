@@ -688,15 +688,30 @@ test('native WeChat typing indicator suppresses text ack, /ps reads live WS stat
     await call('/poll');
     assert.ok(wechatSent.some((t) => t.includes('当前步骤：联网搜索资料与行情（第 2 步）') && t.includes('读取本地文件')));
 
-    // 3. Final reply sent -> typing indicator cancelled (status=2), and result clears /ps active task
+    // 3. Final reply sent -> typing indicator cancelled (status=2), result syncs conversationId to DO and clears /ps active task
     assert.equal((await call('/reply', { id: 'm-typing-1', text: '分析完成：建议观望。' })).data.status, 'sent');
-    mac.send({ type: 'result', deliveryId: dispatched.deliveryId, sessionId: 'default', messageId: 'm-typing-1', ok: true });
+    mac.send({
+      type: 'result',
+      deliveryId: dispatched.deliveryId,
+      sessionId: 'default',
+      messageId: 'm-typing-1',
+      workspace: 'workspace',
+      conversationId: 'conv-mac-sync-999',
+      ok: true,
+    });
     await new Promise((r) => setTimeout(r, 60));
     assert.ok(typingCalls.some((c) => c.status === 2));
+    assert.equal((await call('/status')).data.activeSession.workerSessions['mac-pro-agy::workspace'], 'conv-mac-sync-999');
 
     nextMsgs = [textMsg('c-ps-after', '/ps')];
     await call('/poll');
-    assert.ok(wechatSent.some((t) => t.includes('暂无正在运行的本地任务')));
+    assert.ok(wechatSent.some((t) => t.includes('暂无正在运行的本地任务') && t.includes('agy -r conv-mac-sync-999')));
+
+    // 4. Subsequent dispatch carries workerSessions for cloud-backed resume recovery
+    nextMsgs = [textMsg('m-typing-2', '继续分析')];
+    await call('/poll');
+    const dispatched2 = await mac.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-typing-2');
+    assert.equal(dispatched2.event.workerSessions?.['mac-pro-agy::workspace'], 'conv-mac-sync-999');
 
     mac.close();
   } finally {
