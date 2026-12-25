@@ -163,9 +163,9 @@ test('isMessageStillPending and sendFallbackWeChatReply call /mcp JSON-RPC prope
   assert.equal(replyCall.body.params.arguments.text, '兜底回复内容');
 });
 
-test('parseAgyModelsOutput and probeAgyReadiness detect ready models vs unsigned-in CLI', async () => {
+test('parseAgyModelsOutput and probeAgyReadiness detect ready models (tab & multi-space) vs unsigned-in CLI', async () => {
   const sample =
-    '\r⠋ Fetching available models...\rgemini-4-neon-high            Gemini Neon (High)\nclaude-opus-5-5-high          Claude Opus 5.5 (High)\n';
+    '\r⠋ Fetching available models...\rgemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high          Claude Opus 5.5 (High)\n';
   const models = parseAgyModelsOutput(sample);
   assert.deepEqual(models, [
     { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
