@@ -42,6 +42,7 @@ test('parseGatewayCommand matches slash commands and Chinese aliases', () => {
   assert.deepEqual(parseGatewayCommand('路由 grok', false), { type: 'route', target: 'grok' });
 
   assert.deepEqual(parseGatewayCommand('/help', false), { type: 'help' });
+  assert.deepEqual(parseGatewayCommand('help', false), { type: 'help' });
   assert.deepEqual(parseGatewayCommand('/commands', false), { type: 'help' });
   assert.deepEqual(parseGatewayCommand('帮助', false), { type: 'help' });
 });

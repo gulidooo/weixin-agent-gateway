@@ -136,8 +136,8 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
     return { type: 'nodes' };
   }
 
-  // /help | /commands | 帮助
-  if (/^(?:\/help|\/commands|帮助)$/i.test(trimmed)) {
+  // /help | /commands | help | 帮助
+  if (/^(?:\/help|\/commands|help|帮助)$/i.test(trimmed)) {
     return { type: 'help' };
   }
 
@@ -569,17 +569,42 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
     }
 
     case 'help': {
+      const active = store.getActiveSession(now);
+      const profile = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+      const workers = ctx.onlineWorkers ?? [];
+      const readyCount = workers.filter((w) => w.ready !== false).length;
+      const statusLine =
+        profile.mode === 'local_agent'
+          ? `当前：会话「${active.name}」| 路由 ${formatTargetLabel(active.target, defaultTargetName)} | 模型 ${active.model || '默认'} | 工作区 ${active.workspace || '默认'} | 就绪本地节点 ${readyCount}/${workers.length} 台`
+          : `当前：会话「${active.name}」| 路由 ${formatTargetLabel(active.target, defaultTargetName)}（云端）| 就绪本地节点 ${readyCount}/${workers.length} 台`;
+
       return [
-        'Weixin Agent Gateway 网关指令（零延迟本地执行）：',
-        '1. /new [名称]（别名：新对话 / 新会话）— 归档当前会话并开启新会话',
-        '2. /list（别名：会话列表 / 查看会话）— 查看带编号的当前与历史会话',
-        '3. use <序号或名称>（别名：/use / 切换）— 按序号秒切会话（如 use 2）',
-        '4. route [序号或目标]（别名：/route / 路由）— 查看编号并秒切云端/本地 Mac',
-        '5. model [序号|all|default]（别名：/model / 模型）— 查看 Top 8 / 全部模型并切换（本地 agy 生效）',
-        '6. ws [序号|default]（别名：/ws / 工作区）— 切换本地工作区目录（本地 agy 生效）',
-        '7. nodes（别名：/nodes / /status / 节点）— 查看在线 Mac 节点与降级策略',
-        '8. stop（别名：/cancel / 停止）— 立即中断当前本地任务',
-        '9. /help（别名：帮助）— 查看本帮助',
+        'Weixin Agent Gateway 指令与能力说明',
+        '（以下指令均在网关秒回，不消耗模型额度，斜杠 / 可省略）',
+        '',
+        '【一、会话与记忆】',
+        '· /new [名称]（新对话 / 新会话）— 归档当前会话并开新会话',
+        '· /list（会话列表）— 查看带编号的当前与历史会话',
+        '· use <序号或名称>（/use / 切换）— 按序号秒切会话，如 use 2',
+        '· 跨端记忆：切换 Mac 或云端 Grok 时自动同步上下文摘要与近期对话',
+        '',
+        '【二、路由与多机热备】',
+        '· nodes（/nodes / 节点）— 查看在线 Mac、就绪状态与编号列表',
+        '· route [序号|default]（/route / 路由）— 秒切云端 Grok 或指定 Mac，如 route 1 / route 2',
+        '· 自动容灾：首选 Mac 离线或未登录自动切备用 Mac，全离线自动降级云端 Grok',
+        '',
+        '【三、本地 agy 专属（模型 & 工作区）】',
+        '· model [序号|all|default]（/model / 模型）— 看常用 Top 8 或 model all 看全量并切换',
+        '· ws [序号|default]（/ws / 工作区）— 切换本机白名单目录（如 workspace / iNote / 仓库）',
+        '（提示：云端 Grok 模式不支持改模型与本地工作区）',
+        '',
+        '【四、任务控制与多模态】',
+        '· stop（/cancel / 停止）— 立即中断正在执行的本地任务',
+        '· 长任务满 30 秒自动推送进度提醒；回复末尾附「节点·模型·工作区」角标',
+        '· 支持收发图片、PDF、zip 附件；本地生成图表/文件可原生回传微信',
+        '· help（/help / 帮助）— 查看本说明',
+        '',
+        statusLine,
       ].join('\n');
     }
   }
