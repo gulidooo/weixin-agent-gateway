@@ -136,8 +136,8 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
     return { type: 'nodes' };
   }
 
-  // /help | /commands | help | 帮助
-  if (/^(?:\/help|\/commands|help|帮助)$/i.test(trimmed)) {
+  // /help | /commands | 帮助
+  if (/^(?:\/help|\/commands|帮助)$/i.test(trimmed)) {
     return { type: 'help' };
   }
 
@@ -580,7 +580,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
 
       return [
         'Weixin Agent Gateway 指令与能力说明',
-        '（以下指令均在网关秒回，不消耗模型额度，斜杠 / 可省略）',
+        '（以下指令均在网关秒回，不消耗模型额度）',
         '',
         '【一、会话与记忆】',
         '· /new [名称]（新对话 / 新会话）— 归档当前会话并开新会话',
@@ -589,20 +589,20 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '· 跨端记忆：切换 Mac 或云端 Grok 时自动同步上下文摘要与近期对话',
         '',
         '【二、路由与多机热备】',
-        '· nodes（/nodes / 节点）— 查看在线 Mac、就绪状态与编号列表',
+        '· /nodes（nodes / 节点）— 查看在线 Mac、就绪状态与编号列表',
         '· route [序号|default]（/route / 路由）— 秒切云端 Grok 或指定 Mac，如 route 1 / route 2',
         '· 自动容灾：首选 Mac 离线或未登录自动切备用 Mac，全离线自动降级云端 Grok',
         '',
         '【三、本地 agy 专属（模型 & 工作区）】',
-        '· model [序号|all|default]（/model / 模型）— 看常用 Top 8 或 model all 看全量并切换',
-        '· ws [序号|default]（/ws / 工作区）— 切换本机白名单目录（如 workspace / iNote / 仓库）',
+        '· /model [序号|all|default]（model / 模型）— 看常用 Top 8 或 model all 看全量并切换',
+        '· /ws [序号|default]（ws / 工作区）— 切换本机白名单目录（如 workspace / iNote / 仓库）',
         '（提示：云端 Grok 模式不支持改模型与本地工作区）',
         '',
         '【四、任务控制与多模态】',
-        '· stop（/cancel / 停止）— 立即中断正在执行的本地任务',
+        '· /stop（/cancel / 停止）— 立即中断正在执行的本地任务',
         '· 长任务满 30 秒自动推送进度提醒；回复末尾附「节点·模型·工作区」角标',
         '· 支持收发图片、PDF、zip 附件；本地生成图表/文件可原生回传微信',
-        '· help（/help / 帮助）— 查看本说明',
+        '· /help（帮助）— 查看本说明',
         '',
         statusLine,
       ].join('\n');
