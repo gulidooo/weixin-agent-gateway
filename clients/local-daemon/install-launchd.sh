@@ -53,6 +53,12 @@ if grep -q "REPLACE_WITH_YOUR_BRIDGE_TOKEN" "$ENV_FILE"; then
   exit 1
 fi
 
+# Copy daemon runtime files outside ~/Documents so macOS launchd is never blocked by Documents TCC.
+cp "$SCRIPT_DIR/daemon.mjs" "$CONFIG_DIR/daemon.mjs"
+cp "$SCRIPT_DIR/executors.mjs" "$CONFIG_DIR/executors.mjs"
+chmod 700 "$CONFIG_DIR/daemon.mjs"
+chmod 600 "$CONFIG_DIR/executors.mjs"
+
 cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
@@ -60,7 +66,7 @@ export PATH="/opt/homebrew/bin:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 set -a
 source "$ENV_FILE"
 set +a
-exec "$NODE_BIN" "$SCRIPT_DIR/daemon.mjs"
+exec "$NODE_BIN" "$CONFIG_DIR/daemon.mjs"
 EOF
 chmod 700 "$RUNNER_FILE"
 
