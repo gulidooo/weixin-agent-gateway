@@ -113,3 +113,11 @@ test('SessionStore setSessionTarget binds and clears target', () => {
   assert.equal(cleared?.target, '');
   assert.equal(store.setSessionTarget('missing-id', 'orca', 3000), null);
 });
+
+test('SessionStore createNewSession auto-names using Beijing time (UTC+8)', () => {
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  const ts = Date.UTC(2026, 11, 25, 7, 6, 0); // 2026-12-25 07:06 UTC = 15:06 CST (UTC+8)
+  const { current } = store.createNewSession(undefined, '', ts);
+  assert.equal(current.name, 'session-20261225-1506');
+});

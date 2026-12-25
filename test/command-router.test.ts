@@ -305,3 +305,26 @@ test('/rename command supports active and indexed sessions, and /list omits 默�
   const helpOut = executeGatewayCommand({ type: 'help' }, { ...ctx, now: 2800 });
   assert.match(helpOut, /\/rename \[序号\] <新名>/);
 });
+
+test('/route runtime pool displays ready failover priority and rejects unconfigured targets', () => {
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  const ctx = {
+    store,
+    availableTargets: ['grok', 'agy', 'mac-a-agy', 'mac-b-agy'],
+    defaultTargetName: 'grok',
+    onlineWorkers: [
+      { workerId: 'mac-a-agy', runtime: 'agy', priority: 100, label: 'Mac-A', lastSeenAgoMs: 1000, ready: false, readyReason: '未登录 agy' },
+      { workerId: 'mac-b-agy', runtime: 'agy', priority: 50, label: 'Mac-B', lastSeenAgoMs: 2000, ready: true },
+    ],
+  };
+
+  const routeList = executeGatewayCommand({ type: 'route' }, { ...ctx, now: 1000 });
+  assert.match(routeList, /2\. agy（本地自动热备 · 2台在线\/1台就绪，优先 Mac-B）/);
+
+  const badOrca = executeGatewayCommand({ type: 'route', target: 'orca' }, { ...ctx, now: 1100 });
+  assert.match(badOrca, /未配置目标「orca」/);
+
+  const bindAgy = executeGatewayCommand({ type: 'route', target: '2' }, { ...ctx, now: 1200 });
+  assert.match(bindAgy, /绑定到路由：\[2\] agy/);
+});
