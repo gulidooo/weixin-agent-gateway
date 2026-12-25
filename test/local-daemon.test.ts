@@ -453,4 +453,16 @@ test('presentation routing: table-to-mobile-cards, 200-char threshold -> interac
   const summary = buildWeChatSummary('## 结论\n\n第一点建议。\n\n第二点补充。\n\n第三点细节。', 260, 5);
   assert.match(summary, /【结论】/);
   assert.match(summary, /第一点建议/);
+
+  // Orphaned trailing section headings must be stripped so summaries never end on an empty heading
+  const withOrphanHeading = [
+    '腾讯控股今日收盘 359 港元，略高于持仓成本。',
+    '一、一句话定性',
+    '中长期空头未改，底部缩量筑底后首次放量试探箱体上沿。',
+    '日线短周期已经转强，上方 365 到 400 港元压力密集。',
+    '二、均线系统（趋势位置）',
+    '现价已站上 MA5、MA10、MA20。',
+  ].join('\n');
+  const cleanSummary = buildWeChatSummary(withOrphanHeading, 260, 5);
+  assert.doesNotMatch(cleanSummary, /二、均线系统/);
 });

@@ -9,9 +9,9 @@ import {
 } from './webhook-adapter';
 
 export const WS_WORKER_TAG = 'agent-worker';
-export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
-export const DEFAULT_WORKER_STALE_MS = 90_000;
-export const DEFAULT_WS_ACK_TIMEOUT_MS = 4_000;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
+export const DEFAULT_WORKER_STALE_MS = 45_000;
+export const DEFAULT_WS_ACK_TIMEOUT_MS = 3_000;
 export const BUILTIN_WS_RUNTIMES = ['agy', 'orca'] as const;
 
 export interface WorkerModelInfo {
@@ -510,16 +510,18 @@ export class WsWorkerPool {
     }
   }
 
-  handleClose(ws: WebSocket): void {
+  handleClose(ws: WebSocket): string | null {
     const meta = readAttachment(ws);
     if (meta) this.clearActiveTask({ workerId: meta.workerId });
     this.failPendingForSocket(ws, 'disconnected');
+    return meta?.workerId ?? null;
   }
 
-  handleError(ws: WebSocket): void {
+  handleError(ws: WebSocket): string | null {
     const meta = readAttachment(ws);
     if (meta) this.clearActiveTask({ workerId: meta.workerId });
     this.failPendingForSocket(ws, 'socket_error');
+    return meta?.workerId ?? null;
   }
 
   /** Returns live progress for a session if updated within the last 60 seconds. */
@@ -707,8 +709,16 @@ export class WsWorkerPool {
    * (either exact workerId or runtime such as 'agy' / 'orca').
    * If the primary node times out, nacks, or disconnects, fails over immediately to the next online node.
    */
-  async dispatch(targetName: string, event: NormalizedWeixinEvent, now = Date.now()): Promise<WsDispatchResult> {
-    const candidates = this.matchCandidates(targetName, now);
+  async dispatch(
+    targetName: string,
+    event: NormalizedWeixinEvent,
+    now = Date.now(),
+    excludeWorkerIds?: ReadonlySet<string>,
+  ): Promise<WsDispatchResult> {
+    const allCandidates = this.matchCandidates(targetName, now);
+    const candidates = excludeWorkerIds?.size
+      ? allCandidates.filter((c) => !excludeWorkerIds.has(c.meta.workerId))
+      : allCandidates;
     if (!candidates.length) {
       return { ok: false, tried: [], reason: 'no_online_workers' };
     }

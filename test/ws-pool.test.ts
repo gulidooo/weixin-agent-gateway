@@ -383,6 +383,8 @@ test('multi-Mac WS pool dispatches by priority, fails over on timeout/nack, and 
     assert.equal(proDispatch.runtime, 'agy');
     assert.equal(macAir.received.filter((m) => m.type === 'dispatch').length, 0);
     assert.equal(grokHooks.length, 0);
+    macPro.send({ type: 'result', deliveryId: proDispatch.deliveryId, messageId: 'm-pro-1', ok: true, repliedViaMcp: true });
+    await new Promise((r) => setTimeout(r, 30));
 
     // 2. Replace mac-pro with a non-acking (hung/asleep) socket -> fails over to mac-air automatically!
     const hungPro = await connectWorker(mf, {
@@ -399,6 +401,8 @@ test('multi-Mac WS pool dispatches by priority, fails over on timeout/nack, and 
     const airDispatch = await macAir.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-failover-2');
     assert.equal(airDispatch.event.text, '主力机卡死时自动切备用机');
     assert.equal(grokHooks.length, 0);
+    macAir.send({ type: 'result', deliveryId: airDispatch.deliveryId, messageId: 'm-failover-2', ok: true, repliedViaMcp: true });
+    await new Promise((r) => setTimeout(r, 30));
     hungPro.close();
 
     // 3. Disconnect remaining Mac -> both offline -> auto fallback to Grok Bot HTTP webhook + offline notice!

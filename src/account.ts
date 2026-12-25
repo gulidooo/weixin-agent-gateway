@@ -31,6 +31,8 @@ export const MAX_DEBOUNCE_MS = 10000;
 const CREATE_GROK_BURST = 'CREATE TABLE IF NOT EXISTS grok_burst (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL, attachments TEXT NOT NULL, created INTEGER NOT NULL)';
 const CREATE_INSTANT_ACKS = 'CREATE TABLE IF NOT EXISTS instant_acks (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 const CREATE_OFFLINE_NOTICES = 'CREATE TABLE IF NOT EXISTS offline_notices (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
+const CREATE_MESSAGE_ROUTES = "CREATE TABLE IF NOT EXISTS message_routes (message_id TEXT PRIMARY KEY, source TEXT NOT NULL, fallback_from TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)";
+const CREATE_IN_FLIGHT = 'CREATE TABLE IF NOT EXISTS in_flight_dispatches (message_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, target TEXT NOT NULL, normalized TEXT NOT NULL, dispatched_at INTEGER NOT NULL)';
 export const INSTANT_ACK_TEXT = '收到，正在处理。';
 const INSTANT_ACK_TIMEOUT_MS = 8000;
 const TYPING_TICKET_TTL_MS = 12 * 60 * 60 * 1000;
@@ -46,6 +48,8 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_GROK_OUTBOX);
   ctx.storage.sql.exec(CREATE_INSTANT_ACKS);
   ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
+  ctx.storage.sql.exec(CREATE_MESSAGE_ROUTES);
+  ctx.storage.sql.exec(CREATE_IN_FLIGHT);
   ctx.storage.sql.exec(CREATE_GROK_BURST);
   ctx.storage.sql.exec(CREATE_READER_DOCS);
   ctx.storage.sql.exec(CREATE_APPROVALS);
@@ -72,6 +76,7 @@ export class WeixinAccount extends DurableObject<Env> {
  private ensureOutboxColumns() {
   try{this.ctx.storage.sql.exec("ALTER TABLE grok_outbox ADD COLUMN target TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
   try{this.ctx.storage.sql.exec('ALTER TABLE grok_outbox ADD COLUMN normalized TEXT');}catch{/* Column already exists. */}
+  try{this.ctx.storage.sql.exec("ALTER TABLE reader_docs ADD COLUMN message_id TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
  }
  async fetch(request:Request):Promise<Response> {
   const url=new URL(request.url);
@@ -88,6 +93,13 @@ export class WeixinAccount extends DurableObject<Env> {
    if(res.sessionId&&res.workerId&&res.conversationId){
     try{this.sessions().setWorkerConversation(res.sessionId,`${res.workerId}::${res.workspace||'workspace'}`,res.conversationId);}catch{/* Best-effort conversation ID sync. */}
    }
+   if(res.messageId){
+    if(res.ok||res.repliedViaMcp||res.error==='cancelled'){
+     try{this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',res.messageId);}catch{/* ignore */}
+    }else if(res.workerId){
+     this.ctx.waitUntil(this.failoverInFlightDispatches(res.workerId,res.messageId));
+    }
+   }
    this.ctx.waitUntil(Promise.allSettled([
     this.ctx.storage.put('lastWsResult',{at:new Date().toISOString(),workerId:res.workerId??null,messageId:res.messageId??null,ok:res.ok??false,repliedViaMcp:res.repliedViaMcp??false,error:res.error??null}),
     this.stopTypingIndicator(),
@@ -98,8 +110,78 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.waitUntil(this.sendProgressNotice(res.messageId,res.progressText));
   }
  }
- webSocketClose(ws:WebSocket) { this.wsPool().handleClose(ws); }
- webSocketError(ws:WebSocket) { this.wsPool().handleError(ws); }
+ webSocketClose(ws:WebSocket) {
+  const workerId=this.wsPool().handleClose(ws);
+  if(workerId)this.ctx.waitUntil(this.failoverInFlightDispatches(workerId));
+ }
+ webSocketError(ws:WebSocket) {
+  const workerId=this.wsPool().handleError(ws);
+  if(workerId)this.ctx.waitUntil(this.failoverInFlightDispatches(workerId));
+ }
+ private recordMessageRoute(messageId:string,source:string,fallbackFrom='',now=Date.now()) {
+  try{
+   this.ctx.storage.sql.exec('DELETE FROM message_routes WHERE created_at<?',now-7*24*60*60*1000);
+   this.ctx.storage.sql.exec(
+    'INSERT INTO message_routes (message_id,source,fallback_from,created_at) VALUES(?,?,?,?) ON CONFLICT(message_id) DO UPDATE SET source=excluded.source,fallback_from=excluded.fallback_from,created_at=excluded.created_at',
+    messageId,source,fallbackFrom,now,
+   );
+  }catch{/* Best-effort route attribution. */}
+ }
+ /** Immediately fails over any pending in-flight tasks when a Mac disconnects or aborts mid-turn (e.g. lid closed). */
+ private async failoverInFlightDispatches(failedWorkerId:string,onlyMessageId?:string) {
+  try{
+   const b=await this.ctx.storage.get<Binding>('binding');
+   if(!b)return;
+   const now=Date.now();
+   const rows=onlyMessageId
+    ?this.ctx.storage.sql.exec<{message_id:string;worker_id:string;target:string;normalized:string;dispatched_at:number}>(
+      'SELECT message_id,worker_id,target,normalized,dispatched_at FROM in_flight_dispatches WHERE worker_id=? AND message_id=?',
+      failedWorkerId,onlyMessageId,
+     ).toArray()
+    :this.ctx.storage.sql.exec<{message_id:string;worker_id:string;target:string;normalized:string;dispatched_at:number}>(
+      'SELECT message_id,worker_id,target,normalized,dispatched_at FROM in_flight_dispatches WHERE worker_id=? AND dispatched_at>=?',
+      failedWorkerId,now-30*60*1000,
+     ).toArray();
+   if(!rows.length)return;
+   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
+   const excluded=new Set([failedWorkerId]);
+   for(const row of rows){
+    this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',row.message_id);
+    const msgRow=this.ctx.storage.sql.exec<{state:string;context:string}>('SELECT state,context FROM messages WHERE id=?',row.message_id).toArray()[0];
+    if(!msgRow||msgRow.state!=='pending')continue;
+    let event:NormalizedWeixinEvent|null=null;
+    try{event=JSON.parse(row.normalized) as NormalizedWeixinEvent;}catch{event=null;}
+    if(!event)continue;
+
+    // 1. Try another online ready local Mac matching this target (or runtime pool 'agy') first.
+    const runtimeTarget=row.target.endsWith('-agy')?'agy':row.target.endsWith('-orca')?'orca':row.target;
+    const wsRes=await this.wsPool().dispatch(runtimeTarget,event,Date.now(),excluded);
+    if((await this.ctx.storage.get<Binding>('binding'))?.generation!==b.generation)return;
+    if(wsRes.ok&&wsRes.workerId){
+     this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO in_flight_dispatches (message_id,worker_id,target,normalized,dispatched_at) VALUES(?,?,?,?,?)',
+      row.message_id,wsRes.workerId,row.target,row.normalized,Date.now(),
+     );
+     this.recordMessageRoute(row.message_id,'local','',Date.now());
+     await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.message_id,target:row.target,workerId:wsRes.workerId,label:wsRes.label??null,runtime:wsRes.runtime??null,tried:[failedWorkerId,...wsRes.tried],fallback:false});
+     continue;
+    }
+
+    // 2. Otherwise immediately fall back to cloud Grok so the user never waits for a sleeping Mac.
+    const fallback=resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,row.target);
+    if(fallback){
+     const fallbackBody=fallback.strategy.formatBody(event);
+     const result=await postWebhook(fallback,row.message_id,fallbackBody);
+     if((await this.ctx.storage.get<Binding>('binding'))?.generation!==b.generation)return;
+     if(result.ok){
+      this.recordMessageRoute(row.message_id,fallback.name,row.target,Date.now());
+      await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.message_id,target:row.target,workerId:null,label:null,runtime:fallback.name,tried:[failedWorkerId],fallback:true});
+      await this.sendOfflineNotice(b,row.message_id,`本地 ${row.target} 节点已断开/休眠，已自动转由 ${fallback.name} 处理。`);
+     }
+    }
+   }
+  }catch{/* Best-effort failover must never crash WebSocket handlers. */}
+ }
  private async flushOnWorkerConnect(workerId:string,runtime:string) {
   try{
    const b=await this.ctx.storage.get<Binding>('binding');
@@ -526,6 +608,13 @@ export class WeixinAccount extends DurableObject<Env> {
     if((await this.ctx.storage.get<Binding>('binding'))?.generation!==generation)return;
     if(wsRes.ok){
      this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
+     if(wsRes.workerId&&row.normalized){
+      try{
+       this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE dispatched_at<?',Date.now()-2*60*60*1000);
+       this.ctx.storage.sql.exec('INSERT OR REPLACE INTO in_flight_dispatches (message_id,worker_id,target,normalized,dispatched_at) VALUES(?,?,?,?,?)',row.id,wsRes.workerId,targetName,row.normalized,Date.now());
+      }catch{/* ignore */}
+     }
+     this.recordMessageRoute(row.id,'local','');
      await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.id,target:targetName,workerId:wsRes.workerId??null,label:wsRes.label??null,runtime:wsRes.runtime??null,tried:wsRes.tried,fallback:false});
      continue;
     }
@@ -537,8 +626,10 @@ export class WeixinAccount extends DurableObject<Env> {
     recordAttempt();
     const result=await postWebhook(httpTarget,row.id,row.body);
     if((await this.ctx.storage.get<Binding>('binding'))?.generation!==generation)return;
-    if(result.ok)this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
-    else{
+    if(result.ok){
+     this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
+     this.recordMessageRoute(row.id,httpTarget.name,'');
+    }else{
      await this.ctx.storage.put('lastGrokWebhookError',{at:new Date().toISOString(),status:result.status,error:result.error??null});
      this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
     }
@@ -555,6 +646,7 @@ export class WeixinAccount extends DurableObject<Env> {
     if(active?.generation!==generation)return;
     if(result.ok){
      this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
+     this.recordMessageRoute(row.id,fallback.name,targetName);
      await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.id,target:targetName,workerId:null,label:null,runtime:fallback.name,tried:[],fallback:true});
      await this.sendOfflineNotice(active,row.id,`本地 ${targetName} 节点当前均离线，已自动转由 ${fallback.name} 处理。`);
     }else{
@@ -612,6 +704,14 @@ export class WeixinAccount extends DurableObject<Env> {
   if((await active())?.generation!==b.generation)throw new Error('Attachment not available');
   return attachment;
  }
+ private isOrphanHeadingLine(line:string):boolean {
+  const t=line.trim();
+  if(!t)return true;
+  if(/^【[^】]{1,48}】$/.test(t))return true;
+  if(/^#{1,6}\s+/.test(t))return true;
+  if(/^(?:[一二三四五六七八九十百]+|\d+)[、.．)）]\s*\S{1,36}$/.test(t)&&!/[。！？!?；;，,：:]/.test(t.slice(0,-1)))return true;
+  return false;
+ }
  private buildGatewaySummary(markdown:string,maxChars=260,maxLines=5):string {
   const clean=markdown
    .replace(/\r\n/g,'\n')
@@ -636,30 +736,74 @@ export class WeixinAccount extends DurableObject<Env> {
    picked.push(clipped);
    total+=clipped.length+1;
   }
+  while(picked.length>1&&this.isOrphanHeadingLine(picked[picked.length-1]!))picked.pop();
   return picked.join('\n')||clean.slice(0,maxChars);
+ }
+ private resolveReplyFooter(messageId:string):string {
+  const route=this.ctx.storage.sql.exec<{source:string;fallback_from:string}>(
+   'SELECT source,fallback_from FROM message_routes WHERE message_id=?',messageId,
+  ).toArray()[0];
+  if(!route||route.source==='local')return '';
+  const src=route.source.toLowerCase();
+  if(route.fallback_from){
+   return `— ${src} · 云端（本地 ${route.fallback_from} 离线自动接管）`;
+  }
+  return src==='grok'?'— grok · 云端':`— ${route.source}`;
  }
  async reply(messageId:string,text:string) {
   if(!text.trim() || text.length>4000 || text.includes('\u0000'))throw new Error('Invalid reply');
+  try{this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',messageId);}catch{/* ignore */}
   let deliveredText=text;
   let originalDigest:string|null=null;
   const originBase=(this.env.APP_ORIGIN?.trim()||'').replace(/\/+$/,'');
   const active=this.sessions().getActiveSession();
+  const footer=this.resolveReplyFooter(messageId);
+  const appendFooter=(body:string)=>footer&&!body.includes('\n— ')?`${body}\n\n${footer}`:body;
   const hasTable=/(?:^|\n)\s*\|.+\|\s*\n\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*(?:\n|$)/.test(text);
   const hasCode=/```[\s\S]*?```/.test(text);
-  const shouldWrapReader=Boolean(originBase)&&!text.includes('/r/')&&active.viewMode!=='text'&&(active.viewMode==='reader'||text.trim().length>200||hasTable||hasCode);
+  const now=Date.now();
+  const existingDoc=originBase&&!text.includes('/r/')&&active.viewMode!=='text'
+   ?this.ctx.storage.sql.exec<{token:string;markdown:string}>(
+     'SELECT token,markdown FROM reader_docs WHERE message_id=? AND created_at>=? ORDER BY created_at DESC LIMIT 1',
+     messageId,now-5*60*1000,
+    ).toArray()[0]
+   :undefined;
+  const shouldWrapReader=Boolean(originBase)&&!text.includes('/r/')&&active.viewMode!=='text'&&(Boolean(existingDoc)||active.viewMode==='reader'||text.trim().length>200||hasTable||hasCode);
   if(shouldWrapReader){
    originalDigest=await sha256(text);
    const dup=this.ctx.storage.sql.exec('SELECT 1 FROM reply_digests WHERE message_id=? AND digest=?',messageId,originalDigest).toArray().length>0;
    if(dup)return {status:'sent',duplicateSuppressed:true};
    try{
-    const created=await this.createReaderDoc({
-     title:active.name==='default'?'AI 回复详情':active.name,
-     markdown:text,
-     meta:{sessionId:active.id,sessionName:active.name,workerLabel:active.target||'grok'},
-    });
-    const summary=this.buildGatewaySummary(text,260,5);
-    deliveredText=`${summary}\n\n📖 完整排版（表格排序/导出CSV/复制代码）：${originBase}/r/${created.token}`;
+    // If the same messageId already produced a reader doc within 5 min (e.g. Grok split reply into 1/2 + 2/2),
+    // merge this continuation into the SAME reader doc so one link holds the complete unbroken article.
+    if(existingDoc){
+     const merged=`${existingDoc.markdown}\n\n${text.trim()}`;
+     if(new TextEncoder().encode(merged).byteLength<=MAX_READER_MARKDOWN_BYTES){
+      this.ctx.storage.sql.exec('UPDATE reader_docs SET markdown=? WHERE token=?',merged,existingDoc.token);
+      deliveredText=appendFooter(`📌 后续内容已合并至同一完整排版页（无需重复切换）：\n${originBase}/r/${existingDoc.token}`);
+     }else{
+      const created=await this.createReaderDoc({
+       title:active.name==='default'?'AI 回复详情':active.name,
+       markdown:text,
+       meta:{sessionId:active.id,sessionName:active.name,workerLabel:footer?footer.replace(/^—\s*/,''):(active.target||'grok')},
+       messageId,
+      });
+      const summary=this.buildGatewaySummary(text,260,5);
+      deliveredText=appendFooter(`${summary}\n\n📖 完整排版（表格排序/导出CSV/复制代码）：${originBase}/r/${created.token}`);
+     }
+    }else{
+     const created=await this.createReaderDoc({
+      title:active.name==='default'?'AI 回复详情':active.name,
+      markdown:text,
+      meta:{sessionId:active.id,sessionName:active.name,workerLabel:footer?footer.replace(/^—\s*/,''):(active.target||'grok')},
+      messageId,
+     });
+     const summary=this.buildGatewaySummary(text,260,5);
+     deliveredText=appendFooter(`${summary}\n\n📖 完整排版（表格排序/导出CSV/复制代码）：${originBase}/r/${created.token}`);
+    }
    }catch{/* Fall back to original text if reader doc creation fails. */}
+  }else{
+   deliveredText=appendFooter(text);
   }
   const res=await this.sendReply(messageId,deliveredText,(client,b,row,clientId)=>client.sendText({toUserId:row.sender,text:deliveredText,contextToken:row.context,clientId}));
   if(res.status==='sent'&&!('duplicateSuppressed' in res&&res.duplicateSuppressed)){
@@ -818,7 +962,7 @@ export class WeixinAccount extends DurableObject<Env> {
   if(!updated)throw new Error('Session not found or invalid name');
   return {session_id:updated.id,name:updated.name,status:updated.status};
  }
- async createReaderDoc(params:{title?:string;markdown:string;meta?:ReaderDocMeta;ttlSeconds?:number}):Promise<{token:string;expiresAt:number}> {
+ async createReaderDoc(params:{title?:string;markdown:string;meta?:ReaderDocMeta;ttlSeconds?:number;messageId?:string}):Promise<{token:string;expiresAt:number}> {
   const markdown=typeof params.markdown==='string'?params.markdown.trim():'';
   if(!markdown||new TextEncoder().encode(markdown).byteLength>MAX_READER_MARKDOWN_BYTES){
    throw new Error('Invalid markdown content');
@@ -836,9 +980,10 @@ export class WeixinAccount extends DurableObject<Env> {
     if(typeof val==='string'&&val.trim())cleanMeta[key]=val.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,80);
    }
   }
+  const msgId=typeof params.messageId==='string'?params.messageId.trim().slice(0,256):'';
   const token=generateReaderToken();
   this.ctx.storage.sql.exec('DELETE FROM reader_docs WHERE expires_at <= ?',now);
-  this.ctx.storage.sql.exec('INSERT INTO reader_docs (token,title,markdown,meta,created_at,expires_at) VALUES(?,?,?,?,?,?)',token,title,markdown,JSON.stringify(cleanMeta),now,expiresAt);
+  this.ctx.storage.sql.exec('INSERT INTO reader_docs (token,title,markdown,meta,created_at,expires_at,message_id) VALUES(?,?,?,?,?,?,?)',token,title,markdown,JSON.stringify(cleanMeta),now,expiresAt,msgId);
   this.ctx.storage.sql.exec('DELETE FROM reader_docs WHERE token NOT IN (SELECT token FROM reader_docs ORDER BY created_at DESC LIMIT ?)',MAX_READER_DOCS);
   return {token,expiresAt};
  }
@@ -1145,6 +1290,8 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_GROK_OUTBOX);
    this.ctx.storage.sql.exec(CREATE_INSTANT_ACKS);
    this.ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
+   this.ctx.storage.sql.exec(CREATE_MESSAGE_ROUTES);
+   this.ctx.storage.sql.exec(CREATE_IN_FLIGHT);
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
    this.ctx.storage.sql.exec(CREATE_READER_DOCS);
    this.ctx.storage.sql.exec(CREATE_APPROVALS);
