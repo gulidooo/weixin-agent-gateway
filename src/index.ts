@@ -33,7 +33,13 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
     return account.subscribe(p,grant?.id);
    },unsubscribe:(p)=>account.unsubscribe(p)
   });
-  if(url.pathname==='/api/status' && request.method==='GET'){
+  if(url.pathname==='/ws/agent'){
+  if(!owner)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
+  if(request.method!=='GET')return new Response('Method not allowed',{status:405,headers:{Allow:'GET','Cache-Control':'no-store'}});
+  if((request.headers.get('Upgrade')??'').toLowerCase()!=='websocket')return new Response('Upgrade Required',{status:426,headers:{Upgrade:'websocket','Cache-Control':'no-store'}});
+  return account.fetch(request);
+ }
+ if(url.pathname==='/api/status' && request.method==='GET'){
    const [status,diagnostics]=await Promise.allSettled([account.status(),account.getCallbackDiagnostics()]);
    if(status.status==='rejected')throw new Error('Status unavailable');
    return Response.json({...status.value,routerCodeRevision:'callback-diagnostics-v2',diagnosticsAvailable:diagnostics.status==='fulfilled',...(diagnostics.status==='fulfilled'?diagnostics.value:{accountCodeRevision:null,lastCallbackAttempt:null})},{headers:{'Cache-Control':'no-store'}});

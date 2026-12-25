@@ -13,4 +13,10 @@ interface Env {
   WEBHOOK_SECRET?: string;
   /** Optional. JSON array of webhook targets: [{ name, adapter, url, secret?, default? }]. */
   WEBHOOK_TARGETS_JSON?: string;
+  /** Optional. Offline fallback policy when all local WS workers for a runtime are offline: 'auto' (default, falls back to grok/default HTTP target), '<targetName>', or 'queue'/'none'. */
+  WS_OFFLINE_FALLBACK?: string;
+  /** Optional. Override WS worker stale heartbeat timeout in ms (default 90000). */
+  WS_WORKER_STALE_MS?: string;
+  /** Optional. Override WS dispatch ack timeout in ms (default 4000). */
+  WS_ACK_TIMEOUT_MS?: string;
 }
