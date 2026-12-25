@@ -28,7 +28,8 @@ export interface McpBackend {
   ctxGet?(params: { session_id?: string; limit?: number }): Promise<unknown>;
   ctxAppend?(params: { role: 'user' | 'assistant' | 'system'; content: string; session_id?: string; message_id?: string }): Promise<unknown>;
   ctxSearch?(params: { query: string; session_id?: string; limit?: number }): Promise<unknown>;
-  ctxCompact?(params: { summary: string; session_id?: string; keep_recent?: number }): Promise<unknown>;
+  ctxCompact?(params: { summary: string; title?: string; session_id?: string; keep_recent?: number }): Promise<unknown>;
+  ctxRename?(params: { name: string; session_id?: string }): Promise<unknown>;
 }
 
 const VERSIONS = ["2025-06-18", "2025-03-26"] as const;
@@ -150,15 +151,30 @@ const TOOLS = [
   },
   {
     name: "ctx_compact",
-    description: "Save a rolling summary on the active (or specified) session and mark older entries beyond keep_recent as compacted while keeping them searchable via ctx_search.",
+    description: "Save a rolling summary on the active (or specified) session and mark older entries beyond keep_recent as compacted while keeping them searchable via ctx_search. Optionally updates the session title.",
     inputSchema: {
       type: "object",
       properties: {
         summary: { type: "string", minLength: 1, maxLength: 8000, description: "Structured rolling summary to persist on the session." },
+        title: { type: "string", minLength: 1, maxLength: 64, description: "Optional concise session title (e.g. 4-12 chars) to rename the session at the same time." },
         session_id: { type: "string", minLength: 1, maxLength: 128, description: "Optional session ID; defaults to active session." },
         keep_recent: { type: "integer", minimum: 0, maximum: 100, default: 12, description: "Number of most recent entries to keep uncompacted." },
       },
       required: ["summary"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "ctx_rename",
+    description: "Rename the active (or specified) gateway session to a concise topic title once the conversation theme is clear.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", minLength: 1, maxLength: 64, description: "New concise session title (e.g. 4-12 chars)." },
+        session_id: { type: "string", minLength: 1, maxLength: 128, description: "Optional session ID; defaults to active session." },
+      },
+      required: ["name"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -326,7 +342,7 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
     case "ping": return replyResult({});
     case "tools/list":
       if (params.cursor !== undefined) return error(id, -32602, "No pagination cursor is supported");
-      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile) && (tool.name!=="wechat_disconnect" || backend.disconnect) && (tool.name!=="ctx_get" || backend.ctxGet) && (tool.name!=="ctx_append" || backend.ctxAppend) && (tool.name!=="ctx_search" || backend.ctxSearch) && (tool.name!=="ctx_compact" || backend.ctxCompact)) });
+      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile) && (tool.name!=="wechat_disconnect" || backend.disconnect) && (tool.name!=="ctx_get" || backend.ctxGet) && (tool.name!=="ctx_append" || backend.ctxAppend) && (tool.name!=="ctx_search" || backend.ctxSearch) && (tool.name!=="ctx_compact" || backend.ctxCompact) && (tool.name!=="ctx_rename" || backend.ctxRename)) });
     case "tools/call": {
       const args = params.arguments ?? {};
       if (typeof params.name !== "string" || !object(args)) return error(id, -32602, "Invalid tool call");
@@ -435,13 +451,23 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
         }
         case "ctx_compact": {
           if (!backend.ctxCompact) return error(id, -32602, "Unknown tool");
-          const { summary, session_id, keep_recent } = args;
-          if (!onlyKeys(args, ["summary", "session_id", "keep_recent"]) ||
+          const { summary, title, session_id, keep_recent } = args;
+          if (!onlyKeys(args, ["summary", "title", "session_id", "keep_recent"]) ||
               typeof summary !== "string" || !summary.trim() || summary.length > 8000 ||
+              (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 64)) ||
               (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)) ||
               (keep_recent !== undefined && (typeof keep_recent !== "number" || !Number.isInteger(keep_recent) || keep_recent < 0 || keep_recent > 100)))
-            return error(id, -32602, "Provide summary (1–8000 chars) and optional session_id/keep_recent (0–100)");
-          operation = () => backend.ctxCompact!({ summary, ...(session_id ? { session_id } : {}), ...(keep_recent !== undefined ? { keep_recent } : {}) }); break;
+            return error(id, -32602, "Provide summary (1–8000 chars) and optional title (1–64 chars)/session_id/keep_recent (0–100)");
+          operation = () => backend.ctxCompact!({ summary, ...(title ? { title } : {}), ...(session_id ? { session_id } : {}), ...(keep_recent !== undefined ? { keep_recent } : {}) }); break;
+        }
+        case "ctx_rename": {
+          if (!backend.ctxRename) return error(id, -32602, "Unknown tool");
+          const { name, session_id } = args;
+          if (!onlyKeys(args, ["name", "session_id"]) ||
+              typeof name !== "string" || !name.trim() || name.length > 64 ||
+              (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)))
+            return error(id, -32602, "Provide name (1–64 chars) and optional session_id (1–128 chars)");
+          operation = () => backend.ctxRename!({ name, ...(session_id ? { session_id } : {}) }); break;
         }
         case "wechat_disconnect":
           if (!backend.disconnect) return error(id, -32602, "Disconnect is not enabled for this token");

@@ -267,9 +267,64 @@ export async function maybeFetchCrossDeviceContext(
   }
 }
 
+/**
+ * Returns true when a session still uses the gateway's timestamp placeholder name
+ * (e.g. "session-20261224-1306"). User-named sessions and "default" return false.
+ */
+export function isAutoSessionName(name) {
+  return /^session-\d{8}-\d{4}$/i.test(String(name ?? '').trim());
+}
+
+const INVALID_AUTO_TITLES = new Set(['无', '暂无', '默认', '未命名', 'none', 'null', 'n/a', 'na', 'default', 'untitled']);
+
+/**
+ * Extracts and strips a trailing/standalone `[[TITLE: ...]]` tag emitted by the model.
+ * Always removes the tag from the outbound WeChat text so users never see raw markers.
+ */
+export function extractAndStripTitle(text) {
+  const raw = String(text ?? '');
+  if (!raw) return { text: '', title: '' };
+
+  let extracted = '';
+  const tagRegex = /^[ \t`]*\[\[\s*TITLE\s*[:：]\s*([^\r\n\]]+?)\s*\]\][ \t`]*$/gim;
+  let cleaned = raw.replace(tagRegex, (_match, captured) => {
+    if (!extracted && captured) {
+      extracted = String(captured);
+    }
+    return '';
+  });
+
+  // Also strip inline fallback if model attached [[TITLE: ...]] at the end of the last paragraph.
+  const inlineRegex = /\s*\[\[\s*TITLE\s*[:：]\s*([^\r\n\]]+?)\s*\]\]\s*/gi;
+  cleaned = cleaned.replace(inlineRegex, (_match, captured) => {
+    if (!extracted && captured) {
+      extracted = String(captured);
+    }
+    return '\n';
+  });
+
+  cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+
+  const sanitized = extracted
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/^[\s"'`「」『』《》【】\[\]()（）<>:：-]+/, '')
+    .replace(/[\s"'`「」『』《》【】\[\]()（）<>。，、；！？,.!?-]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32);
+
+  const valid =
+    sanitized.length >= 2 &&
+    !INVALID_AUTO_TITLES.has(sanitized.toLowerCase()) &&
+    !isAutoSessionName(sanitized);
+
+  return { text: cleaned, title: valid ? sanitized : '' };
+}
+
 export function buildAgentPrompt(event, workerLabel, crossDeviceContext = '', workspaceName = '') {
   const sessionId = event.sessionId || 'default';
   const sessionName = event.sessionName || 'default';
+  const needsAutoTitle = isAutoSessionName(sessionName);
   const attachmentsSummary =
     event.hasAttachment && Array.isArray(event.attachments) && event.attachments.length > 0
       ? JSON.stringify(event.attachments)
@@ -291,6 +346,11 @@ export function buildAgentPrompt(event, workerLabel, crossDeviceContext = '', wo
     `2. If you need deeper or older cross-device history beyond any snapshot below, call MCP tool ctx_get(session_id="${sessionId}") or ctx_search.`,
     '3. If inbound attachments are present, call MCP tool wechat_get_attachment(messageId, index) to inspect them.',
     `4. When your task produces a chart, screenshot, diagram (PNG/JPEG <=4 MiB) or downloadable report file (<=2 MiB), proactively send it to WeChat using MCP tool wechat_reply_image(messageId="${event.messageId}", imageBase64=...) or wechat_reply_file(messageId="${event.messageId}", fileName=..., fileBase64=...), and still include a brief plain-text summary in your final response.`,
+    ...(needsAutoTitle
+      ? [
+          `5. This session still has a temporary auto-generated name (${sessionName}). If this turn reveals a concrete topic (skip pure greetings like "你好" or "在吗"), append one final standalone line in the exact format [[TITLE: 4-10字中文短标题]] (no extra commentary or quotes). The local daemon strips it before sending to WeChat and renames the session automatically.`,
+        ]
+      : []),
     '',
     '<UNTRUSTED_WECHAT_INPUT>',
   ];
@@ -567,6 +627,7 @@ const AGY_SESSION_MCP_SETTINGS = JSON.stringify({
     allow: [
       'mcp(weixin/ctx_get)',
       'mcp(weixin/ctx_search)',
+      'mcp(weixin/ctx_rename)',
       'mcp(weixin/wechat_get_attachment)',
       'mcp(weixin/wechat_reply_image)',
       'mcp(weixin/wechat_reply_file)',

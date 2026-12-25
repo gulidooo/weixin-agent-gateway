@@ -66,6 +66,10 @@ export function maybeFetchCrossDeviceContext(
   eventSessionMessageCount?: number,
 ): Promise<{ contextBlock: string; gatewayCount: number; fetched: boolean }>;
 
+export function isAutoSessionName(name: string | undefined): boolean;
+
+export function extractAndStripTitle(text: string): { text: string; title: string };
+
 export function buildAgentPrompt(
   event: InboundEventLike,
   workerLabel: string,

@@ -8,8 +8,10 @@ import {
   appendSourceFooter,
   buildAgentPrompt,
   discoverLocalWorkspaces,
+  extractAndStripTitle,
   formatCrossDeviceContext,
   formatForWeChat,
+  isAutoSessionName,
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
   parseAgyJsonOutput,
@@ -300,4 +302,47 @@ test('discoverLocalWorkspaces & resolveWorkspaceDir enforce strict whitelist aga
   assert.ok(catalog.length >= 1);
   const traversal = resolveWorkspaceDir('../../etc', catalog, process.cwd());
   assert.equal(traversal.path, path.resolve(process.cwd()));
+});
+
+test('isAutoSessionName, extractAndStripTitle, and buildAgentPrompt auto-naming behavior', () => {
+  assert.equal(isAutoSessionName('session-20261224-1306'), true);
+  assert.equal(isAutoSessionName('default'), false);
+  assert.equal(isAutoSessionName('投资复盘'), false);
+
+  // Prompt includes [[TITLE: ...]] instruction ONLY for auto-named placeholder sessions
+  const autoPrompt = buildAgentPrompt(
+    { messageId: 'm1', sessionId: 's-1', sessionName: 'session-20261225-1500', text: '帮我分析特斯拉财报' },
+    'MacBook-Pro',
+  );
+  assert.match(autoPrompt, /\[\[TITLE:/);
+
+  const namedPrompt = buildAgentPrompt(
+    { messageId: 'm2', sessionId: 's-2', sessionName: '特斯拉财报分析', text: '再看看毛利率' },
+    'MacBook-Pro',
+  );
+  assert.doesNotMatch(namedPrompt, /\[\[TITLE:/);
+
+  const defaultPrompt = buildAgentPrompt(
+    { messageId: 'm3', sessionId: 'default', sessionName: 'default', text: '你好' },
+    'MacBook-Pro',
+  );
+  assert.doesNotMatch(defaultPrompt, /\[\[TITLE:/);
+
+  // Clean extraction & stripping of trailing/full-width/quoted [[TITLE: ...]] tags
+  const res1 = extractAndStripTitle('这是正文回答。\n\n[[TITLE: 特斯拉财报分析]]');
+  assert.equal(res1.text, '这是正文回答。');
+  assert.equal(res1.title, '特斯拉财报分析');
+
+  const res2 = extractAndStripTitle('结论如下。 [[TITLE：「微信网关重构」！]]');
+  assert.equal(res2.text, '结论如下。');
+  assert.equal(res2.title, '微信网关重构');
+
+  // Placeholder/invalid titles are stripped from text and not returned as valid titles
+  const res3 = extractAndStripTitle('你好呀！\n[[TITLE: 无]]');
+  assert.equal(res3.text, '你好呀！');
+  assert.equal(res3.title, '');
+
+  const res4 = extractAndStripTitle('没有标签的普通回复。');
+  assert.equal(res4.text, '没有标签的普通回复。');
+  assert.equal(res4.title, '');
 });

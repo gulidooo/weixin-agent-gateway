@@ -326,6 +326,25 @@ export class SessionStore {
     return { ...existing, workspace: cleanWs, updatedAt: now };
   }
 
+  /** Renames an existing session after sanitizing control characters and whitespace. */
+  renameSession(sessionId: string, newName: string, now: number = Date.now()): SessionRecord | null {
+    const existing = this.getById(sessionId);
+    if (!existing) return null;
+    const cleanName = newName
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 64);
+    if (!cleanName) return null;
+    this.sql.exec(
+      'UPDATE sessions SET name = ?, updated_at = ? WHERE id = ?',
+      cleanName,
+      now,
+      sessionId,
+    );
+    return { ...existing, name: cleanName, updatedAt: now };
+  }
+
   /** Increments message_count and updates updated_at for a session. */
   touchSession(sessionId: string, now: number = Date.now(), delta: number = 1): void {
     const inc = Math.max(1, Math.floor(delta));

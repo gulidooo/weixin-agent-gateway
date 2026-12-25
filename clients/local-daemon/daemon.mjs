@@ -10,8 +10,11 @@ import path from 'node:path';
 import {
   LocalStateStore,
   appendSourceFooter,
+  callGatewayMcpTool,
   discoverLocalWorkspaces,
+  extractAndStripTitle,
   formatForWeChat,
+  isAutoSessionName,
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
   probeAgyReadiness,
@@ -336,7 +339,7 @@ async function main() {
                     type: 'progress',
                     deliveryId,
                     messageId,
-                    text: `仍在本地节点（${config.workerLabel} · ${resolvedWs.name}）处理中（已用时 ${sec}s），如需中断可发送 stop。`,
+                    text: `仍在本地节点（${config.workerLabel} · ${resolvedWs.name}）处理中（已用时 ${sec}s），如需中断可发送 /stop。`,
                   });
                 }
               }, config.progressHintMs)
@@ -385,9 +388,10 @@ async function main() {
         }
 
         let repliedViaMcp = false;
+        const { text: strippedResponse, title: extractedTitle } = extractAndStripTitle(outcome.responseText || '');
         if (config.fallbackReply) {
           try {
-            const cleanResponse = formatForWeChat(outcome.responseText || '');
+            const cleanResponse = formatForWeChat(strippedResponse);
             if (outcome.ok && cleanResponse) {
               const withFooter = appendSourceFooter(cleanResponse, {
                 workerLabel: config.workerLabel,
@@ -412,7 +416,7 @@ async function main() {
               );
               repliedViaMcp = !stillPending;
               if (stillPending) {
-                const fallbackText = `[本地节点 ${config.workerLabel} 执行失败] ${outcome.error || '未返回有效内容，请稍后重试或发送 route 1 切换云端。'}`;
+                const fallbackText = `[本地节点 ${config.workerLabel} 执行失败] ${outcome.error || '未返回有效内容，请稍后重试或发送 /route 1 切换云端。'}`;
                 const parts = await sendFallbackWeChatReply(
                   config.gatewayUrl,
                   config.bridgeToken,
@@ -427,6 +431,26 @@ async function main() {
           } catch (err) {
             log('ERROR', 'Reply delivery failed', {
               messageId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+
+        if (outcome.ok && extractedTitle && isAutoSessionName(event.sessionName)) {
+          try {
+            await callGatewayMcpTool(config.gatewayUrl, config.bridgeToken, 'ctx_rename', {
+              session_id: sessionId,
+              name: extractedTitle,
+            });
+            log('INFO', 'Auto-renamed session from model title', {
+              messageId,
+              sessionId,
+              titleLen: extractedTitle.length,
+            });
+          } catch (err) {
+            log('WARN', 'Auto-rename session failed', {
+              messageId,
+              sessionId,
               error: err instanceof Error ? err.message : String(err),
             });
           }

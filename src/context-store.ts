@@ -376,11 +376,12 @@ export class ContextStore {
   }
 
   /**
-   * Saves rolling summary on the session and marks older entries beyond keepRecent as compacted = 1.
-   * Compacted entries remain searchable via ctx_search.
+   * Saves rolling summary (and optional concise title) on the session and marks older entries
+   * beyond keepRecent as compacted = 1. Compacted entries remain searchable via ctx_search.
    */
   compact(params: {
     summary: string;
+    title?: string;
     sessionId?: string;
     keepRecent?: number;
     now?: number;
@@ -398,7 +399,21 @@ export class ContextStore {
     const session = this.resolveSession(params.sessionId, now);
     if (!session) throw new Error('Session not found');
 
-    this.sql.exec('UPDATE sessions SET summary = ?, updated_at = ? WHERE id = ?', summary, now, session.id);
+    const cleanTitle = params.title
+      ? params.title.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 64)
+      : '';
+    const nextName = cleanTitle || session.name;
+    if (cleanTitle) {
+      this.sql.exec(
+        'UPDATE sessions SET summary = ?, name = ?, updated_at = ? WHERE id = ?',
+        summary,
+        cleanTitle,
+        now,
+        session.id,
+      );
+    } else {
+      this.sql.exec('UPDATE sessions SET summary = ?, updated_at = ? WHERE id = ?', summary, now, session.id);
+    }
 
     const uncompacted = this.sql
       .exec<{ id: number }>(
@@ -422,7 +437,7 @@ export class ContextStore {
     const remaining = Math.min(uncompacted.length, keepRecent);
     return {
       session_id: session.id,
-      session_name: session.name,
+      session_name: nextName,
       summary_length: summary.length,
       compacted_now: compactedNow,
       remaining_uncompacted: remaining,

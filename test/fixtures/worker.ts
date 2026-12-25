@@ -46,6 +46,7 @@ export default {
     case '/ctx-append':value=await stub.ctxAppend(data);break;
     case '/ctx-search':value=await stub.ctxSearch(data);break;
     case '/ctx-compact':value=await stub.ctxCompact(data);break;
+    case '/ctx-rename':value=await stub.ctxRename(data);break;
     default:return new Response('not found',{status:404});
    }
    return Response.json(value);
