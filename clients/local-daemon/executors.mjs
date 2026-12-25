@@ -551,10 +551,12 @@ export function shortModelTag(modelId) {
     .replace(/^claude-/, '');
 }
 
-export function appendSourceFooter(text, { workerLabel, model, workspace, enabled = true }) {
+export function appendSourceFooter(text, { workerLabel, model, effort, workspace, enabled = true }) {
   const body = String(text ?? '').trim();
   if (!body || !enabled) return body;
-  const parts = [workerLabel, shortModelTag(model), workspace].filter(Boolean);
+  const modelTag = shortModelTag(model);
+  const modelWithEffort = modelTag && effort ? `${modelTag} (${effort})` : modelTag;
+  const parts = [workerLabel, modelWithEffort, workspace].filter(Boolean);
   if (!parts.length) return body;
   return `${body}\n\n— ${parts.join(' · ')}`;
 }
@@ -1152,12 +1154,32 @@ export async function runOrcaTurn(
 // Codex CLI Executor (codex exec --json / codex exec resume --json)
 // ============================================================================
 
+export const CODEX_EFFORTS = [
+  { id: 'low', label: 'Low · 快速' },
+  { id: 'medium', label: 'Medium · 均衡' },
+  { id: 'high', label: 'High · 深度' },
+  { id: 'xhigh', label: 'XHigh · 极限' },
+];
+
+export const PI_EFFORTS = [
+  { id: 'off', label: 'Off · 关闭' },
+  { id: 'minimal', label: 'Minimal · 极简' },
+  { id: 'low', label: 'Low · 轻量' },
+  { id: 'medium', label: 'Medium · 均衡' },
+  { id: 'high', label: 'High · 深度' },
+  { id: 'xhigh', label: 'XHigh · 极限' },
+  { id: 'max', label: 'Max · 最强' },
+];
+
 export function discoverCodexModels(codexHome = path.join(os.homedir(), '.codex')) {
   let defaultModel = '';
+  let defaultEffort = 'medium';
   try {
     const toml = readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
     const m = /^\s*model\s*=\s*["']([^"'\n]+)["']/m.exec(toml);
     if (m) defaultModel = m[1].trim();
+    const e = /^\s*model_reasoning_effort\s*=\s*["']([^"'\n]+)["']/m.exec(toml);
+    if (e) defaultEffort = e[1].trim().toLowerCase();
   } catch {
     // ignore missing config.toml
   }
@@ -1193,7 +1215,7 @@ export function discoverCodexModels(codexHome = path.join(os.homedir(), '.codex'
   if (models.length === 0) {
     add(defaultModel || 'gpt-5.4', defaultModel || 'GPT-5.4');
   }
-  return { defaultModel: defaultModel || models[0]?.id || '', models };
+  return { defaultModel: defaultModel || models[0]?.id || '', defaultEffort, models };
 }
 
 export async function probeCodexReadiness(config, runner = spawnCommand) {
@@ -1202,14 +1224,21 @@ export async function probeCodexReadiness(config, runner = spawnCommand) {
     timeoutMs: 12_000,
   });
   const combined = `${res.stdout}\n${res.stderr}`.trim();
-  const { defaultModel, models } = discoverCodexModels();
+  const { defaultModel, defaultEffort, models } = discoverCodexModels();
   if (res.timedOut) {
-    return { ready: false, reason: 'codex 探活超时', models, defaultModel };
+    return { ready: false, reason: 'codex 探活超时', models, efforts: CODEX_EFFORTS, defaultModel, defaultEffort };
   }
   if (res.exitCode !== 0 || /not logged in|unauthorized|login required/i.test(combined)) {
-    return { ready: false, reason: 'codex 未登录（请在本机执行 codex login）', models, defaultModel };
+    return {
+      ready: false,
+      reason: 'codex 未登录（请在本机执行 codex login）',
+      models,
+      efforts: CODEX_EFFORTS,
+      defaultModel,
+      defaultEffort,
+    };
   }
-  return { ready: true, reason: '', models, defaultModel };
+  return { ready: true, reason: '', models, efforts: CODEX_EFFORTS, defaultModel, defaultEffort };
 }
 
 export function describeCodexItem(item) {
@@ -1275,17 +1304,20 @@ export async function runCodexTurn(event, sessionState, config, runner = spawnCo
   const workspaceName = opts.workspaceName || '';
   const prompt = buildAgentPrompt(event, config.workerLabel, opts.crossDeviceContext || '', workspaceName);
   const effectiveModel = (event.model || config.codexModel || '').trim();
+  const effectiveEffort = (event.effort || config.codexEffort || '').trim().toLowerCase();
   const sandboxMode = (config.codexSandbox || 'workspace-write').trim();
 
   const buildFreshArgs = () => {
     const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', sandboxMode, '-c', 'approval_policy="never"', '-C', effectiveCwd];
     if (effectiveModel) args.push('-m', effectiveModel);
+    if (effectiveEffort) args.push('-c', `model_reasoning_effort="${effectiveEffort}"`);
     args.push(prompt);
     return args;
   };
   const buildResumeArgs = (threadId) => {
     const args = ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', 'approval_policy="never"'];
     if (effectiveModel) args.push('-m', effectiveModel);
+    if (effectiveEffort) args.push('-c', `model_reasoning_effort="${effectiveEffort}"`);
     args.push(threadId, prompt);
     return args;
   };
@@ -1357,6 +1389,7 @@ export async function runCodexTurn(event, sessionState, config, runner = spawnCo
     conversationId: parsed.conversationId || existingThreadId || '',
     responseText: parsed.response,
     modelUsed: effectiveModel || config.codexDefaultModel || 'codex',
+    effortUsed: effectiveEffort || config.codexDefaultEffort || '',
     workspaceUsed: workspaceName || path.basename(effectiveCwd),
     error: res.cancelled
       ? 'cancelled'
@@ -1372,17 +1405,24 @@ export async function runCodexTurn(event, sessionState, config, runner = spawnCo
 // Pi CLI Executor (pi -p --mode json --session-id <id>)
 // ============================================================================
 
-export function readPiDefaultModel(piDir = path.join(os.homedir(), '.pi', 'agent')) {
+export function readPiSettings(piDir = path.join(os.homedir(), '.pi', 'agent')) {
   try {
     const s = JSON.parse(readFileSync(path.join(piDir, 'settings.json'), 'utf8'));
-    if (s?.defaultProvider && s?.defaultModel) {
-      return `${String(s.defaultProvider).trim()}/${String(s.defaultModel).trim()}`;
-    }
-    if (s?.defaultModel) return String(s.defaultModel).trim();
+    const defaultModel =
+      s?.defaultProvider && s?.defaultModel
+        ? `${String(s.defaultProvider).trim()}/${String(s.defaultModel).trim()}`
+        : s?.defaultModel
+          ? String(s.defaultModel).trim()
+          : '';
+    const defaultEffort = s?.defaultThinkingLevel ? String(s.defaultThinkingLevel).trim().toLowerCase() : 'medium';
+    return { defaultModel, defaultEffort };
   } catch {
-    // ignore missing settings
+    return { defaultModel: '', defaultEffort: 'medium' };
   }
-  return '';
+}
+
+export function readPiDefaultModel(piDir = path.join(os.homedir(), '.pi', 'agent')) {
+  return readPiSettings(piDir).defaultModel;
 }
 
 export function parsePiModelsOutput(stdout, defaultModelId = '') {
@@ -1420,15 +1460,24 @@ export async function probePiReadiness(config, runner = spawnCommand) {
     cwd: config.workdir,
     timeoutMs: 15_000,
   });
-  const defaultModel = config.piModel || readPiDefaultModel();
+  const piSettings = readPiSettings();
+  const defaultModel = config.piModel || piSettings.defaultModel;
+  const defaultEffort = config.piEffort || piSettings.defaultEffort || 'medium';
   if (res.timedOut) {
-    return { ready: false, reason: 'pi 探活超时', models: [], defaultModel };
+    return { ready: false, reason: 'pi 探活超时', models: [], efforts: PI_EFFORTS, defaultModel, defaultEffort };
   }
   const models = parsePiModelsOutput(res.stdout, defaultModel);
   if (res.exitCode !== 0 || models.length === 0) {
-    return { ready: false, reason: 'pi 未配置可用模型或登录凭据', models: [], defaultModel };
+    return { ready: false, reason: 'pi 未配置可用模型或登录凭据', models: [], efforts: PI_EFFORTS, defaultModel, defaultEffort };
   }
-  return { ready: true, reason: '', models, defaultModel: defaultModel || models[0]?.id || '' };
+  return {
+    ready: true,
+    reason: '',
+    models,
+    efforts: PI_EFFORTS,
+    defaultModel: defaultModel || models[0]?.id || '',
+    defaultEffort,
+  };
 }
 
 function extractPiAssistantText(msg) {
@@ -1516,6 +1565,7 @@ export async function runPiTurn(event, sessionState, config, runner = spawnComma
   const workspaceName = opts.workspaceName || '';
   const prompt = buildAgentPrompt(event, config.workerLabel, opts.crossDeviceContext || '', workspaceName);
   const effectiveModel = (event.model || config.piModel || '').trim();
+  const effectiveEffort = (event.effort || config.piEffort || '').trim().toLowerCase();
   const baseSessionId =
     sessionState.piSessionId ||
     `wx-${String(event.sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48)}`;
@@ -1525,6 +1575,7 @@ export async function runPiTurn(event, sessionState, config, runner = spawnComma
     if (sid) args.push('--session-id', sid);
     else args.push('--no-session');
     if (effectiveModel) args.push('--model', effectiveModel);
+    if (effectiveEffort) args.push('--thinking', effectiveEffort);
     args.push('--', prompt);
     return args;
   };
@@ -1591,6 +1642,7 @@ export async function runPiTurn(event, sessionState, config, runner = spawnComma
     conversationId: parsed.conversationId || baseSessionId,
     responseText: parsed.response,
     modelUsed: effectiveModel || config.piDefaultModel || 'pi',
+    effortUsed: effectiveEffort || config.piDefaultEffort || '',
     workspaceUsed: workspaceName || path.basename(effectiveCwd),
     error: res.cancelled
       ? 'cancelled'
@@ -1601,3 +1653,68 @@ export async function runPiTurn(event, sessionState, config, runner = spawnComma
         : parsed.error || (res.exitCode !== 0 ? res.stderr.trim() || `pi exited with code ${res.exitCode}` : ''),
   };
 }
+
+// ============================================================================
+// Dependency-Inverted Harness Adapter Registry (IoC)
+// Adding any new local CLI harness only requires registering one adapter here;
+// daemon.mjs, gateway routing, and /console adapt automatically via capabilities.
+// ============================================================================
+
+const HARNESS_REGISTRY = new Map();
+
+export function registerHarnessAdapter(adapter) {
+  if (!adapter || !adapter.runtime) throw new Error('HarnessAdapter requires runtime');
+  HARNESS_REGISTRY.set(String(adapter.runtime).trim().toLowerCase(), adapter);
+}
+
+export function getHarnessAdapter(runtime) {
+  const key = String(runtime ?? 'agy').trim().toLowerCase();
+  return HARNESS_REGISTRY.get(key) ?? HARNESS_REGISTRY.get('agy');
+}
+
+registerHarnessAdapter({
+  runtime: 'agy',
+  sessionField: 'agyConversationId',
+  probesReadiness: true,
+  capabilities: { supportsModel: true, supportsEffort: false, supportsWorkspace: true },
+  configuredModel: (cfg) => cfg.agyModel || '',
+  configuredEffort: () => '',
+  probe: (cfg, runner) => probeAgyReadiness(cfg, runner),
+  runTurn: (event, sessionState, cfg, runner, opts) => runAgyTurn(event, sessionState, cfg, runner, opts),
+});
+
+registerHarnessAdapter({
+  runtime: 'codex',
+  sessionField: 'codexThreadId',
+  probesReadiness: true,
+  capabilities: { supportsModel: true, supportsEffort: true, supportsWorkspace: true },
+  configuredModel: (cfg) => cfg.codexModel || cfg.codexDefaultModel || '',
+  configuredEffort: (cfg) => cfg.codexEffort || cfg.codexDefaultEffort || '',
+  probe: (cfg, runner) => probeCodexReadiness(cfg, runner),
+  runTurn: (event, sessionState, cfg, runner, opts) => runCodexTurn(event, sessionState, cfg, runner, opts),
+});
+
+registerHarnessAdapter({
+  runtime: 'pi',
+  sessionField: 'piSessionId',
+  probesReadiness: true,
+  capabilities: { supportsModel: true, supportsEffort: true, supportsWorkspace: true },
+  configuredModel: (cfg) => cfg.piModel || cfg.piDefaultModel || '',
+  configuredEffort: (cfg) => cfg.piEffort || cfg.piDefaultEffort || '',
+  probe: (cfg, runner) => probePiReadiness(cfg, runner),
+  runTurn: (event, sessionState, cfg, runner, opts) => runPiTurn(event, sessionState, cfg, runner, opts),
+});
+
+registerHarnessAdapter({
+  runtime: 'orca',
+  sessionField: 'orcaSessionId',
+  probesReadiness: false,
+  capabilities: { supportsModel: true, supportsEffort: false, supportsWorkspace: true },
+  configuredModel: (cfg) => cfg.orcaModel || cfg.orcaAgent || '',
+  configuredEffort: () => '',
+  probe: async () => ({ ready: true, reason: '', models: [], efforts: [], defaultModel: '', defaultEffort: '' }),
+  runTurn: async (event, sessionState, cfg, runner, opts) => {
+    const res = await runOrcaTurn(event, sessionState, cfg, runner, opts);
+    return { ...res, conversationId: res.orcaSessionId || '' };
+  },
+});

@@ -34,6 +34,7 @@ export interface InboundEventLike {
   sessionName?: string;
   sessionMessageCount?: number;
   model?: string;
+  effort?: string;
   workspace?: string;
   viewMode?: 'auto' | 'reader' | 'text';
   workerSessions?: Record<string, string>;
@@ -104,7 +105,7 @@ export function shortModelTag(modelId: string): string;
 
 export function appendSourceFooter(
   text: string,
-  opts: { workerLabel: string; model?: string; workspace?: string; enabled?: boolean },
+  opts: { workerLabel: string; model?: string; effort?: string; workspace?: string; enabled?: boolean },
 ): string;
 
 export function describeAgyStep(stepUpdate: unknown): { label: string; state: string; isTool: boolean } | null;
@@ -252,12 +253,15 @@ export function runOrcaTurn(
   error: string;
 }>;
 
-export function discoverCodexModels(codexHome?: string): { defaultModel: string; models: ModelEntry[] };
+export const CODEX_EFFORTS: ModelEntry[];
+export const PI_EFFORTS: ModelEntry[];
+
+export function discoverCodexModels(codexHome?: string): { defaultModel: string; defaultEffort: string; models: ModelEntry[] };
 
 export function probeCodexReadiness(
   config: { codexBin?: string; workdir: string },
   runner?: typeof spawnCommand,
-): Promise<{ ready: boolean; reason: string; models: ModelEntry[]; defaultModel: string }>;
+): Promise<{ ready: boolean; reason: string; models: ModelEntry[]; efforts: ModelEntry[]; defaultModel: string; defaultEffort: string }>;
 
 export function describeCodexItem(item: unknown): { label: string; isTool: boolean } | null;
 
@@ -275,7 +279,9 @@ export function runCodexTurn(
     workerLabel: string;
     codexBin?: string;
     codexModel?: string;
+    codexEffort?: string;
     codexDefaultModel?: string;
+    codexDefaultEffort?: string;
     codexSandbox?: string;
     workdir: string;
     timeoutMs: number;
@@ -297,18 +303,20 @@ export function runCodexTurn(
   conversationId: string;
   responseText: string;
   modelUsed: string;
+  effortUsed: string;
   workspaceUsed: string;
   error: string;
 }>;
 
+export function readPiSettings(piDir?: string): { defaultModel: string; defaultEffort: string };
 export function readPiDefaultModel(piDir?: string): string;
 
 export function parsePiModelsOutput(stdout: string, defaultModelId?: string): ModelEntry[];
 
 export function probePiReadiness(
-  config: { piBin?: string; piModel?: string; workdir: string },
+  config: { piBin?: string; piModel?: string; piEffort?: string; workdir: string },
   runner?: typeof spawnCommand,
-): Promise<{ ready: boolean; reason: string; models: ModelEntry[]; defaultModel: string }>;
+): Promise<{ ready: boolean; reason: string; models: ModelEntry[]; efforts: ModelEntry[]; defaultModel: string; defaultEffort: string }>;
 
 export function parsePiJsonOutput(stdout: string): {
   ok: boolean;
@@ -326,7 +334,9 @@ export function runPiTurn(
     workerLabel: string;
     piBin?: string;
     piModel?: string;
+    piEffort?: string;
     piDefaultModel?: string;
+    piDefaultEffort?: string;
     workdir: string;
     timeoutMs: number;
     idleTimeoutMs?: number;
@@ -347,6 +357,50 @@ export function runPiTurn(
   conversationId: string;
   responseText: string;
   modelUsed: string;
+  effortUsed: string;
   workspaceUsed: string;
   error: string;
 }>;
+
+export interface HarnessAdapter {
+  runtime: string;
+  sessionField: keyof SessionMapping;
+  probesReadiness: boolean;
+  capabilities: { supportsModel: boolean; supportsEffort: boolean; supportsWorkspace: boolean };
+  configuredModel(cfg: Record<string, unknown>): string;
+  configuredEffort(cfg: Record<string, unknown>): string;
+  probe(cfg: Record<string, unknown>, runner?: typeof spawnCommand): Promise<{
+    ready: boolean;
+    reason: string;
+    models?: ModelEntry[];
+    efforts?: ModelEntry[];
+    defaultModel?: string;
+    defaultEffort?: string;
+  }>;
+  runTurn(
+    event: InboundEventLike,
+    sessionState: SessionMapping,
+    cfg: Record<string, unknown>,
+    runner?: typeof spawnCommand,
+    opts?: {
+      crossDeviceContext?: string;
+      signal?: AbortSignal;
+      cwd?: string;
+      workspaceName?: string;
+      onStatus?: (snapshot: AgyStatusSnapshot) => void;
+    },
+  ): Promise<{
+    ok: boolean;
+    timedOut: boolean;
+    cancelled: boolean;
+    conversationId: string;
+    responseText: string;
+    modelUsed?: string;
+    effortUsed?: string;
+    workspaceUsed?: string;
+    error: string;
+  }>;
+}
+
+export function registerHarnessAdapter(adapter: HarnessAdapter): void;
+export function getHarnessAdapter(runtime: string): HarnessAdapter;

@@ -2,7 +2,7 @@
 // Persists active/paused/archived conversation sessions and per-session webhook target bindings.
 
 export const CREATE_SESSIONS =
-  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', view_mode TEXT NOT NULL DEFAULT '', worker_sessions TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
+  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', view_mode TEXT NOT NULL DEFAULT '', worker_sessions TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
 
 export const CREATE_SESSION_META =
   'CREATE TABLE IF NOT EXISTS session_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
@@ -17,6 +17,7 @@ export interface SessionRecord {
   status: SessionStatus;
   target: string;
   model: string;
+  effort: string;
   workspace: string;
   viewMode: SessionViewMode;
   workerSessions: Record<string, string>;
@@ -33,6 +34,7 @@ type SessionRow = {
   status: string;
   target: string;
   model?: string;
+  effort?: string;
   workspace?: string;
   view_mode?: string;
   worker_sessions?: string;
@@ -85,6 +87,7 @@ function toRecord(row: SessionRow): SessionRecord {
     status,
     target: row.target,
     model: row.model ?? '',
+    effort: row.effort ?? '',
     workspace: row.workspace ?? '',
     viewMode: toViewMode(row.view_mode),
     workerSessions: parseWorkerSessions(row.worker_sessions),
@@ -112,6 +115,11 @@ export class SessionStore {
     this.sql.exec(CREATE_SESSION_META);
     try {
       this.sql.exec("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+    } catch {
+      /* Column already exists. */
+    }
+    try {
+      this.sql.exec("ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
     } catch {
       /* Column already exists. */
     }
@@ -189,6 +197,7 @@ export class SessionStore {
       status: 'active',
       target: '',
       model: '',
+      effort: '',
       workspace: '',
       viewMode: '',
       workerSessions: {},
@@ -205,7 +214,7 @@ export class SessionStore {
     name?: string,
     target?: string,
     now: number = Date.now(),
-    inherit?: { model?: string; workspace?: string; viewMode?: SessionViewMode },
+    inherit?: { model?: string; effort?: string; workspace?: string; viewMode?: SessionViewMode },
   ): { previous: SessionRecord | null; current: SessionRecord } {
     const previous = this.getActiveSession(now);
     if (previous) {
@@ -220,16 +229,18 @@ export class SessionStore {
     const cleanName = name?.trim().slice(0, 64) || formatAutoSessionName(now);
     const cleanTarget = target?.trim().toLowerCase() ?? '';
     const cleanModel = inherit?.model?.trim().slice(0, 128) ?? '';
+    const cleanEffort = inherit?.effort?.trim().toLowerCase().slice(0, 32) ?? '';
     const cleanWorkspace = inherit?.workspace?.trim().slice(0, 128) ?? '';
     const cleanViewMode = toViewMode(inherit?.viewMode);
     const id = `s-${now.toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
 
     this.sql.exec(
-      "INSERT INTO sessions (id, name, status, target, model, workspace, view_mode, summary, message_count, created_at, updated_at, archived_at) VALUES (?, ?, 'active', ?, ?, ?, ?, '', 0, ?, ?, NULL)",
+      "INSERT INTO sessions (id, name, status, target, model, effort, workspace, view_mode, summary, message_count, created_at, updated_at, archived_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, '', 0, ?, ?, NULL)",
       id,
       cleanName,
       cleanTarget,
       cleanModel,
+      cleanEffort,
       cleanWorkspace,
       cleanViewMode,
       now,
@@ -243,6 +254,7 @@ export class SessionStore {
       status: 'active',
       target: cleanTarget,
       model: cleanModel,
+      effort: cleanEffort,
       workspace: cleanWorkspace,
       viewMode: cleanViewMode,
       workerSessions: {},
@@ -365,6 +377,20 @@ export class SessionStore {
       sessionId,
     );
     return { ...existing, model: cleanModel, updatedAt: now };
+  }
+
+  /** Binds a session to a preferred reasoning effort / thinking level (e.g. 'low' | 'medium' | 'high' | 'xhigh', or '' for runtime default). */
+  setSessionEffort(sessionId: string, effort: string, now: number = Date.now()): SessionRecord | null {
+    const existing = this.getById(sessionId);
+    if (!existing) return null;
+    const cleanEffort = effort.trim().toLowerCase().slice(0, 32);
+    this.sql.exec(
+      'UPDATE sessions SET effort = ?, updated_at = ? WHERE id = ?',
+      cleanEffort,
+      now,
+      sessionId,
+    );
+    return { ...existing, effort: cleanEffort, updatedAt: now };
   }
 
   /** Binds a session to a named local workspace (e.g. 'weixin-agent-gateway', or '' for node default). */

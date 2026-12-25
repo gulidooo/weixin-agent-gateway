@@ -187,10 +187,19 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
     </div>
 
     <div class="card" id="localConfigCard">
-      <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
-      <div class="chips" id="modelChips"></div>
-      <div class="card-title" style="margin-top:16px"><span>本地工作区</span></div>
-      <div class="chips" id="wsChips"></div>
+      <div id="cloudAgentHint" class="muted" style="margin-bottom:12px" hidden></div>
+      <div id="modelSection">
+        <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
+        <div class="chips" id="modelChips"></div>
+      </div>
+      <div id="effortSection" style="margin-top:16px" hidden>
+        <div class="card-title"><span id="effortCardTitle">推理强度（Effort / Thinking）</span></div>
+        <div class="chips" id="effortChips"></div>
+      </div>
+      <div id="wsSection" style="margin-top:16px">
+        <div class="card-title"><span>本地工作区</span></div>
+        <div class="chips" id="wsChips"></div>
+      </div>
       <div class="card-title" style="margin-top:16px"><span>回复显示模式</span></div>
       <div class="chips" id="viewChips"></div>
     </div>
@@ -576,41 +585,78 @@ function renderState(s) {
     nodeList.appendChild(row);
   }
 
-  // Models
-  const modelCardTitle = document.getElementById('modelCardTitle');
-  if (modelCardTitle) {
-    modelCardTitle.textContent = '模型选择（本地 ' + (s.activeRuntime || 'agy') + '）';
-  }
-  const modelChips = document.getElementById('modelChips');
-  clearEl(modelChips);
-  const models = showAllModels ? (s.allModels || []) : (s.topModels || []);
-  const toggleBtn = document.getElementById('toggleAllModels');
-  toggleBtn.hidden = (s.allModels || []).length <= (s.topModels || []).length;
-  toggleBtn.textContent = showAllModels ? '收起常用' : '展开全部 (' + (s.allModels || []).length + ')';
-  for (const m of models) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip' + (m.id === s.effectiveModel ? ' active' : '');
-    b.textContent = m.label;
-    b.addEventListener('click', () => runAction('model', { model: m.id }));
-    modelChips.appendChild(b);
+  // Capability-driven adaptive harness controls (Cloud Agent vs Local Harnesses)
+  const caps = s.capabilities || { kind: 'local', runtime: s.activeRuntime || 'agy', supportsModel: true, supportsEffort: false, supportsWorkspace: true };
+  const cloudHint = document.getElementById('cloudAgentHint');
+  if (caps.kind === 'cloud') {
+    cloudHint.hidden = false;
+    cloudHint.textContent = '☁️ 当前路由为云端 Agent（' + caps.runtime + '），模型 / 推理强度 / 本地工作区由云端托管。';
+  } else {
+    cloudHint.hidden = true;
   }
 
-  // Workspaces
+  // Models (rendered strictly when harness declares supportsModel)
+  const modelSection = document.getElementById('modelSection');
+  const modelCardTitle = document.getElementById('modelCardTitle');
+  const modelChips = document.getElementById('modelChips');
+  clearEl(modelChips);
+  const showModelSec = Boolean(caps.supportsModel && (s.allModels || []).length > 0);
+  modelSection.hidden = !showModelSec;
+  if (showModelSec) {
+    modelCardTitle.textContent = '模型选择（' + caps.runtime + '）';
+    const models = showAllModels ? (s.allModels || []) : (s.topModels || []);
+    const toggleBtn = document.getElementById('toggleAllModels');
+    toggleBtn.hidden = (s.allModels || []).length <= (s.topModels || []).length;
+    toggleBtn.textContent = showAllModels ? '收起常用' : '展开全部 (' + (s.allModels || []).length + ')';
+    for (const m of models) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (m.id === s.effectiveModel ? ' active' : '');
+      b.textContent = m.label;
+      b.addEventListener('click', () => runAction('model', { model: m.id }));
+      modelChips.appendChild(b);
+    }
+  }
+
+  // Reasoning Effort / Thinking Level (rendered strictly when harness declares supportsEffort)
+  const effortSection = document.getElementById('effortSection');
+  const effortCardTitle = document.getElementById('effortCardTitle');
+  const effortChips = document.getElementById('effortChips');
+  clearEl(effortChips);
+  const showEffortSec = Boolean(caps.supportsEffort && (s.efforts || []).length > 0);
+  effortSection.hidden = !showEffortSec;
+  if (showEffortSec) {
+    effortCardTitle.textContent = '推理强度 · Effort（' + caps.runtime + '）';
+    for (const ef of s.efforts || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (ef.id === s.effectiveEffort ? ' active' : '');
+      b.textContent = ef.label;
+      b.addEventListener('click', () => runAction('effort', { effort: ef.id }));
+      effortChips.appendChild(b);
+    }
+  }
+
+  // Workspaces (rendered strictly when harness declares supportsWorkspace)
+  const wsSection = document.getElementById('wsSection');
   const wsChips = document.getElementById('wsChips');
   clearEl(wsChips);
-  for (const w of s.workspaces || []) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip' + (w.name === s.effectiveWorkspace ? ' active' : '');
-    b.textContent = w.name;
-    if (w.label && w.label !== w.name) {
-      const sm = document.createElement('small');
-      sm.textContent = w.label;
-      b.appendChild(sm);
+  const showWsSec = Boolean(caps.supportsWorkspace && (s.workspaces || []).length > 0);
+  wsSection.hidden = !showWsSec;
+  if (showWsSec) {
+    for (const w of s.workspaces || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (w.name === s.effectiveWorkspace ? ' active' : '');
+      b.textContent = w.name;
+      if (w.label && w.label !== w.name) {
+        const sm = document.createElement('small');
+        sm.textContent = w.label;
+        b.appendChild(sm);
+      }
+      b.addEventListener('click', () => runAction('workspace', { workspace: w.name }));
+      wsChips.appendChild(b);
     }
-    b.addEventListener('click', () => runAction('workspace', { workspace: w.name }));
-    wsChips.appendChild(b);
   }
 
   // View modes

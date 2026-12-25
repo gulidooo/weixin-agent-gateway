@@ -9,6 +9,7 @@ export type ParsedGatewayCommand =
   | { type: 'rename'; index?: number; name: string }
   | { type: 'route'; target?: string }
   | { type: 'model'; model?: string }
+  | { type: 'effort'; effort?: string }
   | { type: 'workspace'; workspace?: string }
   | { type: 'view'; mode?: string }
   | { type: 'console'; revoke?: boolean }
@@ -22,9 +23,31 @@ export interface ModelOption {
   label: string;
 }
 
+export interface EffortOption {
+  id: string;
+  label: string;
+}
+
 export interface WorkspaceOption {
   name: string;
   label: string;
+}
+
+/**
+ * Capability-driven Harness Profile (Dependency Inversion between gateway/UI and specific agent harnesses).
+ * Both Cloud Agents (e.g. Grok) and Local Harnesses (agy / codex / pi / orca / future CLIs) are normalized
+ * into this single contract so commands and /console adapt purely from declared capabilities.
+ */
+export interface HarnessProfile {
+  kind: 'cloud' | 'local';
+  runtime: string;
+  effectiveTarget: string;
+  supportsModel: boolean;
+  supportsEffort: boolean;
+  supportsWorkspace: boolean;
+  defaultModel?: string;
+  defaultEffort?: string;
+  defaultWorkspace?: string;
 }
 
 export const CURATED_AGY_MODELS: readonly ModelOption[] = [
@@ -47,8 +70,10 @@ export interface CommandWorkerInfo {
   ready?: boolean;
   readyReason?: string;
   supportsModel?: boolean;
+  supportsEffort?: boolean;
   supportsWorkspace?: boolean;
   defaultModel?: string;
+  defaultEffort?: string;
   defaultWorkspace?: string;
 }
 
@@ -71,6 +96,7 @@ export interface CommandContext {
   onlineWorkers?: readonly CommandWorkerInfo[];
   offlineFallbackTarget?: string | null;
   availableModels?: readonly ModelOption[];
+  availableEfforts?: readonly EffortOption[];
   availableWorkspaces?: readonly WorkspaceOption[];
   activeTask?: ActiveTaskInfo | null;
   onCancel?: (sessionId: string) => string[];
@@ -143,6 +169,17 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
   const bareModelNum = /^model\s+([1-9]\d*)$/i.exec(trimmed);
   if (bareModelNum) {
     return { type: 'model', model: bareModelNum[1]! };
+  }
+
+  // /effort [level|index|default] | /thinking [level] | 推理 [level] | 思考 [level] | numeric quick shortcut: "effort 2"
+  const effortMatch = /^(?:\/effort|\/thinking|推理|思考|强度)(?:\s+([\s\S]+))?$/i.exec(trimmed);
+  if (effortMatch) {
+    const effort = effortMatch[1]?.trim();
+    return effort ? { type: 'effort', effort } : { type: 'effort' };
+  }
+  const bareEffortNum = /^effort\s+([1-9]\d*)$/i.exec(trimmed);
+  if (bareEffortNum) {
+    return { type: 'effort', effort: bareEffortNum[1]! };
   }
 
   // /ws [target] | /workspace [target] | 工作区 [target] | numeric quick shortcut: "ws 2"
@@ -293,41 +330,82 @@ function formatOnlineWorkersLines(workers: readonly CommandWorkerInfo[] | undefi
   return lines;
 }
 
+export function resolveHarnessProfile(
+  target: string,
+  defaultTargetName: string | null,
+  onlineWorkers: readonly CommandWorkerInfo[] | undefined,
+): HarnessProfile {
+  const effectiveTarget = (target || defaultTargetName || '').trim();
+  const lower = effectiveTarget.toLowerCase();
+  const workers = onlineWorkers ?? [];
+
+  if (!lower || lower === 'grok') {
+    return {
+      kind: 'cloud',
+      runtime: lower || 'grok',
+      effectiveTarget: effectiveTarget || 'grok',
+      supportsModel: false,
+      supportsEffort: false,
+      supportsWorkspace: false,
+    };
+  }
+
+  const exactWorker = workers.find((w) => w.workerId.toLowerCase() === lower);
+  const runtimeWorker =
+    exactWorker ??
+    workers.find((w) => w.runtime.toLowerCase() === lower && w.ready !== false) ??
+    workers.find((w) => w.runtime.toLowerCase() === lower);
+
+  if (runtimeWorker) {
+    return {
+      kind: 'local',
+      runtime: runtimeWorker.runtime.toLowerCase(),
+      effectiveTarget,
+      supportsModel: runtimeWorker.supportsModel !== false,
+      supportsEffort: runtimeWorker.supportsEffort === true,
+      supportsWorkspace: runtimeWorker.supportsWorkspace !== false,
+      defaultModel: runtimeWorker.defaultModel,
+      defaultEffort: runtimeWorker.defaultEffort,
+      defaultWorkspace: runtimeWorker.defaultWorkspace,
+    };
+  }
+
+  // Fallback when target is an offline local harness ID/name
+  const suffixMatch = /-(agy|codex|pi|orca)$/.exec(lower);
+  const inferredRuntime =
+    lower === 'agy' || lower === 'codex' || lower === 'pi' || lower === 'orca'
+      ? lower
+      : suffixMatch?.[1] ?? '';
+  if (inferredRuntime) {
+    return {
+      kind: 'local',
+      runtime: inferredRuntime,
+      effectiveTarget,
+      supportsModel: true,
+      supportsEffort: inferredRuntime === 'codex' || inferredRuntime === 'pi',
+      supportsWorkspace: true,
+    };
+  }
+
+  return {
+    kind: 'cloud',
+    runtime: lower,
+    effectiveTarget,
+    supportsModel: false,
+    supportsEffort: false,
+    supportsWorkspace: false,
+  };
+}
+
 function resolveRuntimeProfile(
   target: string,
   defaultTargetName: string | null,
   onlineWorkers: readonly CommandWorkerInfo[] | undefined,
-): { mode: 'cloud_bot' | 'local_agent'; effectiveTarget: string; supportsModel: boolean; supportsWorkspace: boolean } {
-  const effectiveTarget = (target || defaultTargetName || '').trim();
-  const lower = effectiveTarget.toLowerCase();
-  if (!lower || lower === 'grok') {
-    return { mode: 'cloud_bot', effectiveTarget: effectiveTarget || 'grok', supportsModel: false, supportsWorkspace: false };
-  }
-  const worker = (onlineWorkers ?? []).find(
-    (w) => w.workerId.toLowerCase() === lower || w.runtime.toLowerCase() === lower,
-  );
-  if (worker) {
-    return {
-      mode: 'local_agent',
-      effectiveTarget,
-      supportsModel: worker.supportsModel !== false,
-      supportsWorkspace: worker.supportsWorkspace !== false,
-    };
-  }
-  const looksLocal =
-    lower === 'agy' ||
-    lower === 'codex' ||
-    lower === 'pi' ||
-    lower === 'orca' ||
-    lower.endsWith('-agy') ||
-    lower.endsWith('-codex') ||
-    lower.endsWith('-pi') ||
-    lower.endsWith('-orca');
+) {
+  const h = resolveHarnessProfile(target, defaultTargetName, onlineWorkers);
   return {
-    mode: looksLocal ? 'local_agent' : 'cloud_bot',
-    effectiveTarget,
-    supportsModel: looksLocal,
-    supportsWorkspace: looksLocal,
+    ...h,
+    mode: h.kind === 'local' ? ('local_agent' as const) : ('cloud_bot' as const),
   };
 }
 
@@ -420,6 +498,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       const prevActive = store.getActiveSession(now);
       const { previous, current } = store.createNewSession(cmd.name, prevActive.target, now, {
         model: prevActive.model,
+        effort: prevActive.effort,
         workspace: prevActive.workspace,
         viewMode: prevActive.viewMode,
       });
@@ -554,24 +633,72 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         return `未配置目标「${cmd.target}」。当前可用目标：${targetList}。`;
       }
 
-      const prevRuntime = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers).effectiveTarget;
-      const nextRuntime = resolveRuntimeProfile(matched, defaultTargetName, ctx.onlineWorkers).effectiveTarget;
-      const inferRuntimeKind = (t: string) => {
-        const l = t.toLowerCase();
-        const w = (ctx.onlineWorkers ?? []).find((x) => x.workerId.toLowerCase() === l || x.runtime.toLowerCase() === l);
-        if (w) return w.runtime.toLowerCase();
-        if (l === 'codex' || l.endsWith('-codex')) return 'codex';
-        if (l === 'pi' || l.endsWith('-pi')) return 'pi';
-        if (l === 'orca' || l.endsWith('-orca')) return 'orca';
-        if (l === 'agy' || l.endsWith('-agy')) return 'agy';
-        return l;
-      };
+      const prevProfile = resolveHarnessProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+      const nextProfile = resolveHarnessProfile(matched, defaultTargetName, ctx.onlineWorkers);
       store.setSessionTarget(active.id, matched, now);
-      if (active.model && inferRuntimeKind(prevRuntime) !== inferRuntimeKind(nextRuntime)) {
-        store.setSessionModel(active.id, '', now);
+      if (prevProfile.runtime !== nextProfile.runtime) {
+        if (active.model) store.setSessionModel(active.id, '', now);
+        if (active.effort) store.setSessionEffort(active.id, '', now);
       }
       const label = matchedIndex !== null ? `[${matchedIndex}] ${matched}` : matched;
       return `已将会话「${active.name}」绑定到路由：${label}。后续消息将直接转发至该目标。`;
+    }
+
+    case 'effort': {
+      const active = store.getActiveSession(now);
+      const profile = resolveHarnessProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+      const efforts = ctx.availableEfforts ?? [];
+      const rawArg = (cmd.effort ?? '').trim();
+      const lowerArg = rawArg.toLowerCase();
+
+      if (!rawArg) {
+        const currentEffort = active.effort || profile.defaultEffort || efforts[0]?.id || '默认';
+        if (!profile.supportsEffort) {
+          return profile.kind === 'cloud'
+            ? `当前路由为云端 ${profile.effectiveTarget}，不支持独立调节推理强度（effort）。`
+            : `当前路由 ${profile.runtime} 的推理强度由模型自身决定（不支持独立 /effort）；切到支持 effort 的引擎（如 codex / pi）后可用。`;
+        }
+        if (efforts.length === 0) {
+          return `当前会话「${active.name}」推理强度：${currentEffort}（节点暂未上报可选档位）。`;
+        }
+        return [
+          `当前会话「${active.name}」推理强度（${profile.runtime}）：${currentEffort}`,
+          `可选档位（发「/effort 序号」秒切）：`,
+          ...efforts.map((e, i) => `${i + 1}. ${e.label} (${e.id})`),
+          '发送「/effort default」恢复引擎默认强度。',
+        ].join('\n');
+      }
+
+      if (lowerArg === 'default' || lowerArg === 'reset' || lowerArg === '默认') {
+        store.setSessionEffort(active.id, '', now);
+        return `已将会话「${active.name}」推理强度恢复为默认。`;
+      }
+
+      const idx = parsePositiveIndex(rawArg);
+      let chosenId = lowerArg;
+      let chosenLabel = rawArg;
+      if (idx !== null) {
+        const picked = efforts[idx - 1];
+        if (!picked) {
+          return `序号 ${idx} 超出范围（当前共 ${efforts.length} 个可选强度）。发送 /effort 查看编号。`;
+        }
+        chosenId = picked.id;
+        chosenLabel = `[${idx}] ${picked.label} (${picked.id})`;
+      } else {
+        const matched = efforts.find((e) => e.id.toLowerCase() === lowerArg || e.label.toLowerCase() === lowerArg);
+        if (matched) {
+          chosenId = matched.id;
+          chosenLabel = `${matched.label} (${matched.id})`;
+        } else if (!/^[a-z0-9._-]{1,32}$/.test(lowerArg)) {
+          return `推理强度格式无效：「${rawArg}」。发送 /effort 查看可用档位。`;
+        }
+      }
+
+      store.setSessionEffort(active.id, chosenId, now);
+      if (!profile.supportsEffort) {
+        return `已记录推理强度：${chosenLabel}（提示：当前路由 ${profile.effectiveTarget} 不使用独立 effort，切到 codex / pi 后生效）。`;
+      }
+      return `已将会话「${active.name}」推理强度切换为：${chosenLabel}。下一条消息即生效。`;
     }
 
     case 'model': {
@@ -873,11 +1000,12 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '/nodes — 查看在线 Mac、就绪态与编号列表',
         '/route [序号|default] — 切换云端或指定 Mac（如 /route 1）',
         '',
-        '【本地 agy 专属】',
+        '【本地引擎专属（agy / codex / pi）】',
         '/model [序号|all|default] — 查看 Top 8 / 全部模型并切换',
+        '/effort [序号|default] — 调节推理强度 / Thinking（codex / pi 支持）',
         '/ws [序号|default] — 切换本地工作区（如 /ws 2）',
         '/view [1|2|3] — 切换显示模式（智能阅览页 / 强制阅览页 / 纯文本）',
-        '注：云端 Grok 不支持切换模型与工作区',
+        '注：云端 Grok 不支持切换模型、推理强度与本地工作区',
         '',
         '【控制与帮助】',
         '/console — 打开个人移动控制台（免背指令可视化操作）',
