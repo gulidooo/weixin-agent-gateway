@@ -19,6 +19,11 @@ export interface WorkerModelInfo {
   label: string;
 }
 
+export interface WorkerWorkspaceInfo {
+  name: string;
+  label: string;
+}
+
 export interface WorkerMeta {
   workerId: string;
   runtime: string;
@@ -28,7 +33,10 @@ export interface WorkerMeta {
   lastSeenAt: number;
   ready: boolean;
   readyReason?: string;
+  supportsModel: boolean;
+  supportsWorkspace: boolean;
   models?: WorkerModelInfo[];
+  workspaces?: WorkerWorkspaceInfo[];
 }
 
 export interface WorkerSummary extends WorkerMeta {
@@ -124,7 +132,29 @@ function sanitizeModels(raw: unknown): WorkerModelInfo[] | undefined {
   return out;
 }
 
-export function parseWorkerParams(request: Request): Omit<WorkerMeta, 'connectedAt' | 'lastSeenAt' | 'ready' | 'readyReason' | 'models'> {
+function sanitizeWorkspaces(raw: unknown): WorkerWorkspaceInfo[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: WorkerWorkspaceInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 80) : '';
+    if (!name || !/^[a-zA-Z0-9._\u4e00-\u9fff-]{1,80}$/.test(name)) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label =
+      typeof obj.label === 'string' && obj.label.trim()
+        ? obj.label.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+        : name;
+    out.push({ name, label });
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+export function parseWorkerParams(request: Request): Omit<WorkerMeta, 'connectedAt' | 'lastSeenAt' | 'ready' | 'readyReason' | 'supportsModel' | 'supportsWorkspace' | 'models' | 'workspaces'> {
   const url = new URL(request.url);
   const workerId = sanitizeWorkerId(request.headers.get('X-Worker-Id') ?? url.searchParams.get('workerId'));
   const runtime = sanitizeRuntime(request.headers.get('X-Worker-Runtime') ?? url.searchParams.get('runtime'));
@@ -176,8 +206,11 @@ function readAttachment(ws: WebSocket): WorkerMeta | null {
       connectedAt: typeof obj.connectedAt === 'number' ? obj.connectedAt : Date.now(),
       lastSeenAt: typeof obj.lastSeenAt === 'number' ? obj.lastSeenAt : Date.now(),
       ready: obj.ready !== false,
+      supportsModel: obj.supportsModel !== false,
+      supportsWorkspace: obj.supportsWorkspace !== false,
       ...(typeof obj.readyReason === 'string' && obj.readyReason ? { readyReason: obj.readyReason } : {}),
       ...(Array.isArray(obj.models) ? { models: sanitizeModels(obj.models) } : {}),
+      ...(Array.isArray(obj.workspaces) ? { workspaces: sanitizeWorkspaces(obj.workspaces) } : {}),
     };
   } catch {
     return null;
@@ -216,6 +249,8 @@ export class WsWorkerPool {
       connectedAt: now,
       lastSeenAt: now,
       ready: readyHeader ? readyHeader.toLowerCase() !== 'false' : true,
+      supportsModel: params.runtime === 'agy' || params.runtime === 'orca',
+      supportsWorkspace: params.runtime === 'agy' || params.runtime === 'orca',
     };
 
     // Replace any stale/duplicate socket carrying the same workerId.
@@ -322,10 +357,14 @@ export class WsWorkerPool {
             ? parsed.reason.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120)
             : '';
         const models = sanitizeModels(parsed.models);
+        const workspaces = sanitizeWorkspaces(parsed.workspaces);
         meta.ready = ready;
+        if (typeof parsed.supportsModel === 'boolean') meta.supportsModel = parsed.supportsModel;
+        if (typeof parsed.supportsWorkspace === 'boolean') meta.supportsWorkspace = parsed.supportsWorkspace;
         if (readyReason) meta.readyReason = readyReason;
         else delete meta.readyReason;
         if (models !== undefined) meta.models = models;
+        if (workspaces !== undefined) meta.workspaces = workspaces;
         try {
           ws.serializeAttachment(meta);
         } catch {
@@ -459,6 +498,26 @@ export class WsWorkerPool {
         if (seen.has(key)) continue;
         seen.add(key);
         merged.push(m);
+      }
+    }
+    return merged;
+  }
+
+  /** Aggregates dynamically reported workspaces from online workers (preferred worker first). */
+  getAvailableWorkspaces(targetName = '', now = Date.now()): WorkerWorkspaceInfo[] {
+    const all = this.listWorkers(now).filter((w) => w.supportsWorkspace && w.workspaces && w.workspaces.length > 0);
+    if (!all.length) return [];
+    const normalized = targetName.trim().toLowerCase();
+    const preferred = normalized ? all.find((w) => w.workerId.toLowerCase() === normalized) : undefined;
+    const ordered = preferred ? [preferred, ...all.filter((w) => w !== preferred)] : all;
+    const merged: WorkerWorkspaceInfo[] = [];
+    const seen = new Set<string>();
+    for (const w of ordered) {
+      for (const ws of w.workspaces ?? []) {
+        const key = ws.name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(ws);
       }
     }
     return merged;

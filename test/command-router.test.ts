@@ -208,4 +208,48 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   );
   assert.equal(cancelled.length, 1);
   assert.match(cancelOut, /已向本地节点.*发送中断信号/);
+
+  // Two-mode workspace selector + model Top 8 vs model all
+  assert.deepEqual(parseGatewayCommand('ws', false), { type: 'workspace' });
+  assert.deepEqual(parseGatewayCommand('ws 2', false), { type: 'workspace', workspace: '2' });
+  assert.deepEqual(parseGatewayCommand('工作区 default', false), { type: 'workspace', workspace: 'default' });
+  assert.equal(parseGatewayCommand('ws is running on port 8080', false), null);
+
+  const wsCtx = {
+    ...ctx,
+    availableWorkspaces: [
+      { name: 'workspace', label: '默认总工作区' },
+      { name: 'weixin-agent-gateway', label: 'weixin-agent-gateway' },
+    ],
+    availableModels: [
+      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+      { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+      { id: 'extra-m1', label: 'Extra 1' },
+      { id: 'extra-m2', label: 'Extra 2' },
+      { id: 'extra-m3', label: 'Extra 3' },
+      { id: 'extra-m4', label: 'Extra 4' },
+      { id: 'extra-m5', label: 'Extra 5' },
+      { id: 'extra-m6', label: 'Extra 6' },
+      { id: 'extra-m7', label: 'Extra 7' },
+    ],
+  };
+
+  // On grok route, ws warns clearly
+  const grokWs = executeGatewayCommand({ type: 'workspace' }, { ...wsCtx, now: 5600 });
+  assert.match(grokWs, /当前路由为 grok（云端），不支持切换本地工作区/);
+
+  // Switch to Mac A -> ws 2 binds workspace cleanly
+  store.setSessionTarget(store.getActiveSession(5650).id, 'daniels-macbook-pro-14-agy', 5650);
+  const wsBind = executeGatewayCommand({ type: 'workspace', workspace: '2' }, { ...wsCtx, now: 5700 });
+  assert.match(wsBind, /工作区切换为：\[2\] weixin-agent-gateway/);
+  assert.equal(store.getActiveSession(5750).workspace, 'weixin-agent-gateway');
+
+  // model shows Top 8 + hint for model all; model all shows all 10
+  const modelTop = executeGatewayCommand({ type: 'model' }, { ...wsCtx, now: 5800 });
+  assert.match(modelTop, /常用模型 Top 8/);
+  assert.match(modelTop, /发送「model all」查看全部 10 个模型/);
+  const modelAll = executeGatewayCommand({ type: 'model', model: 'all' }, { ...wsCtx, now: 5850 });
+  assert.match(modelAll, /全部可用模型（共 10 个/);
+  assert.match(modelAll, /10\. Extra 7/);
 });

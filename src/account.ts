@@ -189,7 +189,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession();
   const {targets,workers,offlineFallbackTarget}=this.availableRouteTargets();
-  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
+  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null,workspace:active.workspace||null},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
  }
  /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS (plain vars) override the defaults, e.g. in tests. */
  private debounceConfig() {
@@ -223,7 +223,7 @@ export class WeixinAccount extends DurableObject<Env> {
   if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
     rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
-    {id:session.id,name:session.name,model:session.model||undefined},
+    {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,messageCount:session.messageCount},
    );
    const httpTarget=targets.get(requestedTarget);
    const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
@@ -288,8 +288,10 @@ export class WeixinAccount extends DurableObject<Env> {
        if(insertedCmd.length){
         batch.inserted++;
         const {availableTargets,routeAliases,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
+        const activeSession=this.sessions().getActiveSession(now);
         const availableModels=this.wsPool().getAvailableModels('agy',now);
-        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,routeAliases,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,onCancel:(sid)=>this.wsPool().cancelSession(sid,now),now});
+        const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
+        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,routeAliases,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,onCancel:(sid)=>this.wsPool().cancelSession(sid,now),now});
         this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
         if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
        }else batch.duplicates++;

@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 // Weixin Agent Gateway — Local Mac Reverse-WebSocket Daemon (agy / orca)
-// Connects outbound to wss://<gateway>/ws/agent with Bearer AGENT_TOKEN/BRIDGE_TOKEN,
-// probes real runtime readiness & dynamic models, maintains heartbeat & sleep/wake recovery,
-// auto-injects cross-device context on handoff, sends 30s progress hints, supports `stop` cancellation,
-// and delivers plain-text replies via gateway /mcp.
+// Connects outbound immediately to wss://<gateway>/ws/agent, probes readiness/models/workspaces in parallel,
+// isolates local workspaces safely, injects cross-device context with 0ms fast-path skip,
+// cleans Markdown + redacts secrets before replying, and supports 30s progress hints & `stop` cancellation.
 //
 // Zero external dependencies. Requires Node.js >= 22.
 import os from 'node:os';
 import path from 'node:path';
 import {
   LocalStateStore,
+  appendSourceFooter,
+  discoverLocalWorkspaces,
+  formatForWeChat,
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
   probeAgyReadiness,
+  resolveWorkspaceDir,
   runAgyTurn,
   runOrcaTurn,
   sendFallbackWeChatReply,
@@ -59,9 +62,11 @@ function loadConfig() {
     runtime,
     priority,
     workdir: process.env.WORKDIR || process.cwd(),
+    workspacesSpec: (process.env.WORKSPACES || '').trim(),
     agyBin: process.env.AGY_BIN || 'agy',
     agyModel: (process.env.AGY_MODEL || '').trim(),
     agyMode: (process.env.AGY_MODE || 'auto').trim(),
+    agySandbox: parseBool(process.env.AGY_SANDBOX, false),
     agySkipPermissions: parseBool(process.env.AGY_SKIP_PERMISSIONS, false),
     orcaBin: process.env.ORCA_BIN || 'orca',
     orcaAgent: (process.env.ORCA_AGENT || 'claude').trim(),
@@ -71,6 +76,8 @@ function loadConfig() {
     progressHintMs: Math.max(0, Number(process.env.PROGRESS_HINT_MS || 30_000)),
     readinessRefreshMs: Math.max(60_000, Number(process.env.READINESS_REFRESH_MS || 86_400_000)),
     fallbackReply: parseBool(process.env.FALLBACK_REPLY_ENABLED, true),
+    showNodeFooter: parseBool(process.env.SHOW_NODE_FOOTER, true),
+    debugLogText: parseBool(process.env.DEBUG_LOG_TEXT, false),
     stateFile:
       process.env.STATE_FILE ||
       path.join(os.homedir(), '.config', 'weixin-agent-daemon', `state-${workerId}.json`),
@@ -96,7 +103,16 @@ async function main() {
   let heartbeatTimer = null;
   let reconnectTimer = null;
   let lastWatchdogTick = Date.now();
-  let capabilities = { ready: true, reason: '', models: [] };
+
+  let workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
+  let capabilities = {
+    ready: config.runtime !== 'agy',
+    reason: config.runtime === 'agy' ? '启动探活中...' : '',
+    supportsModel: config.runtime === 'agy' || config.runtime === 'orca',
+    supportsWorkspace: config.runtime === 'agy' || config.runtime === 'orca',
+    models: [],
+    workspaces: workspaceCatalog.map((w) => ({ name: w.name, label: w.label })),
+  };
 
   const sendFrame = (obj) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -115,34 +131,46 @@ async function main() {
       type: 'capabilities',
       ready: capabilities.ready,
       reason: capabilities.reason,
+      supportsModel: capabilities.supportsModel,
+      supportsWorkspace: capabilities.supportsWorkspace,
       models: capabilities.models,
+      workspaces: capabilities.workspaces,
     });
   };
 
   const refreshReadiness = async () => {
-    if (config.runtime !== 'agy') return;
+    workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
+    const wsSummaries = workspaceCatalog.map((w) => ({ name: w.name, label: w.label }));
+
+    if (config.runtime !== 'agy') {
+      capabilities = { ...capabilities, ready: true, reason: '', workspaces: wsSummaries };
+      publishCapabilities();
+      return;
+    }
+
     try {
       const next = await probeAgyReadiness(config);
-      const changed =
-        next.ready !== capabilities.ready ||
-        next.reason !== capabilities.reason ||
-        next.models.length !== capabilities.models.length;
-      capabilities = next;
+      capabilities = {
+        ...capabilities,
+        ready: next.ready,
+        reason: next.reason,
+        models: next.models,
+        workspaces: wsSummaries,
+      };
       log(next.ready ? 'INFO' : 'WARN', 'Readiness probe completed', {
         ready: next.ready,
         reason: next.reason || undefined,
         modelCount: next.models.length,
+        workspaceCount: wsSummaries.length,
       });
-      if (changed || ws?.readyState === WebSocket.OPEN) {
-        publishCapabilities();
-      }
+      publishCapabilities();
     } catch (err) {
       log('WARN', 'Readiness probe failed', { error: err instanceof Error ? err.message : String(err) });
     }
   };
 
-  // Initial readiness & model catalog check before opening WS so gateway immediately gets accurate readiness.
-  await refreshReadiness();
+  // Run readiness probe asynchronously in parallel with instant WS connect!
+  void refreshReadiness();
   const readinessTimer = setInterval(() => {
     void refreshReadiness();
   }, config.readinessRefreshMs);
@@ -261,27 +289,36 @@ async function main() {
     const next = prev
       .catch(() => {})
       .then(async () => {
+        const resolvedWs = resolveWorkspaceDir(event.workspace, workspaceCatalog, config.workdir);
+        const stateKey = `${sessionId}::${resolvedWs.name}`;
+        const rawText = String(event.text || '');
+
         log('INFO', 'Executing dispatched message', {
           messageId,
           sessionId,
           runtime: config.runtime,
           model: event.model || config.agyModel || 'default',
-          textPreview: String(event.text || '').slice(0, 60),
+          workspace: resolvedWs.name,
+          textLen: rawText.length,
+          ...(config.debugLogText ? { textPreview: rawText.slice(0, 60) } : {}),
         });
 
-        const sessionState = state.getSession(sessionId);
-        const { contextBlock, gatewayCount } = await maybeFetchCrossDeviceContext(
+        const sessionState = state.getSession(stateKey);
+        const { contextBlock, gatewayCount, fetched } = await maybeFetchCrossDeviceContext(
           config.gatewayUrl,
           config.bridgeToken,
           sessionId,
           messageId,
           sessionState,
+          fetch,
+          event.sessionMessageCount,
         );
         if (contextBlock) {
           log('INFO', 'Injected cross-device context snapshot', {
             messageId,
             sessionId,
             chars: contextBlock.length,
+            fetched,
           });
         }
 
@@ -297,7 +334,7 @@ async function main() {
                     type: 'progress',
                     deliveryId,
                     messageId,
-                    text: `仍在本地节点（${config.workerLabel}）处理中（已用时 ${sec}s），如需中断可发送 stop。`,
+                    text: `仍在本地节点（${config.workerLabel} · ${resolvedWs.name}）处理中（已用时 ${sec}s），如需中断可发送 stop。`,
                   });
                 }
               }, config.progressHintMs)
@@ -309,9 +346,11 @@ async function main() {
             outcome = await runOrcaTurn(event, sessionState, config, undefined, {
               crossDeviceContext: contextBlock,
               signal: controller.signal,
+              cwd: resolvedWs.path,
+              workspaceName: resolvedWs.name,
             });
             if (outcome.orcaSessionId) {
-              state.updateSession(sessionId, {
+              state.updateSession(stateKey, {
                 orcaSessionId: outcome.orcaSessionId,
                 lastGatewayMessageCount: gatewayCount + 1,
               });
@@ -320,9 +359,11 @@ async function main() {
             outcome = await runAgyTurn(event, sessionState, config, undefined, {
               crossDeviceContext: contextBlock,
               signal: controller.signal,
+              cwd: resolvedWs.path,
+              workspaceName: resolvedWs.name,
             });
             if (outcome.conversationId) {
-              state.updateSession(sessionId, {
+              state.updateSession(stateKey, {
                 agyConversationId: outcome.conversationId,
                 lastGatewayMessageCount: gatewayCount + 1,
               });
@@ -344,15 +385,21 @@ async function main() {
         let repliedViaMcp = false;
         if (config.fallbackReply) {
           try {
-            const cleanResponse = String(outcome.responseText || '').trim();
+            const cleanResponse = formatForWeChat(outcome.responseText || '');
             if (outcome.ok && cleanResponse) {
-              // Always deliver the plain-text response (even if agy already sent an image/file via MCP);
-              // gateway deduplicates exact text and supports multi-part replies after images/files.
+              const withFooter = appendSourceFooter(cleanResponse, {
+                workerLabel: config.workerLabel,
+                model: outcome.modelUsed || event.model || config.agyModel || 'default',
+                workspace: outcome.workspaceUsed || resolvedWs.name,
+                enabled: config.showNodeFooter,
+              });
               const parts = await sendFallbackWeChatReply(
                 config.gatewayUrl,
                 config.bridgeToken,
                 messageId,
-                cleanResponse,
+                withFooter,
+                fetch,
+                [config.bridgeToken],
               );
               log('INFO', 'Delivered text reply via gateway MCP', { messageId, parts, ok: true });
             } else {
@@ -369,6 +416,8 @@ async function main() {
                   config.bridgeToken,
                   messageId,
                   fallbackText,
+                  fetch,
+                  [config.bridgeToken],
                 );
                 log('INFO', 'Delivered error fallback reply via gateway MCP', { messageId, parts, ok: false });
               }
@@ -464,6 +513,7 @@ async function main() {
             priority: frame.priority,
             ready: capabilities.ready,
             modelCount: capabilities.models.length,
+            workspaceCount: capabilities.workspaces.length,
             heartbeatIntervalMs,
           });
           break;

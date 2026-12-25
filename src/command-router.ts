@@ -8,12 +8,18 @@ export type ParsedGatewayCommand =
   | { type: 'use'; target: string }
   | { type: 'route'; target?: string }
   | { type: 'model'; model?: string }
+  | { type: 'workspace'; workspace?: string }
   | { type: 'cancel' }
   | { type: 'nodes' }
   | { type: 'help' };
 
 export interface ModelOption {
   id: string;
+  label: string;
+}
+
+export interface WorkspaceOption {
+  name: string;
   label: string;
 }
 
@@ -36,6 +42,8 @@ export interface CommandWorkerInfo {
   lastSeenAgoMs: number;
   ready?: boolean;
   readyReason?: string;
+  supportsModel?: boolean;
+  supportsWorkspace?: boolean;
 }
 
 export interface CommandContext {
@@ -47,6 +55,7 @@ export interface CommandContext {
   onlineWorkers?: readonly CommandWorkerInfo[];
   offlineFallbackTarget?: string | null;
   availableModels?: readonly ModelOption[];
+  availableWorkspaces?: readonly WorkspaceOption[];
   onCancel?: (sessionId: string) => string[];
   now?: number;
 }
@@ -103,6 +112,18 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
   if (bareModelMatch) {
     const model = bareModelMatch[1]?.trim();
     return model ? { type: 'model', model } : { type: 'model' };
+  }
+
+  // /ws [target] | /workspace [target] | 工作区 [target] | ws [single-token]
+  const wsMatch = /^(?:\/ws|\/workspace|工作区)(?:\s+([\s\S]+))?$/i.exec(trimmed);
+  if (wsMatch) {
+    const workspace = wsMatch[1]?.trim();
+    return workspace ? { type: 'workspace', workspace } : { type: 'workspace' };
+  }
+  const bareWsMatch = /^ws(?:\s+(\S+))?$/i.exec(trimmed);
+  if (bareWsMatch) {
+    const workspace = bareWsMatch[1]?.trim();
+    return workspace ? { type: 'workspace', workspace } : { type: 'workspace' };
   }
 
   // /cancel | /stop | stop | 取消 | 停止
@@ -206,9 +227,70 @@ function formatOnlineWorkersLines(workers: readonly CommandWorkerInfo[] | undefi
   return lines;
 }
 
-function isGrokRoute(target: string, defaultTargetName: string | null): boolean {
-  const effective = (target || defaultTargetName || '').trim().toLowerCase();
-  return effective === 'grok';
+function resolveRuntimeProfile(
+  target: string,
+  defaultTargetName: string | null,
+  onlineWorkers: readonly CommandWorkerInfo[] | undefined,
+): { mode: 'cloud_bot' | 'local_agent'; effectiveTarget: string; supportsModel: boolean; supportsWorkspace: boolean } {
+  const effectiveTarget = (target || defaultTargetName || '').trim();
+  const lower = effectiveTarget.toLowerCase();
+  if (!lower || lower === 'grok') {
+    return { mode: 'cloud_bot', effectiveTarget: effectiveTarget || 'grok', supportsModel: false, supportsWorkspace: false };
+  }
+  const worker = (onlineWorkers ?? []).find(
+    (w) => w.workerId.toLowerCase() === lower || w.runtime.toLowerCase() === lower,
+  );
+  if (worker) {
+    return {
+      mode: 'local_agent',
+      effectiveTarget,
+      supportsModel: worker.supportsModel !== false,
+      supportsWorkspace: worker.supportsWorkspace !== false,
+    };
+  }
+  const looksLocal = lower === 'agy' || lower === 'orca' || lower.endsWith('-agy') || lower.endsWith('-orca');
+  return {
+    mode: looksLocal ? 'local_agent' : 'cloud_bot',
+    effectiveTarget,
+    supportsModel: looksLocal,
+    supportsWorkspace: looksLocal,
+  };
+}
+
+/**
+ * Orders models so the Top 8 curated主力 models always occupy indices 1..8 (when available),
+ * followed by all remaining dynamically reported models (9..N), keeping numbering 100% consistent
+ * between `model` and `model all`.
+ */
+function buildOrderedModels(reported: readonly ModelOption[] | undefined): {
+  topModels: ModelOption[];
+  allModels: ModelOption[];
+} {
+  if (!reported || reported.length === 0) {
+    const list = [...CURATED_AGY_MODELS];
+    return { topModels: list, allModels: list };
+  }
+  const byId = new Map(reported.map((m) => [m.id.toLowerCase(), m]));
+  const top: ModelOption[] = [];
+  const used = new Set<string>();
+  for (const curated of CURATED_AGY_MODELS) {
+    const hit = byId.get(curated.id.toLowerCase());
+    if (hit) {
+      top.push(hit);
+      used.add(hit.id.toLowerCase());
+    }
+  }
+  const rest: ModelOption[] = [];
+  for (const m of reported) {
+    if (!used.has(m.id.toLowerCase())) {
+      rest.push(m);
+    }
+  }
+  // If custom/preview models were reported that don't overlap with CURATED_AGY_MODELS, fill top up to 8.
+  while (top.length < 8 && rest.length > 0) {
+    top.push(rest.shift()!);
+  }
+  return { topModels: top, allModels: [...top, ...rest] };
 }
 
 /**
@@ -237,12 +319,13 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       const sessions = store.listSessions(10);
       const lines = ['最近会话列表：'];
       sessions.forEach((s, idx) => {
+        const wsPart = s.workspace ? ` | 工作区：${s.workspace}` : '';
         lines.push(
-          `${idx + 1}. [${formatStatusLabel(s.status)}] ${s.name} (${s.id}) | 路由：${formatTargetLabel(s.target, defaultTargetName)} | 消息：${s.messageCount} 条`,
+          `${idx + 1}. [${formatStatusLabel(s.status)}] ${s.name} | 路由：${formatTargetLabel(s.target, defaultTargetName)}${wsPart} | 消息：${s.messageCount} 条`,
         );
       });
       lines.push('');
-      lines.push('发送「use 序号」（如 use 2）或「/use 名称」快速切换会话。');
+      lines.push('发送「use 序号」（如 use 2）快速切换会话。');
       return lines.join('\n');
     }
 
@@ -284,8 +367,13 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       const active = store.getActiveSession(now);
       const targetList = availableTargets.length ? availableTargets.join('、') : '无';
       if (!cmd.target) {
+        const profile = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+        const modeMeta =
+          profile.mode === 'local_agent'
+            ? ` | 模型：${active.model || '默认'} | 工作区：${active.workspace || '默认'}`
+            : '（云端模式）';
         const lines = [
-          `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)} | 模型：${active.model || '默认'}`,
+          `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)}${modeMeta}`,
           `已配置目标：${targetList}`,
           ...formatIndexedRouteLines(availableTargets, ctx.onlineWorkers),
           '发送「route 序号」（如 route 1）秒切，发送「route default」恢复默认。',
@@ -325,53 +413,119 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
 
     case 'model': {
       const active = store.getActiveSession(now);
-      const models = ctx.availableModels?.length ? ctx.availableModels : CURATED_AGY_MODELS;
-      const onGrok = isGrokRoute(active.target, defaultTargetName);
-      if (!cmd.model) {
+      const { topModels, allModels } = buildOrderedModels(ctx.availableModels);
+      const profile = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+      const rawArg = (cmd.model ?? '').trim();
+      const lowerArg = rawArg.toLowerCase();
+
+      if (!rawArg || lowerArg === 'all' || lowerArg === '全部') {
+        const showAll = lowerArg === 'all' || lowerArg === '全部';
+        const display = showAll ? allModels : topModels;
         const lines = [
           `当前会话「${active.name}」模型：${active.model || '默认（agy 默认模型）'}`,
-          ...(onGrok ? ['提示：当前路由为 grok（云端），不支持切换模型；切到本地 agy 节点后生效。'] : []),
-          '可选模型（发「model 序号」秒切，仅对 agy 生效）：',
-          ...models.map((m, i) => `${i + 1}. ${m.label} (${m.id})`),
-          '发送「model default」恢复默认，或直接输入完整模型 ID。',
+          ...(!profile.supportsModel
+            ? [`提示：当前路由为 ${profile.effectiveTarget}（云端），不支持切换模型；切到本地 agy 节点后生效。`]
+            : []),
+          showAll
+            ? `全部可用模型（共 ${allModels.length} 个，发「model 序号」秒切）：`
+            : `常用模型 Top ${display.length}（发「model 序号」秒切，仅本地 agy 生效）：`,
+          ...display.map((m, i) => `${i + 1}. ${m.label} (${m.id})`),
+          ...(!showAll && allModels.length > display.length
+            ? [`发送「model all」查看全部 ${allModels.length} 个模型，或「model default」恢复默认。`]
+            : ['发送「model default」恢复默认，或直接输入完整模型 ID。']),
         ];
         return lines.join('\n');
       }
 
-      const raw = cmd.model.trim();
-      const lower = raw.toLowerCase();
-      if (lower === 'default' || lower === 'reset' || lower === '默认') {
+      if (lowerArg === 'default' || lowerArg === 'reset' || lowerArg === '默认') {
         store.setSessionModel(active.id, '', now);
         return `已将会话「${active.name}」恢复为默认模型。`;
       }
 
-      const idx = parsePositiveIndex(raw);
-      let chosenId = raw;
-      let chosenLabel = raw;
+      const idx = parsePositiveIndex(rawArg);
+      let chosenId = rawArg;
+      let chosenLabel = rawArg;
       if (idx !== null) {
-        const picked = models[idx - 1];
+        const picked = allModels[idx - 1];
         if (!picked) {
-          return `序号 ${idx} 超出范围（当前共 ${models.length} 个可选模型）。发送 model 查看编号。`;
+          return `序号 ${idx} 超出范围（当前共 ${allModels.length} 个可选模型）。发送 model 查看编号。`;
         }
         chosenId = picked.id;
         chosenLabel = `[${idx}] ${picked.label} (${picked.id})`;
       } else {
-        const matched = models.find(
-          (m) => m.id.toLowerCase() === lower || m.label.toLowerCase() === lower,
+        const matched = allModels.find(
+          (m) => m.id.toLowerCase() === lowerArg || m.label.toLowerCase() === lowerArg,
         );
         if (matched) {
           chosenId = matched.id;
           chosenLabel = `${matched.label} (${matched.id})`;
-        } else if (!/^[a-zA-Z0-9._() -]{2,80}$/.test(raw)) {
-          return `模型名称格式无效：「${raw}」。发送 model 查看编号列表。`;
+        } else if (!/^[a-zA-Z0-9._() -]{2,80}$/.test(rawArg)) {
+          return `模型名称格式无效：「${rawArg}」。发送 model 查看编号列表。`;
         }
       }
 
       store.setSessionModel(active.id, chosenId, now);
-      if (onGrok) {
-        return `已为会话「${active.name}」记录 agy 模型：${chosenLabel}。\n提示：当前路由为 grok（不支持改模型），发送「route 2」切到本地 agy 节点后生效。`;
+      if (!profile.supportsModel) {
+        return `已为会话「${active.name}」记录 agy 模型：${chosenLabel}。\n提示：当前路由为 ${profile.effectiveTarget}（不支持改模型），发送「route 2」切到本地 agy 节点后生效。`;
       }
       return `已将会话「${active.name}」模型切换为：${chosenLabel}。下一条发给 agy 的消息即生效。`;
+    }
+
+    case 'workspace': {
+      const active = store.getActiveSession(now);
+      const workspaces = ctx.availableWorkspaces ?? [];
+      const profile = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+      const rawArg = (cmd.workspace ?? '').trim();
+      const lowerArg = rawArg.toLowerCase();
+
+      if (!rawArg) {
+        const lines = [
+          `当前会话「${active.name}」工作区：${active.workspace || '默认（workspace）'}`,
+          ...(!profile.supportsWorkspace
+            ? [`提示：当前路由为 ${profile.effectiveTarget}（云端），不支持切换本地工作区；切到本地 agy 节点后生效。`]
+            : []),
+        ];
+        if (workspaces.length === 0) {
+          lines.push('当前没有在线本地节点上报工作区列表。');
+        } else {
+          lines.push('可选工作区（发「ws 序号」秒切）：');
+          workspaces.forEach((w, i) => {
+            const label = w.label && w.label !== w.name ? `${w.name}（${w.label}）` : w.name;
+            lines.push(`${i + 1}. ${label}`);
+          });
+          lines.push('发送「ws default」恢复默认工作区。');
+        }
+        return lines.join('\n');
+      }
+
+      if (lowerArg === 'default' || lowerArg === 'reset' || lowerArg === '默认') {
+        store.setSessionWorkspace(active.id, '', now);
+        return `已将会话「${active.name}」恢复为默认工作区。`;
+      }
+
+      let picked: WorkspaceOption | undefined;
+      let pickedIdx: number | null = null;
+      const idx = parsePositiveIndex(rawArg);
+      if (idx !== null) {
+        picked = workspaces[idx - 1];
+        if (!picked) {
+          return `序号 ${idx} 超出范围（当前共 ${workspaces.length} 个可选工作区）。发送 ws 查看编号。`;
+        }
+        pickedIdx = idx;
+      } else {
+        picked = workspaces.find((w) => w.name.toLowerCase() === lowerArg || w.label.toLowerCase() === lowerArg);
+      }
+
+      if (!picked) {
+        return `未找到工作区「${rawArg}」。发送 ws 查看当前节点允许的工作区白名单。`;
+      }
+
+      store.setSessionWorkspace(active.id, picked.name, now);
+      const display = pickedIdx !== null ? `[${pickedIdx}] ${picked.name}` : picked.name;
+      if (!profile.supportsWorkspace) {
+        return `已为会话「${active.name}」记录工作区：${display}。\n提示：当前路由为 ${profile.effectiveTarget}（不支持本地工作区），发送「route 2」切到本地 agy 节点后生效。`;
+      }
+      return `已将会话「${active.name}」工作区切换为：${display}。下一条发给 agy 的消息将在该目录执行。`;
     }
 
     case 'cancel': {
@@ -385,19 +539,32 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
 
     case 'nodes': {
       const active = store.getActiveSession(now);
+      const profile = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+      const workers = ctx.onlineWorkers ?? [];
+      const readyCount = workers.filter((w) => w.ready !== false).length;
+      const nodeSummary =
+        workers.length === 0
+          ? '在线本地节点：无'
+          : readyCount === workers.length
+            ? `在线本地节点（${workers.length} 台）`
+            : `在线本地节点（${workers.length} 台，可接单 ${readyCount} 台）`;
       const fallbackDesc =
         ctx.offlineFallbackTarget === undefined
           ? null
           : ctx.offlineFallbackTarget
             ? `全离线自动降级：${ctx.offlineFallbackTarget}`
             : '全离线策略：暂存队列等待节点上线';
+      const modeMeta =
+        profile.mode === 'local_agent'
+          ? ` | 模型：${active.model || '默认'} | 工作区：${active.workspace || '默认'}`
+          : '（云端）';
       const lines = [
-        `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)} | 模型：${active.model || '默认'}`,
-        ...formatOnlineWorkersLines(ctx.onlineWorkers),
+        `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)}${modeMeta}`,
+        nodeSummary,
         ...formatIndexedRouteLines(availableTargets, ctx.onlineWorkers),
       ];
       if (fallbackDesc) lines.push(fallbackDesc);
-      lines.push('发送「route 序号」秒切节点（选某台 Mac 时，该机离线仍会自动切另一台在线 Mac），发送「model」切换 agy 模型。');
+      lines.push('发「route 序号」切节点，「model」选模型，「ws」选工作区。');
       return lines.join('\n');
     }
 
@@ -407,11 +574,12 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '1. /new [名称]（别名：新对话 / 新会话）— 归档当前会话并开启新会话',
         '2. /list（别名：会话列表 / 查看会话）— 查看带编号的当前与历史会话',
         '3. use <序号或名称>（别名：/use / 切换）— 按序号秒切会话（如 use 2）',
-        '4. route [序号或目标]（别名：/route / 路由）— 查看编号并秒切云端/指定 Mac（如 route 1 / route 2）',
-        '5. model [序号或模型ID]（别名：/model / 模型）— 查看并切换 agy 模型（如 model 1 / model 7）',
-        '6. nodes（别名：/nodes / /status / 节点）— 查看在线 Mac 节点、登录就绪态与降级策略',
-        '7. stop（别名：/cancel / 取消 / 停止）— 立即中断当前正在运行的本地任务',
-        '8. /help（别名：帮助）— 查看本帮助',
+        '4. route [序号或目标]（别名：/route / 路由）— 查看编号并秒切云端/本地 Mac',
+        '5. model [序号|all|default]（别名：/model / 模型）— 查看 Top 8 / 全部模型并切换（本地 agy 生效）',
+        '6. ws [序号|default]（别名：/ws / 工作区）— 切换本地工作区目录（本地 agy 生效）',
+        '7. nodes（别名：/nodes / /status / 节点）— 查看在线 Mac 节点与降级策略',
+        '8. stop（别名：/cancel / 停止）— 立即中断当前本地任务',
+        '9. /help（别名：帮助）— 查看本帮助',
       ].join('\n');
     }
   }
