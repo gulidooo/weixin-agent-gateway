@@ -7,6 +7,7 @@ import {
   LocalStateStore,
   appendSourceFooter,
   buildAgentPrompt,
+  describeAgyStep,
   discoverLocalWorkspaces,
   extractAndStripTitle,
   formatCrossDeviceContext,
@@ -345,4 +346,57 @@ test('isAutoSessionName, extractAndStripTitle, and buildAgentPrompt auto-naming 
   const res4 = extractAndStripTitle('没有标签的普通回复。');
   assert.equal(res4.text, '没有标签的普通回复。');
   assert.equal(res4.title, '');
+});
+
+test('describeAgyStep, stream-json parseAgyJsonOutput, and runAgyTurn onStatus callbacks', async () => {
+  assert.equal(describeAgyStep({ step_type: 'user_input', state: 'DONE' }), null);
+  assert.equal(describeAgyStep({ step_type: 'tool', state: 'ACTIVE', tool_name: 'search_web' })?.label, '联网搜索资料与行情');
+  assert.equal(
+    describeAgyStep({
+      step_type: 'tool',
+      state: 'ACTIVE',
+      tool_name: 'call_mcp_tool',
+      tool_info: { parameters: { ToolName: 'ctx_search' } },
+    })?.label,
+    '搜索跨端历史记忆',
+  );
+  assert.equal(describeAgyStep({ step_type: 'agent_response', state: 'ACTIVE' })?.label, '整理并生成回复');
+
+  const streamLines = [
+    JSON.stringify({ event: 'init', conversation_id: 'conv-stream-1', init: { model: 'gemini-4-neon-high' } }),
+    JSON.stringify({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } }),
+    JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'view_file' } }),
+    JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'view_file' } }),
+    JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: '已完成分析。' } }),
+    JSON.stringify({ event: 'result', result: { conversation_id: 'conv-stream-1', status: 'SUCCESS', response: '已完成分析。' } }),
+  ];
+
+  const parsed = parseAgyJsonOutput(streamLines.join('\n'));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.conversationId, 'conv-stream-1');
+  assert.equal(parsed.response, '已完成分析。');
+
+  const statuses: Array<{ currentStep: string; stepCount: number; completedSteps: string[] }> = [];
+  const out = await runAgyTurn(
+    { messageId: 'm-stream', sessionId: 's-1', sessionName: '投资复盘', text: '分析交割单' },
+    {},
+    {
+      workerLabel: 'MacBook-Pro',
+      agyBin: 'agy',
+      agyMode: 'auto',
+      agyModel: 'gemini-4-neon-high',
+      agySkipPermissions: false,
+      workdir: process.cwd(),
+      timeoutMs: 30_000,
+    },
+    async (_bin, _args, runOpts) => {
+      for (const line of streamLines) runOpts?.onLine?.(line);
+      return { exitCode: 0, stdout: streamLines.join('\n'), stderr: '', timedOut: false };
+    },
+    { onStatus: (s) => statuses.push(s) },
+  );
+  assert.equal(out.ok, true);
+  assert.equal(out.responseText, '已完成分析。');
+  assert.ok(statuses.some((s) => s.currentStep === '读取本地文件'));
+  assert.ok(statuses.some((s) => s.currentStep === '整理并生成回复' && s.completedSteps.includes('读取本地文件')));
 });

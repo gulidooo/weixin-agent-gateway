@@ -439,7 +439,58 @@ export function appendSourceFooter(text, { workerLabel, model, workspace, enable
 }
 
 /**
- * Scans stdout lines bottom-up to extract the JSON summary emitted by `agy -p --output-format json`.
+ * Maps a raw `agy --output-format stream-json` step_update object into a concise,
+ * privacy-safe Chinese progress label for `/ps` and 5-minute fallback notices.
+ */
+export function describeAgyStep(stepUpdate) {
+  if (!stepUpdate || typeof stepUpdate !== 'object') return null;
+  const stepType = String(stepUpdate.step_type ?? '').toLowerCase();
+  const state = String(stepUpdate.state ?? '').toUpperCase();
+  if (stepType === 'user_input') return null;
+  if (stepType === 'agent_response') {
+    return { label: '整理并生成回复', state, isTool: false };
+  }
+  const rawTool = String(stepUpdate.tool_name || stepUpdate.tool_info?.name || '').trim();
+  const toolLower = rawTool.toLowerCase();
+  if (!toolLower && stepType !== 'tool') return null;
+
+  let label = '';
+  if (toolLower === 'call_mcp_tool' || toolLower.includes('mcp')) {
+    const mcpTool = String(
+      stepUpdate.tool_info?.parameters?.ToolName ||
+        stepUpdate.tool_info?.parameters?.tool_name ||
+        rawTool,
+    ).toLowerCase();
+    if (mcpTool.includes('ctx_search')) label = '搜索跨端历史记忆';
+    else if (mcpTool.includes('ctx_get')) label = '读取会话上下文';
+    else if (mcpTool.includes('wechat_get_attachment')) label = '读取微信附件';
+    else if (mcpTool.includes('wechat_reply_image') || mcpTool.includes('wechat_reply_file')) label = '回传图片或文件到微信';
+    else if (mcpTool.includes('ctx_rename')) label = '更新会话标题';
+    else label = '调用 MCP 工具';
+  } else if (toolLower.includes('search_web')) {
+    label = '联网搜索资料与行情';
+  } else if (toolLower.includes('read_url') || toolLower.includes('browser')) {
+    label = '浏览网页内容';
+  } else if (toolLower.includes('view_file') || toolLower.includes('read_file')) {
+    label = '读取本地文件';
+  } else if (toolLower.includes('grep') || toolLower.includes('find_by_name') || toolLower.includes('list_dir')) {
+    label = '检索工作区文件';
+  } else if (toolLower.includes('write') || toolLower.includes('replace') || toolLower.includes('edit') || toolLower.includes('sed_file')) {
+    label = '编辑本地文件';
+  } else if (toolLower.includes('run_command')) {
+    label = '执行本地命令';
+  } else if (toolLower.includes('subagent')) {
+    label = '调度子任务分析';
+  } else if (toolLower.includes('generate_image')) {
+    label = '生成图片';
+  } else {
+    label = rawTool ? `执行工具 (${rawTool.slice(0, 32)})` : '执行本地工具';
+  }
+  return { label, state, isTool: true };
+}
+
+/**
+ * Parses `agy -p --output-format stream-json` NDJSON (or falls back to legacy `--output-format json`).
  */
 export function parseAgyJsonOutput(stdout) {
   const lines = String(stdout ?? '')
@@ -447,12 +498,30 @@ export function parseAgyJsonOutput(stdout) {
     .map((l) => l.trim())
     .filter(Boolean);
 
+  let streamConversationId = '';
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     if (!line.startsWith('{') || !line.endsWith('}')) continue;
     try {
       const obj = JSON.parse(line);
-      if (obj && typeof obj === 'object' && ('response' in obj || 'conversation_id' in obj || 'status' in obj)) {
+      if (!obj || typeof obj !== 'object') continue;
+      if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
+        const r = obj.result;
+        const st = r.status ? String(r.status).toUpperCase() : '';
+        const ok = st ? st === 'SUCCESS' || st === 'OK' : !r.error;
+        return {
+          ok,
+          conversationId: typeof r.conversation_id === 'string' ? r.conversation_id : streamConversationId,
+          response: typeof r.response === 'string' ? r.response : '',
+          error: typeof r.error === 'string' ? r.error : '',
+          finishedReason: typeof r.finished_reason === 'string' ? r.finished_reason : '',
+        };
+      }
+      if (typeof obj.conversation_id === 'string' && obj.conversation_id && !streamConversationId) {
+        streamConversationId = obj.conversation_id;
+      }
+      if ('response' in obj || 'conversation_id' in obj || 'status' in obj) {
+        if (obj.event === 'init' || obj.event === 'step_update') continue;
         const st = obj.status ? String(obj.status).toUpperCase() : '';
         const ok = st ? st === 'SUCCESS' || st === 'OK' : !obj.error;
         return {
@@ -471,7 +540,7 @@ export function parseAgyJsonOutput(stdout) {
   const rawText = lines.join('\n').trim();
   return {
     ok: Boolean(rawText),
-    conversationId: '',
+    conversationId: streamConversationId,
     response: rawText,
     error: rawText ? '' : 'empty_output',
     finishedReason: '',
@@ -554,7 +623,7 @@ export async function sendFallbackWeChatReply(gatewayUrl, token, messageId, text
   return chunks.length;
 }
 
-export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal } = {}) {
+export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal, onLine } = {}) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ exitCode: -1, stdout: '', stderr: 'cancelled', timedOut: false, cancelled: true });
@@ -568,6 +637,7 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal } = {}) {
     });
     let stdout = '';
     let stderr = '';
+    let lineBuf = '';
     let timedOut = false;
     let cancelled = false;
 
@@ -606,7 +676,23 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal } = {}) {
     };
 
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString('utf8');
+      const str = chunk.toString('utf8');
+      stdout += str;
+      if (typeof onLine === 'function') {
+        lineBuf += str;
+        let nl;
+        while ((nl = lineBuf.indexOf('\n')) !== -1) {
+          const line = lineBuf.slice(0, nl).trim();
+          lineBuf = lineBuf.slice(nl + 1);
+          if (line) {
+            try {
+              onLine(line);
+            } catch {
+              // Never break stdout collection on listener failure.
+            }
+          }
+        }
+      }
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString('utf8');
@@ -616,6 +702,13 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal } = {}) {
       resolve({ exitCode: -1, stdout, stderr: stderr + '\n' + err.message, timedOut, cancelled });
     });
     child.on('close', (code) => {
+      if (typeof onLine === 'function' && lineBuf.trim()) {
+        try {
+          onLine(lineBuf.trim());
+        } catch {
+          // ignore
+        }
+      }
       cleanup();
       resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, cancelled });
     });
@@ -652,7 +745,7 @@ export async function runAgyTurn(
   const prompt = buildAgentPrompt(event, config.workerLabel, opts.crossDeviceContext || '', workspaceName);
   const effectiveModel = (event.model || config.agyModel || '').trim();
   const buildArgs = (conversationId) => {
-    const args = ['-p', prompt, '--output-format', 'json', '--settings', AGY_SESSION_MCP_SETTINGS];
+    const args = ['-p', prompt, '--output-format', 'stream-json', '--settings', AGY_SESSION_MCP_SETTINGS];
     if (config.agyMode) args.push('--mode', config.agyMode);
     if (config.agySandbox) args.push('--sandbox');
     if (effectiveModel) args.push('--model', effectiveModel);
@@ -661,10 +754,57 @@ export async function runAgyTurn(
     return args;
   };
 
+  let stepCount = 0;
+  let currentStep = '正在分析问题';
+  const completedSteps = [];
+  const seenStepIndices = new Set();
+
+  const handleStreamLine = (line) => {
+    if (!line.startsWith('{') || !line.endsWith('}')) return;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (obj?.event !== 'step_update' || !obj.step_update) return;
+    const upd = obj.step_update;
+    const desc = describeAgyStep(upd);
+    if (!desc) return;
+    const stepIdx = typeof upd.step_index === 'number' ? upd.step_index : -1;
+    if (desc.state === 'ACTIVE') {
+      if (stepIdx >= 0 && !seenStepIndices.has(stepIdx)) {
+        seenStepIndices.add(stepIdx);
+        stepCount++;
+      } else if (stepIdx < 0) {
+        stepCount++;
+      }
+      if (currentStep !== desc.label) {
+        currentStep = desc.label;
+        opts.onStatus?.({
+          currentStep,
+          stepCount,
+          completedSteps: [...completedSteps],
+        });
+      }
+    } else if (desc.state === 'DONE' && desc.isTool) {
+      if (completedSteps[completedSteps.length - 1] !== desc.label) {
+        completedSteps.push(desc.label);
+        if (completedSteps.length > 6) completedSteps.shift();
+      }
+      opts.onStatus?.({
+        currentStep: '思考下一步',
+        stepCount,
+        completedSteps: [...completedSteps],
+      });
+    }
+  };
+
   let res = await runner(config.agyBin, buildArgs(sessionState.agyConversationId || ''), {
     cwd: effectiveCwd,
     timeoutMs: config.timeoutMs,
     signal: opts.signal,
+    onLine: handleStreamLine,
   });
   let parsed = parseAgyJsonOutput(res.stdout);
 
@@ -675,10 +815,16 @@ export async function runAgyTurn(
     !res.timedOut &&
     !res.cancelled
   ) {
+    stepCount = 0;
+    currentStep = '重新建立会话上下文';
+    completedSteps.length = 0;
+    seenStepIndices.clear();
+    opts.onStatus?.({ currentStep, stepCount, completedSteps: [] });
     res = await runner(config.agyBin, buildArgs(''), {
       cwd: effectiveCwd,
       timeoutMs: config.timeoutMs,
       signal: opts.signal,
+      onLine: handleStreamLine,
     });
     parsed = parseAgyJsonOutput(res.stdout);
   }

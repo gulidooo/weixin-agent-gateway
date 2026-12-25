@@ -243,4 +243,26 @@ export class WeixinClient {
     } }, true);
     const id = stringField(data.message_id); return id === undefined ? {} : { message_id: id };
   }
+  /** Fetches bot config including the base64 typing_ticket used by sendTyping. */
+  async getConfig(input: { ilinkUserId: string; contextToken?: string }): Promise<{ typingTicket?: string }> {
+    requireText(input.ilinkUserId, 'recipient', 1024);
+    const data = await this.request('ilink/bot/getconfig', {
+      ilink_user_id: input.ilinkUserId,
+      ...(input.contextToken ? { context_token: input.contextToken } : {}),
+      base_info: BASE_INFO,
+    }, true);
+    const ticket = stringField(data.typing_ticket);
+    return ticket ? { typingTicket: ticket } : {};
+  }
+  /** Triggers (status=1) or cancels (status=2) the native WeChat "typing..." header indicator. */
+  async sendTyping(input: { ilinkUserId: string; typingTicket: string; status: 1 | 2 }): Promise<void> {
+    requireText(input.ilinkUserId, 'recipient', 1024);
+    requireText(input.typingTicket, 'typing_ticket', 4096);
+    await this.request('ilink/bot/sendtyping', {
+      ilink_user_id: input.ilinkUserId,
+      typing_ticket: input.typingTicket,
+      status: input.status,
+      base_info: BASE_INFO,
+    }, true);
+  }
 }

@@ -88,6 +88,8 @@ export function appendSourceFooter(
   opts: { workerLabel: string; model?: string; workspace?: string; enabled?: boolean },
 ): string;
 
+export function describeAgyStep(stepUpdate: unknown): { label: string; state: string; isTool: boolean } | null;
+
 export function parseAgyJsonOutput(stdout: string): {
   ok: boolean;
   conversationId: string;
@@ -133,8 +135,14 @@ export interface SpawnResult {
 export function spawnCommand(
   bin: string,
   args: string[],
-  opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal },
+  opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal; onLine?: (line: string) => void },
 ): Promise<SpawnResult>;
+
+export interface AgyStatusSnapshot {
+  currentStep: string;
+  stepCount: number;
+  completedSteps: string[];
+}
 
 export function runAgyTurn(
   event: InboundEventLike,
@@ -150,7 +158,13 @@ export function runAgyTurn(
     timeoutMs: number;
   },
   runner?: typeof spawnCommand,
-  opts?: { crossDeviceContext?: string; signal?: AbortSignal; cwd?: string; workspaceName?: string },
+  opts?: {
+    crossDeviceContext?: string;
+    signal?: AbortSignal;
+    cwd?: string;
+    workspaceName?: string;
+    onStatus?: (snapshot: AgyStatusSnapshot) => void;
+  },
 ): Promise<{
   ok: boolean;
   timedOut: boolean;

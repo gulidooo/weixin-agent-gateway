@@ -14,6 +14,7 @@ import {executeGatewayCommand,parseGatewayCommand} from './command-router';
 import {DEFAULT_WORKER_STALE_MS,DEFAULT_WS_ACK_TIMEOUT_MS,WsWorkerPool,resolveWsOfflineFallback} from './ws-pool';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
+type TypingTicketCache = { owner:string; ticket:string; expiresAt:number };
 type Login = { id:string; qrcode?:string; expires:number };
 type Row = { id:string; sender:string; text:string; context:string; state:string; reply:string|null; client_id:string|null; created:number };
 const CREATE_MESSAGES = 'CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY,sender TEXT,text TEXT,context TEXT,state TEXT,reply TEXT,client_id TEXT,created INTEGER)';
@@ -29,6 +30,8 @@ const CREATE_INSTANT_ACKS = 'CREATE TABLE IF NOT EXISTS instant_acks (message_id
 const CREATE_OFFLINE_NOTICES = 'CREATE TABLE IF NOT EXISTS offline_notices (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 export const INSTANT_ACK_TEXT = '收到，正在处理。';
 const INSTANT_ACK_TIMEOUT_MS = 8000;
+const TYPING_TICKET_TTL_MS = 12 * 60 * 60 * 1000;
+const TYPING_REFRESH_MIN_GAP_MS = 4000;
 const CREATE_PUSHES = 'CREATE TABLE IF NOT EXISTS pushes (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL, client_id TEXT NOT NULL, created INTEGER NOT NULL)';
 export class WeixinAccount extends DurableObject<Env> {
  constructor(ctx:DurableObjectState, env:Env) {
@@ -47,6 +50,7 @@ export class WeixinAccount extends DurableObject<Env> {
  }
  private _context?: ContextStore;
  private _wsPool?: WsWorkerPool;
+ private lastTypingSentAt = 0;
  private sessions() { return new SessionStore(this.ctx.storage.sql); }
  private context() { return (this._context ??= new ContextStore(this.ctx.storage.sql)); }
  private wsPool() {
@@ -75,7 +79,12 @@ export class WeixinAccount extends DurableObject<Env> {
  webSocketMessage(ws:WebSocket,message:string|ArrayBuffer) {
   const res=this.wsPool().handleMessage(ws,message);
   if(res.kind==='result'){
-   this.ctx.waitUntil(this.ctx.storage.put('lastWsResult',{at:new Date().toISOString(),workerId:res.workerId??null,messageId:res.messageId??null,ok:res.ok??false,repliedViaMcp:res.repliedViaMcp??false,error:res.error??null}).catch(()=>{}));
+   this.ctx.waitUntil(Promise.allSettled([
+    this.ctx.storage.put('lastWsResult',{at:new Date().toISOString(),workerId:res.workerId??null,messageId:res.messageId??null,ok:res.ok??false,repliedViaMcp:res.repliedViaMcp??false,error:res.error??null}),
+    this.stopTypingIndicator(),
+   ]));
+  }else if(res.kind==='status'&&res.typing){
+   this.ctx.waitUntil(this.refreshTypingIndicator(res.messageId));
   }else if(res.kind==='progress'&&res.messageId&&res.progressText){
    this.ctx.waitUntil(this.sendProgressNotice(res.messageId,res.progressText));
   }
@@ -291,7 +300,8 @@ export class WeixinAccount extends DurableObject<Env> {
         const activeSession=this.sessions().getActiveSession(now);
         const availableModels=this.wsPool().getAvailableModels('agy',now);
         const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
-        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,onCancel:(sid)=>this.wsPool().cancelSession(sid,now),now});
+        const activeTask=this.wsPool().getActiveTask(activeSession.id,now);
+        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},now});
         this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
         if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
        }else batch.duplicates++;
@@ -358,12 +368,69 @@ export class WeixinAccount extends DurableObject<Env> {
    });
   }
  }
- /** Best-effort "收到，正在处理。" sent straight through WeChat sendText. It never touches the message row,
-  * reply digests, attachments or the webhook outbox, so later replies and attachment reads are unaffected. */
+ /** Triggers (1) or cancels (2) the native WeChat "typing..." header indicator via iLink getconfig/sendtyping. */
+ private async setTypingIndicator(b:Binding,status:1|2,contextToken?:string,force=false):Promise<boolean> {
+  try{
+   const now=Date.now();
+   if(status===1&&!force&&now-this.lastTypingSentAt<TYPING_REFRESH_MIN_GAP_MS)return true;
+   const client=new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS});
+   let cached=await this.ctx.storage.get<TypingTicketCache>('typingTicket');
+   let usedCached=false;
+   let ticket=cached&&cached.owner===b.owner&&cached.expiresAt>now?cached.ticket:'';
+   if(ticket){usedCached=true;}
+   else{
+    if(status===2)return false;
+    const cfg=await client.getConfig({ilinkUserId:b.owner,contextToken});
+    if(!cfg.typingTicket)return false;
+    ticket=cfg.typingTicket;
+    await this.ctx.storage.put('typingTicket',{owner:b.owner,ticket,expiresAt:now+TYPING_TICKET_TTL_MS} satisfies TypingTicketCache);
+   }
+   try{
+    await client.sendTyping({ilinkUserId:b.owner,typingTicket:ticket,status});
+   }catch(err){
+    if(status===1&&usedCached&&err instanceof WeixinError&&err.code.startsWith('api_')){
+     await this.ctx.storage.delete('typingTicket');
+     const cfg=await client.getConfig({ilinkUserId:b.owner,contextToken});
+     if(!cfg.typingTicket)return false;
+     await this.ctx.storage.put('typingTicket',{owner:b.owner,ticket:cfg.typingTicket,expiresAt:Date.now()+TYPING_TICKET_TTL_MS} satisfies TypingTicketCache);
+     await client.sendTyping({ilinkUserId:b.owner,typingTicket:cfg.typingTicket,status:1});
+    }else return false;
+   }
+   this.lastTypingSentAt=status===1?Date.now():0;
+   return true;
+  }catch{return false;}
+ }
+ private async refreshTypingIndicator(messageId?:string) {
+  try{
+   const b=await this.ctx.storage.get<Binding>('binding');
+   if(!b)return;
+   let contextToken:string|undefined;
+   if(messageId){
+    const row=this.ctx.storage.sql.exec<{sender:string;context:string;state:string}>('SELECT sender,context,state FROM messages WHERE id=?',messageId).toArray()[0];
+    if(row&&(row.sender!==b.owner||row.state!=='pending'))return;
+    contextToken=row?.context||undefined;
+   }
+   await this.setTypingIndicator(b,1,contextToken,false);
+  }catch{/* Best-effort typing keep-alive. */}
+ }
+ private async stopTypingIndicator() {
+  try{
+   const b=await this.ctx.storage.get<Binding>('binding');
+   if(!b)return;
+   await this.setTypingIndicator(b,2,undefined,true);
+  }catch{/* Best-effort typing cancel. */}
+ }
+ /** Prefers native WeChat "typing..." indicator (zero chat bubble / push-notification noise);
+  * falls back to "收到，正在处理。" when INSTANT_ACK_MODE=text or when iLink typing API is unavailable. */
  private async sendInstantAck(b:Binding,target:{id:string;sender:string;context:string}) {
   if(target.sender!==b.owner)return;
   const claimed=this.ctx.storage.sql.exec('INSERT OR IGNORE INTO instant_acks VALUES(?,?) RETURNING message_id',target.id,Date.now()).toArray();
   if(!claimed.length)return; // at most once per messageId
+  const mode=((this.env as Env & {INSTANT_ACK_MODE?:string}).INSTANT_ACK_MODE??'typing').trim().toLowerCase();
+  if(mode!=='text'){
+   const typingOk=await this.setTypingIndicator(b,1,target.context,true);
+   if(typingOk||mode==='off'||mode==='typing_only')return;
+  }
   await new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS})
    .sendText({toUserId:target.sender,text:INSTANT_ACK_TEXT,contextToken:target.context,clientId:'ack-'+crypto.randomUUID()});
  }
@@ -582,6 +649,7 @@ export class WeixinAccount extends DurableObject<Env> {
     if(sent)this.ctx.storage.sql.exec('INSERT INTO reply_digests VALUES (?,?)',messageId,digest);
    });
    await this.ctx.storage.sync();
+   if(sent)this.ctx.waitUntil(this.stopTypingIndicator());
    return sent?{status:'sent'}:{status:'outcome_unknown',retryAllowed:false};
   });
  }
@@ -643,6 +711,7 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec("UPDATE pushes SET state=? WHERE id=? AND client_id=? AND state='sending'",sent?'sent':'uncertain',id,clientId);
    if(sent){try{this.context().append({role:'assistant',content:text,messageId:'push:'+id,now:Date.now()});}catch{/* Best-effort context capture. */}}
    await this.ctx.storage.sync();
+   if(sent)this.ctx.waitUntil(this.stopTypingIndicator());
    return sent?{status:'sent'}:{status:'outcome_unknown',retryAllowed:false};
   });
  }

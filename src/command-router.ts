@@ -10,6 +10,7 @@ export type ParsedGatewayCommand =
   | { type: 'route'; target?: string }
   | { type: 'model'; model?: string }
   | { type: 'workspace'; workspace?: string }
+  | { type: 'progress' }
   | { type: 'cancel' }
   | { type: 'nodes' }
   | { type: 'help' };
@@ -49,6 +50,16 @@ export interface CommandWorkerInfo {
   defaultWorkspace?: string;
 }
 
+export interface ActiveTaskInfo {
+  workerLabel: string;
+  workspace?: string;
+  model?: string;
+  currentStep: string;
+  stepCount: number;
+  completedSteps: string[];
+  startedAt: number;
+}
+
 export interface CommandContext {
   store: SessionStore;
   availableTargets: readonly string[];
@@ -59,6 +70,7 @@ export interface CommandContext {
   offlineFallbackTarget?: string | null;
   availableModels?: readonly ModelOption[];
   availableWorkspaces?: readonly WorkspaceOption[];
+  activeTask?: ActiveTaskInfo | null;
   onCancel?: (sessionId: string) => string[];
   now?: number;
 }
@@ -139,6 +151,11 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
   const bareWsNum = /^ws\s+([1-9]\d*)$/i.exec(trimmed);
   if (bareWsNum) {
     return { type: 'workspace', workspace: bareWsNum[1]! };
+  }
+
+  // /ps | /progress | /task | 进度 | 查看进度
+  if (/^(?:\/ps|\/progress|\/task|进度|查看进度)$/i.test(trimmed)) {
+    return { type: 'progress' };
   }
 
   // /stop | /cancel | 停止 | 取消
@@ -614,6 +631,35 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       return `已将会话「${active.name}」工作区切换为：${display}。下一条发给 agy 的消息将在该目录执行。`;
     }
 
+    case 'progress': {
+      const active = store.getActiveSession(now);
+      const task = ctx.activeTask;
+      if (!task) {
+        return `当前会话「${active.name}」暂无正在运行的本地任务。`;
+      }
+      const elapsedSec = Math.max(0, Math.round((now - task.startedAt) / 1000));
+      const elapsedText =
+        elapsedSec >= 60
+          ? `${Math.floor(elapsedSec / 60)}分${elapsedSec % 60}秒`
+          : `${elapsedSec}秒`;
+      const metaParts = [
+        task.workerLabel,
+        task.workspace ? `工作区 ${task.workspace}` : '',
+        task.model ? `模型 ${task.model}` : '',
+      ].filter(Boolean);
+      const stepSuffix = task.stepCount > 0 ? `（第 ${task.stepCount} 步）` : '';
+      const lines = [
+        `会话「${active.name}」处理中（已用时 ${elapsedText}）`,
+        `节点：${metaParts.join(' · ')}`,
+        `当前步骤：${task.currentStep}${stepSuffix}`,
+      ];
+      if (task.completedSteps.length > 0) {
+        lines.push(`已完成：${task.completedSteps.slice(-4).join(' → ')}`);
+      }
+      lines.push('发送 /stop 可立即中断。');
+      return lines.join('\n');
+    }
+
     case 'cancel': {
       const active = store.getActiveSession(now);
       const notified = ctx.onCancel ? ctx.onCancel(active.id) : [];
@@ -687,14 +733,16 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '注：云端 Grok 不支持切换模型与工作区',
         '',
         '【控制与帮助】',
+        '/ps — 查看当前任务实时步骤与耗时（零打扰）',
         '/stop — 立即中断正在运行的本地任务',
         '/help — 查看本说明',
         '',
         '【内置能力】',
+        '· 静默进度：处理期间显示微信原生「正在输入」，/ps 随时查真实步骤，满 5 分钟才发兜底提醒',
         '· 自动命名：新会话聊出主题后自动概括标题，也支持 /rename 手动改名',
         '· 跨端记忆：切换 Mac 或云端 Grok 自动同步上下文',
         '· 自动容灾：首选 Mac 离线/未登录自动切备机，全离线降级 Grok',
-        '· 进度与角标：长任务 30s 进度提醒，回复末尾带「节点·模型·工作区」',
+        '· 角标：回复末尾带「节点·模型·工作区」',
         '· 多模态：支持收发图片、PDF、zip，本地图表/文件可原生回传',
         '· 快捷输入：带数字序号支持省斜杠（如 use 2 / route 1 / model 1 / ws 2）',
         '',

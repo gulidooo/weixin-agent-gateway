@@ -75,8 +75,9 @@ function loadConfig() {
     orcaAgent: (process.env.ORCA_AGENT || 'claude').trim(),
     orcaWorktree: (process.env.ORCA_WORKTREE || '').trim(),
     orcaModel: (process.env.ORCA_MODEL || '').trim(),
-    timeoutMs: Math.max(30_000, Number(process.env.AGENT_TIMEOUT_MS || 240_000)),
-    progressHintMs: Math.max(0, Number(process.env.PROGRESS_HINT_MS || 30_000)),
+    timeoutMs: Math.max(30_000, Number(process.env.AGENT_TIMEOUT_MS || 900_000)),
+    progressHintMs: Math.max(0, Number(process.env.PROGRESS_HINT_MS || 300_000)),
+    typingKeepAliveMs: Math.max(3_000, Number(process.env.TYPING_KEEPALIVE_MS || 5_000)),
     readinessRefreshMs: Math.max(60_000, Number(process.env.READINESS_REFRESH_MS || 86_400_000)),
     fallbackReply: parseBool(process.env.FALLBACK_REPLY_ENABLED, true),
     showNodeFooter: parseBool(process.env.SHOW_NODE_FOOTER, true),
@@ -330,20 +331,50 @@ async function main() {
         const controller = new AbortController();
         activeControllers.set(sessionId, controller);
 
+        const startedAt = Date.now();
+        const effectiveModel = event.model || config.agyModel || 'default';
+        let liveStatus = {
+          currentStep: '正在分析问题',
+          stepCount: 0,
+          completedSteps: [],
+        };
+
+        const pushLiveStatus = () => {
+          if (controller.signal.aborted) return;
+          sendFrame({
+            type: 'status',
+            deliveryId,
+            sessionId,
+            messageId,
+            workspace: resolvedWs.name,
+            model: effectiveModel,
+            currentStep: liveStatus.currentStep,
+            stepCount: liveStatus.stepCount,
+            completedSteps: liveStatus.completedSteps,
+            startedAt,
+            typing: true,
+          });
+        };
+
+        pushLiveStatus();
+        const typingTimer = setInterval(pushLiveStatus, config.typingKeepAliveMs);
+        typingTimer.unref();
+
         const progressTimer =
           config.progressHintMs > 0
-            ? setTimeout(() => {
+            ? setInterval(() => {
                 if (!controller.signal.aborted) {
-                  const sec = Math.round(config.progressHintMs / 1000);
+                  const elapsedMin = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
                   sendFrame({
                     type: 'progress',
                     deliveryId,
                     messageId,
-                    text: `仍在本地节点（${config.workerLabel} · ${resolvedWs.name}）处理中（已用时 ${sec}s），如需中断可发送 /stop。`,
+                    text: `仍在本地节点（${config.workerLabel} · ${resolvedWs.name}）处理中（已用时 ${elapsedMin} 分钟），当前步骤：${liveStatus.currentStep}。发送 /ps 可查看详细进度，发送 /stop 可立即中断。`,
                   });
                 }
               }, config.progressHintMs)
             : null;
+        if (progressTimer) progressTimer.unref();
 
         let outcome;
         try {
@@ -366,6 +397,10 @@ async function main() {
               signal: controller.signal,
               cwd: resolvedWs.path,
               workspaceName: resolvedWs.name,
+              onStatus: (snapshot) => {
+                liveStatus = snapshot;
+                pushLiveStatus();
+              },
             });
             if (outcome.conversationId) {
               state.updateSession(stateKey, {
@@ -375,7 +410,8 @@ async function main() {
             }
           }
         } finally {
-          if (progressTimer) clearTimeout(progressTimer);
+          clearInterval(typingTimer);
+          if (progressTimer) clearInterval(progressTimer);
           if (activeControllers.get(sessionId) === controller) {
             activeControllers.delete(sessionId);
           }
@@ -383,7 +419,7 @@ async function main() {
 
         if (outcome.cancelled) {
           log('INFO', 'Turn was cancelled by user', { messageId, sessionId });
-          sendFrame({ type: 'result', deliveryId, messageId, ok: false, error: 'cancelled' });
+          sendFrame({ type: 'result', deliveryId, sessionId, messageId, ok: false, error: 'cancelled' });
           return;
         }
 
@@ -463,6 +499,7 @@ async function main() {
         sendFrame({
           type: 'result',
           deliveryId,
+          sessionId,
           messageId,
           ok: outcome.ok,
           repliedViaMcp,
