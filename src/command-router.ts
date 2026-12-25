@@ -7,8 +7,25 @@ export type ParsedGatewayCommand =
   | { type: 'list' }
   | { type: 'use'; target: string }
   | { type: 'route'; target?: string }
+  | { type: 'model'; model?: string }
   | { type: 'nodes' }
   | { type: 'help' };
+
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export const CURATED_AGY_MODELS: readonly ModelOption[] = [
+  { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+  { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)' },
+  { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+  { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
+  { id: 'gemini-4-hydrogen-high', label: 'Gemini Hydrogen (High)' },
+  { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+  { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+  { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+];
 
 export interface CommandWorkerInfo {
   workerId: string;
@@ -21,9 +38,12 @@ export interface CommandWorkerInfo {
 export interface CommandContext {
   store: SessionStore;
   availableTargets: readonly string[];
+  /** Optional extra route aliases accepted when typed by name (e.g. 'agy') without cluttering the numbered list. */
+  routeAliases?: readonly string[];
   defaultTargetName: string | null;
   onlineWorkers?: readonly CommandWorkerInfo[];
   offlineFallbackTarget?: string | null;
+  availableModels?: readonly ModelOption[];
   now?: number;
 }
 
@@ -67,6 +87,18 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
   if (bareRouteMatch) {
     const target = bareRouteMatch[1]?.trim();
     return target ? { type: 'route', target } : { type: 'route' };
+  }
+
+  // /model [target] | 模型 [target] | model [single-token]
+  const modelMatch = /^(?:\/model|模型)(?:\s+([\s\S]+))?$/i.exec(trimmed);
+  if (modelMatch) {
+    const model = modelMatch[1]?.trim();
+    return model ? { type: 'model', model } : { type: 'model' };
+  }
+  const bareModelMatch = /^model(?:\s+(\S+))?$/i.exec(trimmed);
+  if (bareModelMatch) {
+    const model = bareModelMatch[1]?.trim();
+    return model ? { type: 'model', model } : { type: 'model' };
   }
 
   // /nodes | /workers | /status | nodes | 节点 | 在线节点 | 在线状态
@@ -229,10 +261,10 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       const targetList = availableTargets.length ? availableTargets.join('、') : '无';
       if (!cmd.target) {
         const lines = [
-          `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)}`,
+          `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)} | 模型：${active.model || '默认'}`,
           `已配置目标：${targetList}`,
           ...formatIndexedRouteLines(availableTargets, ctx.onlineWorkers),
-          '发送「route 序号」（如 route 1）或「/route 目标名」绑定，发送「route default」恢复默认。',
+          '发送「route 序号」（如 route 1）秒切，发送「route default」恢复默认。',
         ];
         return lines.join('\n');
       }
@@ -249,11 +281,13 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       if (idx !== null) {
         matched = availableTargets[idx - 1];
         if (!matched) {
-          return `序号 ${idx} 超出范围（当前共 ${availableTargets.length} 个可选目标）。发送 /route 或 /nodes 查看编号。`;
+          return `序号 ${idx} 超出范围（当前共 ${availableTargets.length} 个可选目标）。发送 route 或 nodes 查看编号。`;
         }
         matchedIndex = idx;
       } else {
-        matched = availableTargets.find((t) => t.toLowerCase() === normalized);
+        matched =
+          availableTargets.find((t) => t.toLowerCase() === normalized) ??
+          ctx.routeAliases?.find((t) => t.toLowerCase() === normalized);
       }
 
       if (!matched) {
@@ -265,6 +299,52 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       return `已将会话「${active.name}」绑定到路由：${label}。后续消息将直接转发至该目标。`;
     }
 
+    case 'model': {
+      const active = store.getActiveSession(now);
+      const models = ctx.availableModels?.length ? ctx.availableModels : CURATED_AGY_MODELS;
+      if (!cmd.model) {
+        const lines = [
+          `当前会话「${active.name}」模型：${active.model || '默认（agy 默认模型）'}`,
+          '可选模型（发「model 序号」秒切，仅对 agy 生效）：',
+          ...models.map((m, i) => `${i + 1}. ${m.label} (${m.id})`),
+          '发送「model default」恢复默认，或直接输入完整模型 ID。',
+        ];
+        return lines.join('\n');
+      }
+
+      const raw = cmd.model.trim();
+      const lower = raw.toLowerCase();
+      if (lower === 'default' || lower === 'reset' || lower === '默认') {
+        store.setSessionModel(active.id, '', now);
+        return `已将会话「${active.name}」恢复为默认模型。`;
+      }
+
+      const idx = parsePositiveIndex(raw);
+      let chosenId = raw;
+      let chosenLabel = raw;
+      if (idx !== null) {
+        const picked = models[idx - 1];
+        if (!picked) {
+          return `序号 ${idx} 超出范围（当前共 ${models.length} 个可选模型）。发送 model 查看编号。`;
+        }
+        chosenId = picked.id;
+        chosenLabel = `[${idx}] ${picked.label} (${picked.id})`;
+      } else {
+        const matched = models.find(
+          (m) => m.id.toLowerCase() === lower || m.label.toLowerCase() === lower,
+        );
+        if (matched) {
+          chosenId = matched.id;
+          chosenLabel = `${matched.label} (${matched.id})`;
+        } else if (!/^[a-zA-Z0-9._() -]{2,80}$/.test(raw)) {
+          return `模型名称格式无效：「${raw}」。发送 model 查看编号列表。`;
+        }
+      }
+
+      store.setSessionModel(active.id, chosenId, now);
+      return `已将会话「${active.name}」模型切换为：${chosenLabel}。下一条发给 agy 的消息即生效。`;
+    }
+
     case 'nodes': {
       const active = store.getActiveSession(now);
       const fallbackDesc =
@@ -274,12 +354,12 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
             ? `全离线自动降级：${ctx.offlineFallbackTarget}`
             : '全离线策略：暂存队列等待节点上线';
       const lines = [
-        `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)}`,
+        `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)} | 模型：${active.model || '默认'}`,
         ...formatOnlineWorkersLines(ctx.onlineWorkers),
         ...formatIndexedRouteLines(availableTargets, ctx.onlineWorkers),
       ];
       if (fallbackDesc) lines.push(fallbackDesc);
-      lines.push('发送「route 序号」（如 route 2）即可秒切路由或指定 Mac。');
+      lines.push('发送「route 序号」秒切节点（选某台 Mac 时，该机离线仍会自动切另一台在线 Mac），发送「model」切换 agy 模型。');
       return lines.join('\n');
     }
 
@@ -288,10 +368,11 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         'Weixin Agent Gateway 网关指令（零延迟本地执行）：',
         '1. /new [名称]（别名：新对话 / 新会话）— 归档当前会话并开启新会话',
         '2. /list（别名：会话列表 / 查看会话）— 查看带编号的当前与历史会话',
-        '3. use <序号或名称>（别名：/use / /switch / 切换）— 按序号秒切会话（如 use 2）',
-        '4. route [序号或目标]（别名：/route / 路由）— 查看编号列表或秒切路由（如 route 1 / route 2）',
-        '5. /nodes（别名：nodes / /status / 节点）— 查看在线 Mac 节点、编号与降级策略',
-        '6. /help（别名：/commands / 帮助）— 查看本帮助',
+        '3. use <序号或名称>（别名：/use / 切换）— 按序号秒切会话（如 use 2）',
+        '4. route [序号或目标]（别名：/route / 路由）— 查看编号并秒切云端/指定 Mac（如 route 1 / route 2）',
+        '5. model [序号或模型ID]（别名：/model / 模型）— 查看并切换 agy 模型（如 model 1 / model 7）',
+        '6. nodes（别名：/nodes / /status / 节点）— 查看在线 Mac 节点与降级策略',
+        '7. /help（别名：帮助）— 查看本帮助',
       ].join('\n');
     }
   }

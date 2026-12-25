@@ -59,7 +59,7 @@ test('buildAgentPrompt includes sessionId, messageId, and MCP instructions', () 
   assert.match(prompt, /messageId: msg-99/);
   assert.match(prompt, /sessionId: s-dev \(研发\)/);
   assert.match(prompt, /ctx_get\(session_id="s-dev"\)/);
-  assert.match(prompt, /wechat_reply\(messageId="msg-99"/);
+  assert.match(prompt, /do NOT call MCP wechat_reply/);
   assert.match(prompt, /帮我跑一下单测/);
 });
 
@@ -84,7 +84,7 @@ test('runAgyTurn resumes conversation and retries fresh once if resume fails', a
   };
 
   const out = await runAgyTurn(
-    { messageId: 'm1', sessionId: 'default', sessionName: 'default', text: 'hi' },
+    { messageId: 'm1', sessionId: 'default', sessionName: 'default', model: 'claude-opus-5-5-high', text: 'hi' },
     { agyConversationId: 'conv-stale-old' },
     {
       workerLabel: 'MacBook-Pro',
@@ -100,6 +100,8 @@ test('runAgyTurn resumes conversation and retries fresh once if resume fails', a
 
   assert.equal(calls.length, 2);
   assert.ok(calls[0]!.includes('--conversation'));
+  assert.ok(calls[0]!.includes('--model'));
+  assert.ok(calls[0]!.includes('claude-opus-5-5-high'));
   assert.ok(!calls[1]!.includes('--conversation'));
   assert.equal(out.ok, true);
   assert.equal(out.conversationId, 'conv-new-456');

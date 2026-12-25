@@ -325,14 +325,17 @@ export class WsWorkerPool {
     return active;
   }
 
-  /** Returns healthy sockets matching either an exact workerId or runtime name, ordered by priority. */
+  /**
+   * Returns healthy sockets matching either an exact workerId or runtime name.
+   * When an exact workerId is targeted (e.g. a preferred Mac), that Mac is tried FIRST,
+   * followed by other online Macs of the same runtime as automatic failover;
+   * if the preferred Mac is offline, workers whose runtime matches the target's `-<runtime>` suffix are used.
+   */
   private matchCandidates(targetName: string, now = Date.now()): Array<{ ws: WebSocket; meta: WorkerMeta }> {
     const normalized = targetName.trim().toLowerCase();
     if (!normalized) return [];
 
-    const exactWorkerMatches: Array<{ ws: WebSocket; meta: WorkerMeta }> = [];
-    const runtimeMatches: Array<{ ws: WebSocket; meta: WorkerMeta }> = [];
-
+    const healthy: Array<{ ws: WebSocket; meta: WorkerMeta }> = [];
     for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
       const meta = readAttachment(ws);
       if (!meta) continue;
@@ -342,20 +345,32 @@ export class WsWorkerPool {
         safeClose(ws, 4001, 'heartbeat_timeout');
         continue;
       }
-      if (meta.workerId.toLowerCase() === normalized) {
-        exactWorkerMatches.push({ ws, meta });
-      } else if (meta.runtime.toLowerCase() === normalized) {
-        runtimeMatches.push({ ws, meta });
-      }
+      healthy.push({ ws, meta });
     }
 
-    const candidates = exactWorkerMatches.length > 0 ? exactWorkerMatches : runtimeMatches;
-    candidates.sort((a, b) => {
+    const byPriority = (a: { meta: WorkerMeta }, b: { meta: WorkerMeta }) => {
       if (b.meta.priority !== a.meta.priority) return b.meta.priority - a.meta.priority;
       if (b.meta.lastSeenAt !== a.meta.lastSeenAt) return b.meta.lastSeenAt - a.meta.lastSeenAt;
       return a.meta.connectedAt - b.meta.connectedAt;
-    });
-    return candidates;
+    };
+
+    const exact = healthy.find((h) => h.meta.workerId.toLowerCase() === normalized);
+    if (exact) {
+      const peers = healthy
+        .filter((h) => h !== exact && h.meta.runtime.toLowerCase() === exact.meta.runtime.toLowerCase())
+        .sort(byPriority);
+      return [exact, ...peers];
+    }
+
+    const runtimeMatches = healthy.filter((h) => h.meta.runtime.toLowerCase() === normalized).sort(byPriority);
+    if (runtimeMatches.length > 0) return runtimeMatches;
+
+    // Preferred workerId is currently offline: infer runtime from `-<runtime>` suffix (e.g. mac-pro-agy -> agy)
+    // so another online Mac of the same runtime seamlessly takes over.
+    const suffixMatches = healthy
+      .filter((h) => normalized.endsWith('-' + h.meta.runtime.toLowerCase()))
+      .sort(byPriority);
+    return suffixMatches;
   }
 
   hasHealthyWorkers(targetName: string, now = Date.now()): boolean {

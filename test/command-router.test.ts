@@ -163,4 +163,23 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   // out-of-range route index
   const route99 = executeGatewayCommand({ type: 'route', target: '99' }, { ...ctx, now: 4800 });
   assert.match(route99, /序号 99 超出范围/);
+
+  // model selector: model / model 7 / model default
+  assert.deepEqual(parseGatewayCommand('model', false), { type: 'model' });
+  assert.deepEqual(parseGatewayCommand('model 7', false), { type: 'model', model: '7' });
+  assert.deepEqual(parseGatewayCommand('/model default', false), { type: 'model', model: 'default' });
+  assert.deepEqual(parseGatewayCommand('模型 1', false), { type: 'model', model: '1' });
+  assert.equal(parseGatewayCommand('model this system carefully', false), null);
+
+  const modelList = executeGatewayCommand({ type: 'model' }, { ...ctx, now: 4900 });
+  assert.match(modelList, /1\. Gemini Neon \(High\)/);
+  assert.match(modelList, /7\. Claude Opus 5\.5 \(High\)/);
+
+  const model7 = executeGatewayCommand({ type: 'model', model: '7' }, { ...ctx, now: 5000 });
+  assert.match(model7, /\[7\] Claude Opus 5\.5 \(High\)/);
+  assert.equal(store.getActiveSession(5100).model, 'claude-opus-5-5-high');
+
+  const modelReset = executeGatewayCommand({ type: 'model', model: 'default' }, { ...ctx, now: 5200 });
+  assert.match(modelReset, /恢复为默认模型/);
+  assert.equal(store.getActiveSession(5300).model, '');
 });
