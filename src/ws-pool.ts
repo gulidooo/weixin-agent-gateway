@@ -12,7 +12,7 @@ export const WS_WORKER_TAG = 'agent-worker';
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 export const DEFAULT_WORKER_STALE_MS = 45_000;
 export const DEFAULT_WS_ACK_TIMEOUT_MS = 3_000;
-export const BUILTIN_WS_RUNTIMES = ['agy', 'orca'] as const;
+export const BUILTIN_WS_RUNTIMES = ['agy', 'codex', 'pi', 'orca'] as const;
 
 export interface WorkerModelInfo {
   id: string;
@@ -139,7 +139,7 @@ function sanitizeModels(raw: unknown): WorkerModelInfo[] | undefined {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
-    if (!id || !/^[a-zA-Z0-9._() -]{2,80}$/.test(id)) continue;
+    if (!id || !/^[a-zA-Z0-9._/(): -]{2,80}$/.test(id)) continue;
     const key = id.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -268,13 +268,14 @@ export class WsWorkerPool {
   accept(request: Request, now = Date.now()): { response: Response; meta: WorkerMeta } {
     const params = parseWorkerParams(request);
     const readyHeader = request.headers.get('X-Worker-Ready');
+    const supportsLocalCaps = (BUILTIN_WS_RUNTIMES as readonly string[]).includes(params.runtime);
     const meta: WorkerMeta = {
       ...params,
       connectedAt: now,
       lastSeenAt: now,
       ready: readyHeader ? readyHeader.toLowerCase() !== 'false' : true,
-      supportsModel: params.runtime === 'agy' || params.runtime === 'orca',
-      supportsWorkspace: params.runtime === 'agy' || params.runtime === 'orca',
+      supportsModel: supportsLocalCaps,
+      supportsWorkspace: supportsLocalCaps,
     };
 
     // Replace any stale/duplicate socket carrying the same workerId.

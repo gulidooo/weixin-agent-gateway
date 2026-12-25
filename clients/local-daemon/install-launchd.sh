@@ -2,14 +2,39 @@
 set -euo pipefail
 
 # Installs a macOS launchd LaunchAgent for the Weixin Agent Gateway local daemon.
+# Usage:
+#   ./install-launchd.sh           # Default agy runtime (com.weixin-agent-gateway.daemon)
+#   ./install-launchd.sh codex     # Additional codex runtime (com.weixin-agent-gateway.daemon-codex)
+#   ./install-launchd.sh pi        # Additional pi runtime (com.weixin-agent-gateway.daemon-pi)
 # Secrets stay in ~/.config/weixin-agent-daemon/env (chmod 600), never inside git.
+
+RUNTIME_ARG="${1:-agy}"
+RUNTIME_ARG="$(echo "$RUNTIME_ARG" | tr '[:upper:]' '[:lower:]')"
+case "$RUNTIME_ARG" in
+  agy|codex|pi|orca) ;;
+  *)
+    echo "Error: unsupported runtime '$RUNTIME_ARG' (supported: agy, codex, pi, orca)" >&2
+    exit 1
+    ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="$HOME/.config/weixin-agent-daemon"
 ENV_FILE="$CONFIG_DIR/env"
-RUNNER_FILE="$CONFIG_DIR/run.sh"
 LOG_DIR="$HOME/Library/Logs"
-PLIST_PATH="$HOME/Library/LaunchAgents/com.weixin-agent-gateway.daemon.plist"
+
+if [[ "$RUNTIME_ARG" == "agy" ]]; then
+  SERVICE_LABEL="com.weixin-agent-gateway.daemon"
+  RUNNER_FILE="$CONFIG_DIR/run.sh"
+  LOG_OUT="$LOG_DIR/weixin-agent-daemon.log"
+  LOG_ERR="$LOG_DIR/weixin-agent-daemon.err.log"
+else
+  SERVICE_LABEL="com.weixin-agent-gateway.daemon-$RUNTIME_ARG"
+  RUNNER_FILE="$CONFIG_DIR/run-$RUNTIME_ARG.sh"
+  LOG_OUT="$LOG_DIR/weixin-agent-daemon-$RUNTIME_ARG.log"
+  LOG_ERR="$LOG_DIR/weixin-agent-daemon-$RUNTIME_ARG.err.log"
+fi
+PLIST_PATH="$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist"
 
 NODE_BIN="${NODE_BIN:-$(command -v node || echo /opt/homebrew/bin/node)}"
 if [[ ! -x "$NODE_BIN" ]]; then
@@ -31,19 +56,16 @@ WORKER_LABEL=$(hostname -s)
 WORKER_RUNTIME=agy
 WORKER_PRIORITY=100
 
-# Working directory for agy / orca
+# Working directory for local runtimes (agy / codex / pi / orca)
 WORKDIR=$HOME/Documents/workspace
 
-# Optional agy settings
+# Optional runtime settings
 AGY_BIN=$HOME/.local/bin/agy
 AGY_MODE=auto
 # AGY_MODEL=gemini-4-neon-high
-# AGY_SKIP_PERMISSIONS=false
-# Defaults managed by daemon.mjs (uncomment only to override):
-# AGENT_IDLE_TIMEOUT_MS=300000
-# AGENT_MAX_DURATION_MS=3600000
-# PROGRESS_HINT_MS=300000
-# FALLBACK_REPLY_ENABLED=true
+# CODEX_BIN=/opt/homebrew/bin/codex
+# CODEX_SANDBOX=workspace-write
+# PI_BIN=$HOME/.local/bin/pi
 EOF
   chmod 600 "$ENV_FILE"
   echo "Created template env file: $ENV_FILE"
@@ -63,15 +85,35 @@ rm -f "$CONFIG_DIR/card-renderer.mjs"
 chmod 700 "$CONFIG_DIR/daemon.mjs"
 chmod 600 "$CONFIG_DIR/executors.mjs"
 
-cat > "$RUNNER_FILE" <<EOF
+HOST_SLUG="$(hostname -s | tr '[:upper:]' '[:lower:]')"
+HOST_LABEL="$(hostname -s)"
+
+if [[ "$RUNTIME_ARG" == "agy" ]]; then
+  cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-export PATH="/opt/homebrew/bin:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="/opt/homebrew/bin:\$HOME/.local/bin:\$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin"
 set -a
 source "$ENV_FILE"
 set +a
 exec "$NODE_BIN" "$CONFIG_DIR/daemon.mjs"
 EOF
+else
+  cat > "$RUNNER_FILE" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="/opt/homebrew/bin:\$HOME/.local/bin:\$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin"
+set -a
+source "$ENV_FILE"
+set +a
+export WORKER_RUNTIME="$RUNTIME_ARG"
+export WORKER_ID="${HOST_SLUG}-${RUNTIME_ARG}"
+export WORKER_LABEL="${HOST_LABEL} (${RUNTIME_ARG})"
+unset AGY_MODEL
+export STATE_FILE="$CONFIG_DIR/state-${HOST_SLUG}-${RUNTIME_ARG}.json"
+exec "$NODE_BIN" "$CONFIG_DIR/daemon.mjs"
+EOF
+fi
 chmod 700 "$RUNNER_FILE"
 
 cat > "$PLIST_PATH" <<EOF
@@ -80,7 +122,7 @@ cat > "$PLIST_PATH" <<EOF
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.weixin-agent-gateway.daemon</string>
+  <string>$SERVICE_LABEL</string>
   <key>ProgramArguments</key>
   <array>
     <string>$RUNNER_FILE</string>
@@ -90,9 +132,9 @@ cat > "$PLIST_PATH" <<EOF
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>$LOG_DIR/weixin-agent-daemon.log</string>
+  <string>$LOG_OUT</string>
   <key>StandardErrorPath</key>
-  <string>$LOG_DIR/weixin-agent-daemon.err.log</string>
+  <string>$LOG_ERR</string>
 </dict>
 </plist>
 EOF
@@ -100,5 +142,5 @@ EOF
 launchctl unload "$PLIST_PATH" 2>/dev/null || true
 launchctl load -w "$PLIST_PATH"
 
-echo "Installed and started com.weixin-agent-gateway.daemon"
-echo "Logs: tail -f $LOG_DIR/weixin-agent-daemon.log"
+echo "Installed and started $SERVICE_LABEL (runtime=$RUNTIME_ARG)"
+echo "Logs: tail -f $LOG_OUT"

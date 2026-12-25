@@ -314,7 +314,15 @@ function resolveRuntimeProfile(
       supportsWorkspace: worker.supportsWorkspace !== false,
     };
   }
-  const looksLocal = lower === 'agy' || lower === 'orca' || lower.endsWith('-agy') || lower.endsWith('-orca');
+  const looksLocal =
+    lower === 'agy' ||
+    lower === 'codex' ||
+    lower === 'pi' ||
+    lower === 'orca' ||
+    lower.endsWith('-agy') ||
+    lower.endsWith('-codex') ||
+    lower.endsWith('-pi') ||
+    lower.endsWith('-orca');
   return {
     mode: looksLocal ? 'local_agent' : 'cloud_bot',
     effectiveTarget,
@@ -338,6 +346,8 @@ export function resolveEffectiveModelAndWorkspace(
   const lowerTarget = active.target.trim().toLowerCase();
   const preferredWorker =
     (lowerTarget ? workers.find((w) => w.workerId.toLowerCase() === lowerTarget) : undefined) ??
+    (lowerTarget ? workers.find((w) => w.runtime.toLowerCase() === lowerTarget && w.ready !== false) : undefined) ??
+    (lowerTarget ? workers.find((w) => w.runtime.toLowerCase() === lowerTarget) : undefined) ??
     workers.find((w) => w.ready !== false) ??
     workers[0];
 
@@ -356,13 +366,23 @@ export function resolveEffectiveModelAndWorkspace(
   };
 }
 
-export function buildOrderedModels(reported: readonly ModelOption[] | undefined): {
+export function buildOrderedModels(
+  reported: readonly ModelOption[] | undefined,
+  runtime = 'agy',
+): {
   topModels: ModelOption[];
   allModels: ModelOption[];
 } {
   if (!reported || reported.length === 0) {
+    if (runtime.toLowerCase() !== 'agy') {
+      return { topModels: [], allModels: [] };
+    }
     const list = [...CURATED_AGY_MODELS];
     return { topModels: list, allModels: list };
+  }
+  if (runtime.toLowerCase() !== 'agy') {
+    const all = [...reported];
+    return { topModels: all.slice(0, 8), allModels: all };
   }
   const byId = new Map(reported.map((m) => [m.id.toLowerCase(), m]));
   const top: ModelOption[] = [];
@@ -534,15 +554,43 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         return `未配置目标「${cmd.target}」。当前可用目标：${targetList}。`;
       }
 
+      const prevRuntime = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers).effectiveTarget;
+      const nextRuntime = resolveRuntimeProfile(matched, defaultTargetName, ctx.onlineWorkers).effectiveTarget;
+      const inferRuntimeKind = (t: string) => {
+        const l = t.toLowerCase();
+        const w = (ctx.onlineWorkers ?? []).find((x) => x.workerId.toLowerCase() === l || x.runtime.toLowerCase() === l);
+        if (w) return w.runtime.toLowerCase();
+        if (l === 'codex' || l.endsWith('-codex')) return 'codex';
+        if (l === 'pi' || l.endsWith('-pi')) return 'pi';
+        if (l === 'orca' || l.endsWith('-orca')) return 'orca';
+        if (l === 'agy' || l.endsWith('-agy')) return 'agy';
+        return l;
+      };
       store.setSessionTarget(active.id, matched, now);
+      if (active.model && inferRuntimeKind(prevRuntime) !== inferRuntimeKind(nextRuntime)) {
+        store.setSessionModel(active.id, '', now);
+      }
       const label = matchedIndex !== null ? `[${matchedIndex}] ${matched}` : matched;
       return `已将会话「${active.name}」绑定到路由：${label}。后续消息将直接转发至该目标。`;
     }
 
     case 'model': {
       const active = store.getActiveSession(now);
-      const { topModels, allModels } = buildOrderedModels(ctx.availableModels);
       const profile = resolveRuntimeProfile(active.target, defaultTargetName, ctx.onlineWorkers);
+      const effLower = profile.effectiveTarget.toLowerCase();
+      const matchedWorker = (ctx.onlineWorkers ?? []).find(
+        (w) => w.workerId.toLowerCase() === effLower || w.runtime.toLowerCase() === effLower,
+      );
+      const activeRuntime =
+        matchedWorker?.runtime ||
+        (effLower === 'codex' || effLower.endsWith('-codex')
+          ? 'codex'
+          : effLower === 'pi' || effLower.endsWith('-pi')
+            ? 'pi'
+            : effLower === 'orca' || effLower.endsWith('-orca')
+              ? 'orca'
+              : 'agy');
+      const { topModels, allModels } = buildOrderedModels(ctx.availableModels, activeRuntime);
       const rawArg = (cmd.model ?? '').trim();
       const lowerArg = rawArg.toLowerCase();
 
@@ -553,11 +601,11 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         const lines = [
           `当前会话「${active.name}」模型：${eff.modelLabel}`,
           ...(!profile.supportsModel
-            ? [`提示：当前路由为 ${profile.effectiveTarget}（云端），不支持切换模型；切到本地 agy 节点后生效。`]
+            ? [`提示：当前路由为 ${profile.effectiveTarget}（云端），不支持切换模型；切到本地节点（agy/codex/pi）后生效。`]
             : []),
           showAll
             ? `全部可用模型（共 ${allModels.length} 个，发「/model 序号」秒切）：`
-            : `常用模型 Top ${display.length}（发「/model 序号」秒切，仅本地 agy 生效）：`,
+            : `常用模型 Top ${display.length}（发「/model 序号」秒切，仅本地 ${activeRuntime} 生效）：`,
           ...display.map((m, i) => `${i + 1}. ${m.label} (${m.id})`),
           ...(!showAll && allModels.length > display.length
             ? [`发送「/model all」查看全部 ${allModels.length} 个模型，或「/model default」恢复节点默认。`]
@@ -588,16 +636,16 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         if (matched) {
           chosenId = matched.id;
           chosenLabel = `${matched.label} (${matched.id})`;
-        } else if (!/^[a-zA-Z0-9._() -]{2,80}$/.test(rawArg)) {
+        } else if (!/^[a-zA-Z0-9._/(): -]{2,80}$/.test(rawArg)) {
           return `模型名称格式无效：「${rawArg}」。发送 /model 查看编号列表。`;
         }
       }
 
       store.setSessionModel(active.id, chosenId, now);
       if (!profile.supportsModel) {
-        return `已为会话「${active.name}」记录 agy 模型：${chosenLabel}。\n提示：当前路由为 ${profile.effectiveTarget}（不支持改模型），发送「/route 2」切到本地 agy 节点后生效。`;
+        return `已为会话「${active.name}」记录模型：${chosenLabel}。\n提示：当前路由为 ${profile.effectiveTarget}（不支持改模型），发送「/route 2」切到本地节点后生效。`;
       }
-      return `已将会话「${active.name}」模型切换为：${chosenLabel}。下一条发给 agy 的消息即生效。`;
+      return `已将会话「${active.name}」模型切换为：${chosenLabel}。下一条发给 ${activeRuntime} 的消息即生效。`;
     }
 
     case 'workspace': {

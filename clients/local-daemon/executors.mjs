@@ -1,4 +1,4 @@
-// Pluggable local executors (agy CLI & orca CLI), readiness & dynamic model/workspace discovery,
+// Pluggable local executors (agy CLI, codex CLI, pi CLI & orca CLI), readiness & dynamic model/workspace discovery,
 // 0ms-checked cross-device context injection, WeChat Markdown formatting, 3-layer secret redaction,
 // MCP fallback client, and state persistence for the Weixin Agent Gateway Mac daemon.
 // Zero external dependencies — requires Node.js >= 22.
@@ -242,7 +242,12 @@ export async function maybeFetchCrossDeviceContext(
   eventSessionMessageCount = undefined,
 ) {
   const localCount = Number(sessionState?.lastGatewayMessageCount ?? 0);
-  const hasLocalConv = Boolean(sessionState?.agyConversationId || sessionState?.orcaSessionId);
+  const hasLocalConv = Boolean(
+    sessionState?.agyConversationId ||
+      sessionState?.codexThreadId ||
+      sessionState?.piSessionId ||
+      sessionState?.orcaSessionId,
+  );
 
   if (
     hasLocalConv &&
@@ -615,6 +620,30 @@ export function parseAgyJsonOutput(stdout) {
     .filter(Boolean);
 
   let streamConversationId = '';
+  let lastStepResponse = '';
+  for (const line of lines) {
+    if (!line.startsWith('{') || !line.endsWith('}')) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (!obj || typeof obj !== 'object') continue;
+      if (typeof obj.conversation_id === 'string' && obj.conversation_id) {
+        streamConversationId = obj.conversation_id;
+      }
+      if (obj.event === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
+        const u = obj.step_update;
+        const textCand =
+          (typeof u.response === 'string' && u.response) ||
+          (typeof u.text === 'string' && u.text) ||
+          (typeof u.planner_response?.modified_response === 'string' && u.planner_response.modified_response) ||
+          (typeof u.planner_response?.response === 'string' && u.planner_response.response) ||
+          '';
+        if (textCand.trim()) lastStepResponse = textCand.trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     if (!line.startsWith('{') || !line.endsWith('}')) continue;
@@ -625,10 +654,12 @@ export function parseAgyJsonOutput(stdout) {
         const r = obj.result;
         const st = r.status ? String(r.status).toUpperCase() : '';
         const ok = st ? st === 'SUCCESS' || st === 'OK' : !r.error;
+        const responseText =
+          typeof r.response === 'string' && r.response.trim() ? r.response : lastStepResponse;
         return {
           ok,
           conversationId: typeof r.conversation_id === 'string' ? r.conversation_id : streamConversationId,
-          response: typeof r.response === 'string' ? r.response : '',
+          response: responseText,
           error: typeof r.error === 'string' ? r.error : '',
           finishedReason: typeof r.finished_reason === 'string' ? r.finished_reason : '',
         };
@@ -640,10 +671,12 @@ export function parseAgyJsonOutput(stdout) {
         if (obj.event === 'init' || obj.event === 'step_update') continue;
         const st = obj.status ? String(obj.status).toUpperCase() : '';
         const ok = st ? st === 'SUCCESS' || st === 'OK' : !obj.error;
+        const responseText =
+          typeof obj.response === 'string' && obj.response.trim() ? obj.response : lastStepResponse;
         return {
           ok,
           conversationId: typeof obj.conversation_id === 'string' ? obj.conversation_id : '',
-          response: typeof obj.response === 'string' ? obj.response : '',
+          response: responseText,
           error: typeof obj.error === 'string' ? obj.error : '',
           finishedReason: typeof obj.finished_reason === 'string' ? obj.finished_reason : '',
         };
@@ -1112,5 +1145,459 @@ export async function runOrcaTurn(
     modelUsed: config.orcaModel || config.orcaAgent,
     workspaceUsed: workspaceName || path.basename(effectiveCwd),
     error: 'failed to resolve Orca agent sessionId',
+  };
+}
+
+// ============================================================================
+// Codex CLI Executor (codex exec --json / codex exec resume --json)
+// ============================================================================
+
+export function discoverCodexModels(codexHome = path.join(os.homedir(), '.codex')) {
+  let defaultModel = '';
+  try {
+    const toml = readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
+    const m = /^\s*model\s*=\s*["']([^"'\n]+)["']/m.exec(toml);
+    if (m) defaultModel = m[1].trim();
+  } catch {
+    // ignore missing config.toml
+  }
+
+  const models = [];
+  const seen = new Set();
+  const add = (id, label) => {
+    const cleanId = String(id ?? '').trim();
+    if (!cleanId) return;
+    const key = cleanId.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    models.push({ id: cleanId, label: String(label ?? '').trim() || cleanId });
+  };
+
+  try {
+    const cache = JSON.parse(readFileSync(path.join(codexHome, 'models_cache.json'), 'utf8'));
+    const rawList = Array.isArray(cache?.models) ? cache.models : Array.isArray(cache) ? cache : [];
+    const defaultItem = defaultModel
+      ? rawList.find((x) => String(x?.slug || x?.id || '').toLowerCase() === defaultModel.toLowerCase())
+      : null;
+    if (defaultModel) add(defaultModel, defaultItem?.display_name || defaultItem?.name || defaultModel);
+    for (const item of rawList) {
+      const slug = item?.slug || item?.id || '';
+      if (!slug || slug === 'codex-auto-review') continue;
+      add(slug, item?.display_name || item?.name || slug);
+      if (models.length >= 25) break;
+    }
+  } catch {
+    if (defaultModel) add(defaultModel, defaultModel);
+  }
+
+  if (models.length === 0) {
+    add(defaultModel || 'gpt-5.4', defaultModel || 'GPT-5.4');
+  }
+  return { defaultModel: defaultModel || models[0]?.id || '', models };
+}
+
+export async function probeCodexReadiness(config, runner = spawnCommand) {
+  const res = await runner(config.codexBin || 'codex', ['login', 'status'], {
+    cwd: config.workdir,
+    timeoutMs: 12_000,
+  });
+  const combined = `${res.stdout}\n${res.stderr}`.trim();
+  const { defaultModel, models } = discoverCodexModels();
+  if (res.timedOut) {
+    return { ready: false, reason: 'codex 探活超时', models, defaultModel };
+  }
+  if (res.exitCode !== 0 || /not logged in|unauthorized|login required/i.test(combined)) {
+    return { ready: false, reason: 'codex 未登录（请在本机执行 codex login）', models, defaultModel };
+  }
+  return { ready: true, reason: '', models, defaultModel };
+}
+
+export function describeCodexItem(item) {
+  if (!item || typeof item !== 'object') return null;
+  const t = String(item.type || '').toLowerCase();
+  if (t === 'command_execution') return { label: '执行终端命令', isTool: true };
+  if (t === 'file_change') return { label: '编辑本地文件', isTool: true };
+  if (t === 'mcp_tool_call') return { label: `调用 MCP (${String(item.tool || item.server || 'tool').slice(0, 24)})`, isTool: true };
+  if (t === 'web_search') return { label: '联网搜索资料', isTool: true };
+  if (t === 'reasoning') return { label: '深度推理分析', isTool: false };
+  return null;
+}
+
+export function parseCodexJsonOutput(stdout) {
+  const lines = String(stdout ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let threadId = '';
+  let finalAnswer = '';
+  let lastAgentMessage = '';
+  let lastError = '';
+  let sawTurnCompleted = false;
+
+  for (const line of lines) {
+    if (!line.startsWith('{') || !line.endsWith('}')) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (!obj || typeof obj !== 'object') continue;
+      if (obj.type === 'thread.started' && typeof obj.thread_id === 'string') {
+        threadId = obj.thread_id;
+      } else if (obj.type === 'item.completed' && obj.item && typeof obj.item === 'object') {
+        const it = obj.item;
+        if (it.type === 'agent_message' && typeof it.text === 'string' && it.text.trim()) {
+          lastAgentMessage = it.text.trim();
+          if (it.phase === 'final_answer') finalAnswer = it.text.trim();
+        } else if (it.type === 'error' && it.severity !== 'warning' && typeof it.message === 'string') {
+          lastError = it.message;
+        }
+      } else if (obj.type === 'turn.completed') {
+        sawTurnCompleted = true;
+      } else if (obj.type === 'turn.failed' || obj.type === 'error') {
+        const msg = obj.error?.message || obj.message || '';
+        if (msg) lastError = String(msg);
+      }
+    } catch {
+      // ignore non-JSON lines (e.g. CLI warning banners)
+    }
+  }
+
+  const response = finalAnswer || lastAgentMessage;
+  return {
+    ok: Boolean(response) || (sawTurnCompleted && !lastError),
+    conversationId: threadId,
+    response,
+    error: response ? '' : lastError,
+  };
+}
+
+export async function runCodexTurn(event, sessionState, config, runner = spawnCommand, opts = {}) {
+  const effectiveCwd = opts.cwd || config.workdir;
+  const workspaceName = opts.workspaceName || '';
+  const prompt = buildAgentPrompt(event, config.workerLabel, opts.crossDeviceContext || '', workspaceName);
+  const effectiveModel = (event.model || config.codexModel || '').trim();
+  const sandboxMode = (config.codexSandbox || 'workspace-write').trim();
+
+  const buildFreshArgs = () => {
+    const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', sandboxMode, '-c', 'approval_policy="never"', '-C', effectiveCwd];
+    if (effectiveModel) args.push('-m', effectiveModel);
+    args.push(prompt);
+    return args;
+  };
+  const buildResumeArgs = (threadId) => {
+    const args = ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', 'approval_policy="never"'];
+    if (effectiveModel) args.push('-m', effectiveModel);
+    args.push(threadId, prompt);
+    return args;
+  };
+
+  let stepCount = 0;
+  let currentStep = '正在分析问题';
+  const completedSteps = [];
+
+  const handleStreamLine = (line) => {
+    if (!line.startsWith('{') || !line.endsWith('}')) return;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (obj?.type === 'item.started' && obj.item) {
+      const desc = describeCodexItem(obj.item);
+      if (desc) {
+        stepCount++;
+        currentStep = desc.label;
+        opts.onStatus?.({ currentStep, stepCount, completedSteps: [...completedSteps] });
+      }
+    } else if (obj?.type === 'item.completed' && obj.item) {
+      const desc = describeCodexItem(obj.item);
+      if (desc?.isTool) {
+        if (completedSteps[completedSteps.length - 1] !== desc.label) {
+          completedSteps.push(desc.label);
+          if (completedSteps.length > 6) completedSteps.shift();
+        }
+        opts.onStatus?.({ currentStep: '思考下一步', stepCount, completedSteps: [...completedSteps] });
+      }
+    }
+  };
+
+  const maxDurationMs = config.maxDurationMs ?? config.timeoutMs;
+  const idleTimeoutMs = config.idleTimeoutMs ?? 0;
+  const existingThreadId = sessionState.codexThreadId || '';
+  const bin = config.codexBin || 'codex';
+
+  let res = await runner(bin, existingThreadId ? buildResumeArgs(existingThreadId) : buildFreshArgs(), {
+    cwd: effectiveCwd,
+    timeoutMs: maxDurationMs,
+    idleTimeoutMs,
+    signal: opts.signal,
+    onLine: handleStreamLine,
+  });
+  let parsed = parseCodexJsonOutput(res.stdout);
+
+  if (existingThreadId && (!parsed.ok || res.exitCode !== 0 || !parsed.response.trim()) && !res.timedOut && !res.cancelled) {
+    stepCount = 0;
+    currentStep = '重新建立会话上下文';
+    completedSteps.length = 0;
+    opts.onStatus?.({ currentStep, stepCount, completedSteps: [] });
+    res = await runner(bin, buildFreshArgs(), {
+      cwd: effectiveCwd,
+      timeoutMs: maxDurationMs,
+      idleTimeoutMs,
+      signal: opts.signal,
+      onLine: handleStreamLine,
+    });
+    parsed = parseCodexJsonOutput(res.stdout);
+  }
+
+  return {
+    ok: !res.timedOut && !res.cancelled && res.exitCode === 0 && parsed.ok,
+    timedOut: Boolean(res.timedOut),
+    cancelled: Boolean(res.cancelled),
+    conversationId: parsed.conversationId || existingThreadId || '',
+    responseText: parsed.response,
+    modelUsed: effectiveModel || config.codexDefaultModel || 'codex',
+    workspaceUsed: workspaceName || path.basename(effectiveCwd),
+    error: res.cancelled
+      ? 'cancelled'
+      : res.timedOut
+        ? res.timeoutReason === 'idle' && idleTimeoutMs
+          ? `codex 连续 ${Math.round(idleTimeoutMs / 1000)}s 无活动输出（疑似卡死已终止）`
+          : `codex 运行达到安全上限 ${Math.max(1, Math.round((maxDurationMs || 0) / 60_000))} 分钟已终止`
+        : parsed.error || (res.exitCode !== 0 ? res.stderr.trim() || `codex exited with code ${res.exitCode}` : ''),
+  };
+}
+
+// ============================================================================
+// Pi CLI Executor (pi -p --mode json --session-id <id>)
+// ============================================================================
+
+export function readPiDefaultModel(piDir = path.join(os.homedir(), '.pi', 'agent')) {
+  try {
+    const s = JSON.parse(readFileSync(path.join(piDir, 'settings.json'), 'utf8'));
+    if (s?.defaultProvider && s?.defaultModel) {
+      return `${String(s.defaultProvider).trim()}/${String(s.defaultModel).trim()}`;
+    }
+    if (s?.defaultModel) return String(s.defaultModel).trim();
+  } catch {
+    // ignore missing settings
+  }
+  return '';
+}
+
+export function parsePiModelsOutput(stdout, defaultModelId = '') {
+  const cleaned = String(stdout ?? '')
+    .replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '')
+    .replace(/[^\n]*\r/g, '');
+  const models = [];
+  const seen = new Set();
+  for (const rawLine of cleaned.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || /^provider\s+model\b/i.test(line) || line.startsWith('---')) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 2) continue;
+    const provider = parts[0].trim();
+    const model = parts[1].trim();
+    if (!provider || !model) continue;
+    const id = `${provider}/${model}`;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    models.push({ id, label: `${model} (${provider})` });
+  }
+  if (defaultModelId) {
+    const idx = models.findIndex((m) => m.id.toLowerCase() === defaultModelId.toLowerCase());
+    if (idx > 0) {
+      const [hit] = models.splice(idx, 1);
+      models.unshift(hit);
+    }
+  }
+  return models;
+}
+
+export async function probePiReadiness(config, runner = spawnCommand) {
+  const res = await runner(config.piBin || 'pi', ['--list-models'], {
+    cwd: config.workdir,
+    timeoutMs: 15_000,
+  });
+  const defaultModel = config.piModel || readPiDefaultModel();
+  if (res.timedOut) {
+    return { ready: false, reason: 'pi 探活超时', models: [], defaultModel };
+  }
+  const models = parsePiModelsOutput(res.stdout, defaultModel);
+  if (res.exitCode !== 0 || models.length === 0) {
+    return { ready: false, reason: 'pi 未配置可用模型或登录凭据', models: [], defaultModel };
+  }
+  return { ready: true, reason: '', models, defaultModel: defaultModel || models[0]?.id || '' };
+}
+
+function extractPiAssistantText(msg) {
+  if (!msg || typeof msg !== 'object' || msg.role !== 'assistant') return '';
+  if (typeof msg.content === 'string') return msg.content.trim();
+  if (Array.isArray(msg.content)) {
+    return msg.content
+      .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+      .map((c) => c.text)
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+export function parsePiJsonOutput(stdout) {
+  const lines = String(stdout ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let sessionId = '';
+  let lastAssistantText = '';
+  let lastError = '';
+  let settled = false;
+
+  for (const line of lines) {
+    if (!line.startsWith('{') || !line.endsWith('}')) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (!obj || typeof obj !== 'object') continue;
+      if (obj.type === 'session' && typeof obj.id === 'string') {
+        sessionId = obj.id;
+      } else if ((obj.type === 'message_end' || obj.type === 'turn_end') && obj.message) {
+        const txt = extractPiAssistantText(obj.message);
+        if (txt) lastAssistantText = txt;
+        if (obj.message.errorMessage) lastError = String(obj.message.errorMessage);
+      } else if (obj.type === 'agent_end' && Array.isArray(obj.messages)) {
+        for (let i = obj.messages.length - 1; i >= 0; i--) {
+          const txt = extractPiAssistantText(obj.messages[i]);
+          if (txt) {
+            lastAssistantText = txt;
+            break;
+          }
+        }
+      } else if (obj.type === 'agent_settled') {
+        settled = true;
+      } else if (obj.type === 'error' && typeof obj.message === 'string') {
+        lastError = obj.message;
+      }
+    } catch {
+      // ignore non-JSON lines
+    }
+  }
+
+  return {
+    ok: Boolean(lastAssistantText) || (settled && !lastError),
+    conversationId: sessionId,
+    response: lastAssistantText,
+    error: lastAssistantText ? '' : lastError,
+  };
+}
+
+export function describePiEvent(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  if (obj.type === 'tool_execution_start') {
+    const t = String(obj.toolName || obj.name || '').toLowerCase();
+    if (t.includes('bash') || t.includes('shell')) return { label: '执行终端命令', state: 'ACTIVE', isTool: true };
+    if (t.includes('read')) return { label: '读取本地文件', state: 'ACTIVE', isTool: true };
+    if (t.includes('edit') || t.includes('write')) return { label: '编辑本地文件', state: 'ACTIVE', isTool: true };
+    return { label: t ? `执行工具 (${t.slice(0, 24)})` : '执行本地工具', state: 'ACTIVE', isTool: true };
+  }
+  if (obj.type === 'tool_execution_end') {
+    const t = String(obj.toolName || obj.name || '').toLowerCase();
+    return { label: t ? `完成工具 (${t.slice(0, 24)})` : '完成本地工具', state: 'DONE', isTool: true };
+  }
+  if (obj.type === 'message_update' && obj.assistantMessageEvent?.type === 'thinking_start') {
+    return { label: '深度推理分析', state: 'ACTIVE', isTool: false };
+  }
+  return null;
+}
+
+export async function runPiTurn(event, sessionState, config, runner = spawnCommand, opts = {}) {
+  const effectiveCwd = opts.cwd || config.workdir;
+  const workspaceName = opts.workspaceName || '';
+  const prompt = buildAgentPrompt(event, config.workerLabel, opts.crossDeviceContext || '', workspaceName);
+  const effectiveModel = (event.model || config.piModel || '').trim();
+  const baseSessionId =
+    sessionState.piSessionId ||
+    `wx-${String(event.sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48)}`;
+
+  const buildArgs = (sid) => {
+    const args = ['-p', '--mode', 'json', '--approve'];
+    if (sid) args.push('--session-id', sid);
+    else args.push('--no-session');
+    if (effectiveModel) args.push('--model', effectiveModel);
+    args.push('--', prompt);
+    return args;
+  };
+
+  let stepCount = 0;
+  let currentStep = '正在分析问题';
+  const completedSteps = [];
+
+  const handleStreamLine = (line) => {
+    if (!line.startsWith('{') || !line.endsWith('}')) return;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const desc = describePiEvent(obj);
+    if (!desc) return;
+    if (desc.state === 'ACTIVE') {
+      stepCount++;
+      currentStep = desc.label;
+      opts.onStatus?.({ currentStep, stepCount, completedSteps: [...completedSteps] });
+    } else if (desc.state === 'DONE' && desc.isTool) {
+      if (completedSteps[completedSteps.length - 1] !== desc.label) {
+        completedSteps.push(desc.label);
+        if (completedSteps.length > 6) completedSteps.shift();
+      }
+      opts.onStatus?.({ currentStep: '思考下一步', stepCount, completedSteps: [...completedSteps] });
+    }
+  };
+
+  const maxDurationMs = config.maxDurationMs ?? config.timeoutMs;
+  const idleTimeoutMs = config.idleTimeoutMs ?? 0;
+  const bin = config.piBin || 'pi';
+
+  let res = await runner(bin, buildArgs(baseSessionId), {
+    cwd: effectiveCwd,
+    timeoutMs: maxDurationMs,
+    idleTimeoutMs,
+    signal: opts.signal,
+    onLine: handleStreamLine,
+  });
+  let parsed = parsePiJsonOutput(res.stdout);
+
+  if ((!parsed.ok || res.exitCode !== 0 || !parsed.response.trim()) && !res.timedOut && !res.cancelled) {
+    stepCount = 0;
+    currentStep = '重新建立会话上下文';
+    completedSteps.length = 0;
+    opts.onStatus?.({ currentStep, stepCount, completedSteps: [] });
+    res = await runner(bin, buildArgs(''), {
+      cwd: effectiveCwd,
+      timeoutMs: maxDurationMs,
+      idleTimeoutMs,
+      signal: opts.signal,
+      onLine: handleStreamLine,
+    });
+    parsed = parsePiJsonOutput(res.stdout);
+  }
+
+  return {
+    ok: !res.timedOut && !res.cancelled && res.exitCode === 0 && parsed.ok,
+    timedOut: Boolean(res.timedOut),
+    cancelled: Boolean(res.cancelled),
+    conversationId: parsed.conversationId || baseSessionId,
+    responseText: parsed.response,
+    modelUsed: effectiveModel || config.piDefaultModel || 'pi',
+    workspaceUsed: workspaceName || path.basename(effectiveCwd),
+    error: res.cancelled
+      ? 'cancelled'
+      : res.timedOut
+        ? res.timeoutReason === 'idle' && idleTimeoutMs
+          ? `pi 连续 ${Math.round(idleTimeoutMs / 1000)}s 无活动输出（疑似卡死已终止）`
+          : `pi 运行达到安全上限 ${Math.max(1, Math.round((maxDurationMs || 0) / 60_000))} 分钟已终止`
+        : parsed.error || (res.exitCode !== 0 ? res.stderr.trim() || `pi exited with code ${res.exitCode}` : ''),
   };
 }

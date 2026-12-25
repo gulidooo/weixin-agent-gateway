@@ -187,7 +187,7 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
     </div>
 
     <div class="card" id="localConfigCard">
-      <div class="card-title"><span>模型选择（本地 agy）</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
+      <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
       <div class="chips" id="modelChips"></div>
       <div class="card-title" style="margin-top:16px"><span>本地工作区</span></div>
       <div class="chips" id="wsChips"></div>
@@ -577,6 +577,10 @@ function renderState(s) {
   }
 
   // Models
+  const modelCardTitle = document.getElementById('modelCardTitle');
+  if (modelCardTitle) {
+    modelCardTitle.textContent = '模型选择（本地 ' + (s.activeRuntime || 'agy') + '）';
+  }
   const modelChips = document.getElementById('modelChips');
   clearEl(modelChips);
   const models = showAllModels ? (s.allModels || []) : (s.topModels || []);
