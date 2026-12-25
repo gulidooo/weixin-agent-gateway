@@ -199,13 +199,14 @@ test('command-router supports /nodes and displays online Mac workers', () => {
 });
 
 test('production router enforces owner Bearer auth and Upgrade header on GET /ws/agent', { timeout: 15000 }, async () => {
+  const AGENT_TOK = 'agent-dedicated-token-with-at-least-32-chars';
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
       script: await prodBundle,
       compatibilityDate: '2026-10-30',
       compatibilityFlags: ['nodejs_compat'],
-      bindings: { BRIDGE_TOKEN: TOKEN, APP_ORIGIN: ORIGIN },
+      bindings: { BRIDGE_TOKEN: TOKEN, AGENT_TOKEN: AGENT_TOK, APP_ORIGIN: ORIGIN },
       durableObjects: { ACCOUNTS: { className: 'WeixinAccount', useSQLite: true } },
     }),
   );
@@ -222,6 +223,27 @@ test('production router enforces owner Bearer auth and Upgrade header on GET /ws
       (await mf.dispatchFetch(ORIGIN + '/ws/agent', { headers: { Authorization: 'Bearer ' + TOKEN } })).status,
       426,
     );
+    // Dedicated AGENT_TOKEN can connect /ws/agent, call /api/status and /mcp, but CANNOT call /api/disconnect or /admin/test-webhook
+    const agentWorker = await connectWorker(mf, {
+      baseUrl: ORIGIN,
+      headers: {
+        Authorization: 'Bearer ' + AGENT_TOK,
+        'X-Worker-Id': 'mac-agent',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Priority': '90',
+      },
+    });
+    assert.equal(agentWorker.welcome.workerId, 'mac-agent');
+    const agentStatus = await mf.dispatchFetch(ORIGIN + '/api/status', { headers: { Authorization: 'Bearer ' + AGENT_TOK } });
+    assert.equal(agentStatus.status, 200);
+    const agentDisconnect = await mf.dispatchFetch(ORIGIN + '/api/disconnect', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, Origin: ORIGIN },
+    });
+    assert.equal(agentDisconnect.status, 401);
+    agentWorker.close();
+    await new Promise((r) => setTimeout(r, 40));
+
     // Valid owner Bearer + Upgrade -> 101 + welcome + ping/pong + /api/status lists worker
     const worker = await connectWorker(mf, {
       baseUrl: ORIGIN,

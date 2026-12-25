@@ -1,6 +1,8 @@
 // Runtime secrets and optional adapter configuration; never commit actual values.
 interface Env {
   BRIDGE_TOKEN: string;
+  /** Optional. Dedicated >=32-char Bearer token for local agent daemons (/ws/agent, /mcp, /api/status, /admin/attachment) without sharing or rotating BRIDGE_TOKEN. */
+  AGENT_TOKEN?: string;
   /** Optional. https:// URL of the Grok Bot webhook trigger (backward-compatible default). */
   GROK_WEBHOOK_URL?: string;
   /** Optional. HMAC-SHA256 signing secret for GROK_WEBHOOK_URL. */

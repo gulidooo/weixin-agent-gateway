@@ -14,12 +14,14 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  const origin=request.headers.get('Origin');
  if(origin && origin!==env.APP_ORIGIN)return new Response('Forbidden origin',{status:403});
  const owner=await ownerAuthenticated(request,env.BRIDGE_TOKEN ?? '');
+ const agent=await ownerAuthenticated(request,env.AGENT_TOKEN ?? '');
+ const privileged=owner||agent;
  let grant:OAuthGrant|undefined;
- if(!owner && url.pathname==='/mcp' && env.OAUTH && (env.BRIDGE_TOKEN?.length??0)>=32){
+ if(!privileged && url.pathname==='/mcp' && env.OAUTH && (env.BRIDGE_TOKEN?.length??0)>=32){
   const bearer=/^Bearer (wa_[A-Za-z0-9_-]{43})$/.exec(request.headers.get('Authorization')??'')?.[1];
   if(bearer){const checked=await env.OAUTH.getByName('single-owner').validate(bearer,oauthIssuer(env)+'/mcp',await sha256(env.BRIDGE_TOKEN));if(checked.ok)grant=checked.value;}
  }
- if(!owner&&!grant)return url.pathname==='/mcp'?oauthChallenge(env):new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
+ if(!privileged&&!grant)return url.pathname==='/mcp'?oauthChallenge(env):new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
  const account=env.ACCOUNTS.getByName('self-hosted-owner');
  try {
   if(url.pathname==='/mcp')return handleMcp(request,{
@@ -34,19 +36,20 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    },unsubscribe:(p)=>account.unsubscribe(p)
   });
   if(url.pathname==='/ws/agent'){
-  if(!owner)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
-  if(request.method!=='GET')return new Response('Method not allowed',{status:405,headers:{Allow:'GET','Cache-Control':'no-store'}});
-  if((request.headers.get('Upgrade')??'').toLowerCase()!=='websocket')return new Response('Upgrade Required',{status:426,headers:{Upgrade:'websocket','Cache-Control':'no-store'}});
-  return account.fetch(request);
- }
- if(url.pathname==='/api/status' && request.method==='GET'){
+   if(!privileged)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
+   if(request.method!=='GET')return new Response('Method not allowed',{status:405,headers:{Allow:'GET','Cache-Control':'no-store'}});
+   if((request.headers.get('Upgrade')??'').toLowerCase()!=='websocket')return new Response('Upgrade Required',{status:426,headers:{Upgrade:'websocket','Cache-Control':'no-store'}});
+   return account.fetch(request);
+  }
+  if(url.pathname==='/api/status' && request.method==='GET'){
+   if(!privileged)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
    const [status,diagnostics]=await Promise.allSettled([account.status(),account.getCallbackDiagnostics()]);
    if(status.status==='rejected')throw new Error('Status unavailable');
    return Response.json({...status.value,routerCodeRevision:'callback-diagnostics-v2',diagnosticsAvailable:diagnostics.status==='fulfilled',...(diagnostics.status==='fulfilled'?diagnostics.value:{accountCodeRevision:null,lastCallbackAttempt:null})},{headers:{'Cache-Control':'no-store'}});
   }
   if(url.pathname==='/admin/attachment'){
-   // Raw decrypted attachment bytes. Owner Bearer (BRIDGE_TOKEN) only; OAuth grants never reach this route.
-   if(!owner)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
+   // Raw decrypted attachment bytes. Owner BRIDGE_TOKEN or AGENT_TOKEN; OAuth grants never reach this route.
+   if(!privileged)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
    if(request.method!=='GET')return new Response('Method not allowed',{status:405,headers:{'Cache-Control':'no-store'}});
    const messageId=url.searchParams.get('messageId')??'';
    const indexRaw=url.searchParams.get('index')??'0';
@@ -58,6 +61,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    return new Response(bytes,{headers:{'Content-Type':a.mimeType||'application/octet-stream','Content-Length':String(bytes.byteLength),
     'Content-Disposition':`attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(a.name)}`,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   }
+  if(!owner)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
   if(request.method!=='POST')return new Response('Method not allowed',{status:405});
   if(url.pathname==='/admin/test-webhook'){
    // Owner Bearer (BRIDGE_TOKEN) only; OAuth grants never reach this route.
