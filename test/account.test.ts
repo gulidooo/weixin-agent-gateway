@@ -7,9 +7,12 @@ function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>
 const message=(id:string,owner='owner')=>({message_id:id,from_user_id:owner,message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'hello'}}]});
 const ACK_TEXT='收到，正在处理。';
 async function harness(outbound:(request:Request)=>Promise<Response>,acks?:unknown[]){
- // The Worker's instant ack is answered here so reply/push assertions keep counting only their own sends.
+ // The Worker's instant ack (native typing or text fallback) is answered here so reply/push assertions keep counting only their own sends.
  const routed=async(request:Request)=>{
-  if(new URL(request.url).pathname.endsWith('/sendmessage')){
+  const pathname=new URL(request.url).pathname;
+  if(pathname.endsWith('/getconfig'))return Response.json({ret:0,typing_ticket:'test-typing-ticket'});
+  if(pathname.endsWith('/sendtyping'))return Response.json({ret:0});
+  if(pathname.endsWith('/sendmessage')){
    const body=await request.clone().json() as {msg?:{item_list?:Array<{text_item?:{text?:string}}>}};
    if(body.msg?.item_list?.[0]?.text_item?.text===ACK_TEXT){acks?.push(body);return Response.json({ret:0,message_id:'ack'});}
   }

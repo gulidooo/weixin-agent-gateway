@@ -61,9 +61,24 @@ export interface WsPoolOptions {
   ackTimeoutMs?: number;
 }
 
+export interface LiveTaskProgress {
+  sessionId: string;
+  messageId: string;
+  workerId: string;
+  workerLabel: string;
+  workspace?: string;
+  model?: string;
+  currentStep: string;
+  stepCount: number;
+  completedSteps: string[];
+  startedAt: number;
+  updatedAt: number;
+}
+
 export interface WsInboundResult {
-  kind: 'ping' | 'ack' | 'nack' | 'result' | 'capabilities' | 'progress' | 'ignored';
+  kind: 'ping' | 'ack' | 'nack' | 'result' | 'capabilities' | 'progress' | 'status' | 'ignored';
   workerId?: string;
+  sessionId?: string;
   deliveryId?: string;
   messageId?: string;
   ok?: boolean;
@@ -71,6 +86,8 @@ export interface WsInboundResult {
   ready?: boolean;
   readyReason?: string;
   progressText?: string;
+  typing?: boolean;
+  liveProgress?: LiveTaskProgress;
   error?: string;
 }
 
@@ -231,6 +248,7 @@ function safeClose(ws: WebSocket, code: number, reason: string): void {
 
 export class WsWorkerPool {
   private readonly pending = new Map<string, PendingAck>();
+  private readonly activeTasks = new Map<string, LiveTaskProgress>();
   private readonly heartbeatIntervalMs: number;
   private readonly staleTimeoutMs: number;
   private readonly ackTimeoutMs: number;
@@ -389,6 +407,62 @@ export class WsWorkerPool {
         return { kind: 'capabilities', workerId: meta.workerId, ready, ...(readyReason ? { readyReason } : {}) };
       }
 
+      case 'status': {
+        const sessionId =
+          typeof parsed.sessionId === 'string' && parsed.sessionId.trim()
+            ? parsed.sessionId.trim().slice(0, 128)
+            : 'default';
+        const messageId = typeof parsed.messageId === 'string' ? parsed.messageId.trim().slice(0, 256) : '';
+        const currentStep =
+          typeof parsed.currentStep === 'string' && parsed.currentStep.trim()
+            ? parsed.currentStep.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
+            : '正在处理中';
+        const stepCount =
+          typeof parsed.stepCount === 'number' && Number.isFinite(parsed.stepCount) && parsed.stepCount >= 0
+            ? Math.min(999, Math.floor(parsed.stepCount))
+            : 0;
+        const completedSteps = Array.isArray(parsed.completedSteps)
+          ? parsed.completedSteps
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => x.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80))
+              .slice(-6)
+          : [];
+        const startedAt =
+          typeof parsed.startedAt === 'number' && Number.isFinite(parsed.startedAt) && parsed.startedAt > 0
+            ? parsed.startedAt
+            : now;
+        const workspace =
+          typeof parsed.workspace === 'string' && parsed.workspace.trim()
+            ? parsed.workspace.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+            : undefined;
+        const model =
+          typeof parsed.model === 'string' && parsed.model.trim()
+            ? parsed.model.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+            : undefined;
+        const liveProgress: LiveTaskProgress = {
+          sessionId,
+          messageId,
+          workerId: meta.workerId,
+          workerLabel: meta.label,
+          ...(workspace ? { workspace } : {}),
+          ...(model ? { model } : {}),
+          currentStep,
+          stepCount,
+          completedSteps,
+          startedAt,
+          updatedAt: now,
+        };
+        this.activeTasks.set(sessionId, liveProgress);
+        return {
+          kind: 'status',
+          workerId: meta.workerId,
+          sessionId,
+          messageId,
+          typing: parsed.typing !== false,
+          liveProgress,
+        };
+      }
+
       case 'progress': {
         const deliveryId = typeof parsed.deliveryId === 'string' ? parsed.deliveryId : '';
         const messageId = typeof parsed.messageId === 'string' ? parsed.messageId : '';
@@ -402,10 +476,12 @@ export class WsWorkerPool {
       case 'result': {
         const deliveryId = typeof parsed.deliveryId === 'string' ? parsed.deliveryId : '';
         const messageId = typeof parsed.messageId === 'string' ? parsed.messageId : '';
+        const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : '';
         const ok = parsed.ok === true;
         const repliedViaMcp = parsed.repliedViaMcp === true;
         const error = typeof parsed.error === 'string' ? parsed.error.slice(0, 300) : undefined;
-        return { kind: 'result', workerId: meta.workerId, deliveryId, messageId, ok, repliedViaMcp, error };
+        this.clearActiveTask({ workerId: meta.workerId, sessionId, messageId });
+        return { kind: 'result', workerId: meta.workerId, sessionId, deliveryId, messageId, ok, repliedViaMcp, error };
       }
 
       default:
@@ -414,11 +490,42 @@ export class WsWorkerPool {
   }
 
   handleClose(ws: WebSocket): void {
+    const meta = readAttachment(ws);
+    if (meta) this.clearActiveTask({ workerId: meta.workerId });
     this.failPendingForSocket(ws, 'disconnected');
   }
 
   handleError(ws: WebSocket): void {
+    const meta = readAttachment(ws);
+    if (meta) this.clearActiveTask({ workerId: meta.workerId });
     this.failPendingForSocket(ws, 'socket_error');
+  }
+
+  /** Returns live progress for a session if updated within the last 60 seconds. */
+  getActiveTask(sessionId: string, now = Date.now()): LiveTaskProgress | null {
+    const task = this.activeTasks.get(sessionId);
+    if (!task) return null;
+    if (now - task.updatedAt > 60_000) {
+      this.activeTasks.delete(sessionId);
+      return null;
+    }
+    return task;
+  }
+
+  clearActiveTask(filter: { workerId?: string; sessionId?: string; messageId?: string }): void {
+    for (const [sid, task] of this.activeTasks.entries()) {
+      if (filter.sessionId && sid === filter.sessionId) {
+        this.activeTasks.delete(sid);
+        continue;
+      }
+      if (filter.messageId && task.messageId === filter.messageId) {
+        this.activeTasks.delete(sid);
+        continue;
+      }
+      if (filter.workerId && !filter.sessionId && !filter.messageId && task.workerId === filter.workerId) {
+        this.activeTasks.delete(sid);
+      }
+    }
   }
 
   /** Lists healthy workers (evicting stale sockets past staleTimeoutMs), sorted by priority DESC. */
@@ -541,6 +648,7 @@ export class WsWorkerPool {
 
   /** Broadcasts a cancel signal for a sessionId to all online workers; returns how many sockets were notified. */
   cancelSession(sessionId: string, now = Date.now()): string[] {
+    this.activeTasks.delete(sessionId);
     const notified: string[] = [];
     const frame = JSON.stringify({ type: 'cancel', sessionId, ts: now });
     for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {

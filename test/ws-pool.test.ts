@@ -599,3 +599,107 @@ test('readiness probe skips unready Mac, dynamic models update /model, progress 
     await mf.dispose();
   }
 });
+
+test('native WeChat typing indicator suppresses text ack, /ps reads live WS status, and reply cancels typing', { timeout: 20000 }, async () => {
+  let nextMsgs: unknown[] = [];
+  const wechatSent: string[] = [];
+  const typingCalls: Array<{ status: number; ticket: string }> = [];
+  let getConfigCalls = 0;
+
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await fixtureBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: {
+        GROK_DEBOUNCE_MS: '0',
+        GROK_WEBHOOK_URL: GROK_HOOK,
+        GROK_WEBHOOK_SECRET: GROK_SECRET,
+      },
+      durableObjects: { ACCOUNTS: { className: 'TestAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/getupdates')) {
+          const msgs = nextMsgs;
+          nextMsgs = [];
+          return Response.json({ msgs, get_updates_buf: 'cursor-t' });
+        }
+        if (url.pathname.endsWith('/getconfig')) {
+          getConfigCalls++;
+          return Response.json({ ret: 0, typing_ticket: 'ticket-abc-123' });
+        }
+        if (url.pathname.endsWith('/sendtyping')) {
+          const body = (await request.json()) as any;
+          typingCalls.push({ status: body.status, ticket: body.typing_ticket });
+          return Response.json({ ret: 0 });
+        }
+        if (url.pathname.endsWith('/sendmessage')) {
+          const body = (await request.json()) as any;
+          wechatSent.push(body?.msg?.item_list?.[0]?.text_item?.text ?? '');
+          return Response.json({ ret: 0 });
+        }
+        throw new Error('Unexpected outbound: ' + request.url);
+      },
+    }),
+  );
+
+  const call = async (path: string, body?: unknown) => {
+    const r = await mf.dispatchFetch('https://fixture.test' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: r.status, data: (await r.json()) as any };
+  };
+
+  try {
+    await call('/seed');
+    const mac = await connectWorker(mf, {
+      headers: { 'X-Worker-Id': 'mac-pro-agy', 'X-Worker-Runtime': 'agy', 'X-Worker-Priority': '100', 'X-Worker-Label': 'MacBook-Pro' },
+    });
+    nextMsgs = [textMsg('c-route', '/route agy')];
+    await call('/poll');
+
+    // 1. User sends a question -> native typing status=1 sent via getconfig+sendtyping, NO "收到，正在处理。" text bubble!
+    nextMsgs = [textMsg('m-typing-1', '看看我的交割单')];
+    await call('/poll');
+    const dispatched = await mac.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-typing-1');
+    assert.equal(getConfigCalls, 1);
+    assert.ok(typingCalls.some((c) => c.status === 1 && c.ticket === 'ticket-abc-123'));
+    assert.equal(wechatSent.some((t) => t.includes('收到，正在处理')), false, 'native typing replaces noisy text ack');
+
+    // 2. Worker pushes silent WS status frame -> /ps returns live step with zero unsolicited chat bubbles
+    mac.send({
+      type: 'status',
+      deliveryId: dispatched.deliveryId,
+      sessionId: 'default',
+      messageId: 'm-typing-1',
+      workspace: 'workspace',
+      model: 'gemini-4-neon-high',
+      currentStep: '联网搜索资料与行情',
+      stepCount: 2,
+      completedSteps: ['读取本地文件'],
+      startedAt: Date.now() - 15_000,
+      typing: true,
+    });
+    await new Promise((r) => setTimeout(r, 60));
+
+    nextMsgs = [textMsg('c-ps', '/ps')];
+    await call('/poll');
+    assert.ok(wechatSent.some((t) => t.includes('当前步骤：联网搜索资料与行情（第 2 步）') && t.includes('读取本地文件')));
+
+    // 3. Final reply sent -> typing indicator cancelled (status=2), and result clears /ps active task
+    assert.equal((await call('/reply', { id: 'm-typing-1', text: '分析完成：建议观望。' })).data.status, 'sent');
+    mac.send({ type: 'result', deliveryId: dispatched.deliveryId, sessionId: 'default', messageId: 'm-typing-1', ok: true });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(typingCalls.some((c) => c.status === 2));
+
+    nextMsgs = [textMsg('c-ps-after', '/ps')];
+    await call('/poll');
+    assert.ok(wechatSent.some((t) => t.includes('暂无正在运行的本地任务')));
+
+    mac.close();
+  } finally {
+    await mf.dispose();
+  }
+});

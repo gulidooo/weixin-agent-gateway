@@ -328,3 +328,43 @@ test('/route runtime pool displays ready failover priority and rejects unconfigu
   const bindAgy = executeGatewayCommand({ type: 'route', target: '2' }, { ...ctx, now: 1200 });
   assert.match(bindAgy, /绑定到路由：\[2\] agy/);
 });
+
+test('/ps command shows live task progress and idle state, while bare ps passes through', () => {
+  assert.deepEqual(parseGatewayCommand('/ps', false), { type: 'progress' });
+  assert.deepEqual(parseGatewayCommand('/progress', false), { type: 'progress' });
+  assert.deepEqual(parseGatewayCommand('进度', false), { type: 'progress' });
+  assert.equal(parseGatewayCommand('ps aux', false), null);
+  assert.equal(parseGatewayCommand('ps', false), null);
+
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  const baseCtx = {
+    store,
+    availableTargets: ['grok', 'agy'],
+    defaultTargetName: 'grok',
+  };
+
+  const idleOut = executeGatewayCommand({ type: 'progress' }, { ...baseCtx, activeTask: null, now: 5000 });
+  assert.match(idleOut, /暂无正在运行的本地任务/);
+
+  const activeOut = executeGatewayCommand(
+    { type: 'progress' },
+    {
+      ...baseCtx,
+      activeTask: {
+        workerLabel: 'Daniels-MacBook-Pro-14',
+        workspace: 'workspace',
+        model: 'gemini-4-neon-high',
+        currentStep: '联网搜索资料与行情',
+        stepCount: 3,
+        completedSteps: ['搜索跨端历史记忆', '读取本地文件'],
+        startedAt: 1000,
+      },
+      now: 29_000,
+    },
+  );
+  assert.match(activeOut, /处理中（已用时 28秒）/);
+  assert.match(activeOut, /当前步骤：联网搜索资料与行情（第 3 步）/);
+  assert.match(activeOut, /已完成：搜索跨端历史记忆 → 读取本地文件/);
+  assert.match(activeOut, /发送 \/stop 可立即中断/);
+});
