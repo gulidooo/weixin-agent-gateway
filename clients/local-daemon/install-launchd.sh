@@ -37,10 +37,13 @@ WORKDIR=$HOME/Documents/workspace
 # Optional agy settings
 AGY_BIN=$HOME/.local/bin/agy
 AGY_MODE=auto
-# AGY_MODEL=Gemini Neon (High)
+# AGY_MODEL=gemini-4-neon-high
 # AGY_SKIP_PERMISSIONS=false
-AGENT_TIMEOUT_MS=900000
-FALLBACK_REPLY_ENABLED=true
+# Defaults managed by daemon.mjs (uncomment only to override):
+# AGENT_IDLE_TIMEOUT_MS=300000
+# AGENT_MAX_DURATION_MS=3600000
+# PROGRESS_HINT_MS=300000
+# FALLBACK_REPLY_ENABLED=true
 EOF
   chmod 600 "$ENV_FILE"
   echo "Created template env file: $ENV_FILE"

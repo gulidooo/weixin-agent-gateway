@@ -633,10 +633,10 @@ export async function sendFallbackWeChatReply(gatewayUrl, token, messageId, text
   return chunks.length;
 }
 
-export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal, onLine } = {}) {
+export function spawnCommand(bin, args, { cwd, timeoutMs, idleTimeoutMs, env, signal, onLine } = {}) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
-      resolve({ exitCode: -1, stdout: '', stderr: 'cancelled', timedOut: false, cancelled: true });
+      resolve({ exitCode: -1, stdout: '', stderr: 'cancelled', timedOut: false, timeoutReason: '', cancelled: true });
       return;
     }
 
@@ -649,6 +649,7 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal, onLine } 
     let stderr = '';
     let lineBuf = '';
     let timedOut = false;
+    let timeoutReason = '';
     let cancelled = false;
 
     const killChild = () => {
@@ -672,20 +673,35 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal, onLine } 
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    const timer =
+    const maxTimer =
       timeoutMs && timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
+            timeoutReason = 'max_duration';
             killChild();
           }, timeoutMs)
         : null;
 
+    let idleTimer = null;
+    const armIdleTimer = () => {
+      if (!idleTimeoutMs || idleTimeoutMs <= 0) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        timeoutReason = 'idle';
+        killChild();
+      }, idleTimeoutMs);
+    };
+    armIdleTimer();
+
     const cleanup = () => {
-      if (timer) clearTimeout(timer);
+      if (maxTimer) clearTimeout(maxTimer);
+      if (idleTimer) clearTimeout(idleTimer);
       signal?.removeEventListener('abort', onAbort);
     };
 
     child.stdout.on('data', (chunk) => {
+      armIdleTimer();
       const str = chunk.toString('utf8');
       stdout += str;
       if (typeof onLine === 'function') {
@@ -705,11 +721,12 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal, onLine } 
       }
     });
     child.stderr.on('data', (chunk) => {
+      armIdleTimer();
       stderr += chunk.toString('utf8');
     });
     child.on('error', (err) => {
       cleanup();
-      resolve({ exitCode: -1, stdout, stderr: stderr + '\n' + err.message, timedOut, cancelled });
+      resolve({ exitCode: -1, stdout, stderr: stderr + '\n' + err.message, timedOut, timeoutReason, cancelled });
     });
     child.on('close', (code) => {
       if (typeof onLine === 'function' && lineBuf.trim()) {
@@ -720,7 +737,7 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal, onLine } 
         }
       }
       cleanup();
-      resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, cancelled });
+      resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, timeoutReason, cancelled });
     });
   });
 }
@@ -810,9 +827,13 @@ export async function runAgyTurn(
     }
   };
 
+  const maxDurationMs = config.maxDurationMs ?? config.timeoutMs;
+  const idleTimeoutMs = config.idleTimeoutMs ?? 0;
+
   let res = await runner(config.agyBin, buildArgs(sessionState.agyConversationId || ''), {
     cwd: effectiveCwd,
-    timeoutMs: config.timeoutMs,
+    timeoutMs: maxDurationMs,
+    idleTimeoutMs,
     signal: opts.signal,
     onLine: handleStreamLine,
   });
@@ -832,7 +853,8 @@ export async function runAgyTurn(
     opts.onStatus?.({ currentStep, stepCount, completedSteps: [] });
     res = await runner(config.agyBin, buildArgs(''), {
       cwd: effectiveCwd,
-      timeoutMs: config.timeoutMs,
+      timeoutMs: maxDurationMs,
+      idleTimeoutMs,
       signal: opts.signal,
       onLine: handleStreamLine,
     });
@@ -850,7 +872,9 @@ export async function runAgyTurn(
     error: res.cancelled
       ? 'cancelled'
       : res.timedOut
-        ? `agy execution timed out after ${Math.round(config.timeoutMs / 1000)}s`
+        ? res.timeoutReason === 'idle' && idleTimeoutMs
+          ? `agy 连续 ${Math.round(idleTimeoutMs / 1000)}s 无活动输出（疑似卡死已终止）`
+          : `agy 运行达到安全上限 ${Math.max(1, Math.round((maxDurationMs || 0) / 60_000))} 分钟已终止`
         : parsed.error || (res.exitCode !== 0 ? res.stderr.trim() || `agy exited with code ${res.exitCode}` : ''),
   };
 }

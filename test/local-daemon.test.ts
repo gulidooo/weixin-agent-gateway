@@ -22,6 +22,7 @@ import {
   resolveWorkspaceDir,
   runAgyTurn,
   sendFallbackWeChatReply,
+  spawnCommand,
   splitWeChatText,
 } from '../clients/local-daemon/executors.mjs';
 
@@ -401,4 +402,25 @@ test('describeAgyStep, stream-json parseAgyJsonOutput, and runAgyTurn onStatus c
   assert.equal(out.responseText, '已完成分析。');
   assert.ok(statuses.some((s) => s.currentStep === '读取本地文件'));
   assert.ok(statuses.some((s) => s.currentStep === '整理并生成回复' && s.completedSteps.includes('读取本地文件')));
+});
+
+test('spawnCommand idle watchdog resets on active output and terminates silent hangs', async () => {
+  // 1. Active stream emitting output every 60ms survives well past idleTimeoutMs=150ms
+  const active = await spawnCommand(
+    process.execPath,
+    ['-e', 'let i=0; const t=setInterval(()=>{ console.log("tick-"+(++i)); if(i===4){clearInterval(t);} }, 60);'],
+    { idleTimeoutMs: 150, timeoutMs: 2000 },
+  );
+  assert.equal(active.timedOut, false);
+  assert.equal(active.exitCode, 0);
+  assert.match(active.stdout, /tick-4/);
+
+  // 2. Silent hang exceeding idleTimeoutMs=120ms is terminated cleanly with timeoutReason="idle"
+  const hung = await spawnCommand(
+    process.execPath,
+    ['-e', 'setTimeout(()=>{}, 5000);'],
+    { idleTimeoutMs: 120, timeoutMs: 2000 },
+  );
+  assert.equal(hung.timedOut, true);
+  assert.equal(hung.timeoutReason, 'idle');
 });
