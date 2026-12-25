@@ -76,7 +76,7 @@ export function parseAgyModelsOutput(stdout) {
   for (const rawLine of cleaned.split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith('Fetching') || line.startsWith('Error:') || line.startsWith('Available')) continue;
-    const match = /^([a-z0-9][a-z0-9._-]{2,79})\s{2,}(.+)$/.exec(line);
+    const match = /^([a-z0-9][a-z0-9._-]{2,79})(?:\t+|\s{2,})(.+)$/.exec(line);
     if (!match) continue;
     const id = match[1].trim();
     const label = match[2].trim();
