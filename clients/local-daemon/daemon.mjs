@@ -436,6 +436,7 @@ async function main() {
         }
 
         let repliedViaMcp = false;
+        let deliveredParts = 0;
         const { text: strippedResponse, title: extractedTitle } = extractAndStripTitle(outcome.responseText || '');
         if (config.fallbackReply) {
           try {
@@ -455,6 +456,7 @@ async function main() {
                 fetch,
                 [config.bridgeToken],
               );
+              deliveredParts = parts;
               log('INFO', 'Delivered text reply via gateway MCP', { messageId, parts, ok: true });
             } else {
               const stillPending = await isMessageStillPending(
@@ -473,6 +475,7 @@ async function main() {
                   fetch,
                   [config.bridgeToken],
                 );
+                deliveredParts = parts;
                 log('INFO', 'Delivered error fallback reply via gateway MCP', { messageId, parts, ok: false });
               }
             }
@@ -482,6 +485,12 @@ async function main() {
               error: err instanceof Error ? err.message : String(err),
             });
           }
+        }
+
+        if (deliveredParts > 1) {
+          state.updateSession(stateKey, {
+            lastGatewayMessageCount: gatewayCount + deliveredParts,
+          });
         }
 
         if (outcome.ok && extractedTitle && isAutoSessionName(event.sessionName)) {
