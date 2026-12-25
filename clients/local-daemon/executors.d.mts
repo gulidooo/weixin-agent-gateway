@@ -130,13 +130,21 @@ export interface SpawnResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  timeoutReason?: '' | 'idle' | 'max_duration';
   cancelled?: boolean;
 }
 
 export function spawnCommand(
   bin: string,
   args: string[],
-  opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal; onLine?: (line: string) => void },
+  opts?: {
+    cwd?: string;
+    timeoutMs?: number;
+    idleTimeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    onLine?: (line: string) => void;
+  },
 ): Promise<SpawnResult>;
 
 export interface AgyStatusSnapshot {
@@ -157,6 +165,8 @@ export function runAgyTurn(
     agySkipPermissions: boolean;
     workdir: string;
     timeoutMs: number;
+    idleTimeoutMs?: number;
+    maxDurationMs?: number;
   },
   runner?: typeof spawnCommand,
   opts?: {
@@ -188,6 +198,8 @@ export function runOrcaTurn(
     orcaModel: string;
     workdir: string;
     timeoutMs: number;
+    idleTimeoutMs?: number;
+    maxDurationMs?: number;
   },
   runner?: typeof spawnCommand,
   opts?: { crossDeviceContext?: string; signal?: AbortSignal; cwd?: string; workspaceName?: string },
