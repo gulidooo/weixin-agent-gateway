@@ -12,6 +12,7 @@ import {SessionStore} from './session-store';
 import {ContextStore,type ContextRole} from './context-store';
 import {executeGatewayCommand,parseGatewayCommand} from './command-router';
 import {DEFAULT_WORKER_STALE_MS,DEFAULT_WS_ACK_TIMEOUT_MS,WsWorkerPool,resolveWsOfflineFallback} from './ws-pool';
+import {CREATE_READER_DOCS,DEFAULT_READER_TTL_MS,MAX_READER_DOCS,MAX_READER_MARKDOWN_BYTES,generateReaderToken,type ReaderDocMeta,type ReaderDocRecord} from './reader';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
 type TypingTicketCache = { owner:string; ticket:string; expiresAt:number };
@@ -44,6 +45,7 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_INSTANT_ACKS);
   ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
   ctx.storage.sql.exec(CREATE_GROK_BURST);
+  ctx.storage.sql.exec(CREATE_READER_DOCS);
   this.ensureOutboxColumns();
   this.sessions().init();
   this.context().init();
@@ -201,7 +203,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession();
   const {targets,workers,offlineFallbackTarget}=this.availableRouteTargets();
-  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null,workspace:active.workspace||null,workerSessions:active.workerSessions},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
+  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null,workspace:active.workspace||null,viewMode:active.viewMode||'auto',workerSessions:active.workerSessions},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
  }
  /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS (plain vars) override the defaults, e.g. in tests. */
  private debounceConfig() {
@@ -235,7 +237,7 @@ export class WeixinAccount extends DurableObject<Env> {
   if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
     rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
-    {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
+    {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
    );
    const httpTarget=targets.get(requestedTarget);
    const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
@@ -332,6 +334,7 @@ export class WeixinAccount extends DurableObject<Env> {
      this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE created < ?',Date.now()-GROK_RETENTION_MS);
      this.ctx.storage.sql.exec('DELETE FROM instant_acks WHERE created < ?',Date.now()-GROK_RETENTION_MS);
      this.ctx.storage.sql.exec('DELETE FROM offline_notices WHERE created < ?',Date.now()-GROK_RETENTION_MS);
+     this.ctx.storage.sql.exec('DELETE FROM reader_docs WHERE expires_at <= ?',Date.now());
     });
     if(batch.total>0)await this.ctx.storage.put('lastNonEmptyBatch',batch);
     // Instant ack goes out right after the message is durably stored and before the Grok webhook is
@@ -737,6 +740,41 @@ export class WeixinAccount extends DurableObject<Env> {
   if(!updated)throw new Error('Session not found or invalid name');
   return {session_id:updated.id,name:updated.name,status:updated.status};
  }
+ async createReaderDoc(params:{title?:string;markdown:string;meta?:ReaderDocMeta;ttlSeconds?:number}):Promise<{token:string;expiresAt:number}> {
+  const markdown=typeof params.markdown==='string'?params.markdown.trim():'';
+  if(!markdown||new TextEncoder().encode(markdown).byteLength>MAX_READER_MARKDOWN_BYTES){
+   throw new Error('Invalid markdown content');
+  }
+  const now=Date.now();
+  const ttlMs=typeof params.ttlSeconds==='number'&&Number.isFinite(params.ttlSeconds)
+   ?Math.max(300,Math.min(30*86400,Math.floor(params.ttlSeconds)))*1000
+   :DEFAULT_READER_TTL_MS;
+  const expiresAt=now+ttlMs;
+  const title=(params.title??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,120)||'阅读视图';
+  const cleanMeta:ReaderDocMeta={};
+  if(params.meta&&typeof params.meta==='object'){
+   for(const key of ['sessionName','workerLabel','model','workspace'] as const){
+    const val=params.meta[key];
+    if(typeof val==='string'&&val.trim())cleanMeta[key]=val.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,80);
+   }
+  }
+  const token=generateReaderToken();
+  this.ctx.storage.sql.exec('DELETE FROM reader_docs WHERE expires_at <= ?',now);
+  this.ctx.storage.sql.exec('INSERT INTO reader_docs (token,title,markdown,meta,created_at,expires_at) VALUES(?,?,?,?,?,?)',token,title,markdown,JSON.stringify(cleanMeta),now,expiresAt);
+  this.ctx.storage.sql.exec('DELETE FROM reader_docs WHERE token NOT IN (SELECT token FROM reader_docs ORDER BY created_at DESC LIMIT ?)',MAX_READER_DOCS);
+  return {token,expiresAt};
+ }
+ async getReaderDoc(token:string):Promise<ReaderDocRecord|null> {
+  if(!/^[A-Za-z0-9_-]{32,64}$/.test(token))return null;
+  const now=Date.now();
+  const row=this.ctx.storage.sql.exec<{token:string;title:string;markdown:string;meta:string;created_at:number;expires_at:number}>(
+   'SELECT token,title,markdown,meta,created_at,expires_at FROM reader_docs WHERE token=? AND expires_at>?',token,now,
+  ).toArray()[0];
+  if(!row)return null;
+  let meta:ReaderDocMeta={};
+  try{const parsed=JSON.parse(row.meta);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))meta=parsed as ReaderDocMeta;}catch{/* ignore */}
+  return {token:row.token,title:row.title,markdown:row.markdown,meta,createdAt:row.created_at,expiresAt:row.expires_at};
+ }
  async disconnect() {
   return this.ctx.blockConcurrencyWhile(async()=>{
    const grant=await this.ctx.storage.get<OAuthGrant|null>('oauthGrant');
@@ -750,6 +788,7 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_INSTANT_ACKS);
    this.ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
+   this.ctx.storage.sql.exec(CREATE_READER_DOCS);
    this.ensureOutboxColumns();
    this.sessions().init();
    this._context=new ContextStore(this.ctx.storage.sql);

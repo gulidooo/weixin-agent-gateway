@@ -33,6 +33,7 @@ export interface InboundEventLike {
   sessionMessageCount?: number;
   model?: string;
   workspace?: string;
+  viewMode?: 'auto' | 'card' | 'text';
   workerSessions?: Record<string, string>;
   text?: string;
   hasAttachment?: boolean;
@@ -82,6 +83,22 @@ export function redactSecrets(text: string, secrets?: string[]): string;
 
 export function formatForWeChat(text: string): string;
 
+export function analyzeReplyPresentation(
+  markdown: string,
+  viewMode?: string,
+  cardThresholdChars?: number,
+): {
+  mode: 'auto' | 'card' | 'text';
+  plainText: string;
+  plainLen: number;
+  hasTable: boolean;
+  hasCodeBlock: boolean;
+  shouldRenderCard: boolean;
+  shouldCreateReader: boolean;
+};
+
+export function buildWeChatSummary(markdown: string, maxChars?: number): string;
+
 export function shortModelTag(modelId: string): string;
 
 export function appendSourceFooter(
@@ -124,6 +141,26 @@ export function sendFallbackWeChatReply(
   fetcher?: typeof fetch,
   secrets?: string[],
 ): Promise<number>;
+
+export function sendWeChatImage(
+  gatewayUrl: string,
+  token: string,
+  messageId: string,
+  imageBase64: string,
+  fetcher?: typeof fetch,
+): Promise<unknown>;
+
+export function createGatewayReaderDoc(
+  gatewayUrl: string,
+  token: string,
+  payload: {
+    title?: string;
+    markdown: string;
+    meta?: { sessionName?: string; workerLabel?: string; model?: string; workspace?: string };
+    ttlSeconds?: number;
+  },
+  fetcher?: typeof fetch,
+): Promise<{ token: string; url: string; expiresAt: number }>;
 
 export interface SpawnResult {
   exitCode: number;

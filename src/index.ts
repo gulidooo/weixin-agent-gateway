@@ -1,6 +1,7 @@
 import {handleMcp} from './mcp';
 import {WeixinAccount} from './account';
 import {setupPage} from './setup';
+import {renderReaderHtmlPage,renderReaderNotFoundPage,type ReaderDocMeta} from './reader';
 import {handleOAuth,ownerAuthenticated,oauthChallenge,oauthIssuer} from './oauth';
 import {sha256,type OAuthGrant} from './oauth-crypto';
 import {validateCallbackUrl} from './events';
@@ -10,6 +11,11 @@ export {WeixinAccount};
 export default {async fetch(request:Request,env:Env):Promise<Response>{
  const url=new URL(request.url);
  if(url.pathname==='/' && request.method==='GET')return setupPage();
+ const readerMatch=/^\/r\/([A-Za-z0-9_-]{32,64})$/.exec(url.pathname);
+ if(readerMatch && request.method==='GET'){
+  const doc=await env.ACCOUNTS.getByName('self-hosted-owner').getReaderDoc(readerMatch[1]!);
+  return doc?renderReaderHtmlPage(doc):renderReaderNotFoundPage();
+ }
  const oauth=await handleOAuth(request,env);if(oauth)return oauth;
  const origin=request.headers.get('Origin');
  if(origin && origin!==env.APP_ORIGIN)return new Response('Forbidden origin',{status:403});
@@ -40,6 +46,17 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    if(request.method!=='GET')return new Response('Method not allowed',{status:405,headers:{Allow:'GET','Cache-Control':'no-store'}});
    if((request.headers.get('Upgrade')??'').toLowerCase()!=='websocket')return new Response('Upgrade Required',{status:426,headers:{Upgrade:'websocket','Cache-Control':'no-store'}});
    return account.fetch(request);
+  }
+  if(url.pathname==='/api/render-doc' && request.method==='POST'){
+   if(!privileged)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});
+   let payload:unknown;
+   try{payload=await request.json();}catch{return Response.json({error:'Invalid JSON'},{status:400,headers:{'Cache-Control':'no-store'}});}
+   if(!payload||typeof payload!=='object'||Array.isArray(payload))return Response.json({error:'Invalid payload'},{status:400,headers:{'Cache-Control':'no-store'}});
+   const body=payload as {title?:string;markdown?:string;meta?:ReaderDocMeta;ttlSeconds?:number};
+   if(typeof body.markdown!=='string'||!body.markdown.trim())return Response.json({error:'markdown is required'},{status:400,headers:{'Cache-Control':'no-store'}});
+   const created=await account.createReaderDoc({title:body.title,markdown:body.markdown,meta:body.meta,ttlSeconds:body.ttlSeconds});
+   const originBase=(env.APP_ORIGIN?.trim()||url.origin).replace(/\/+$/,'');
+   return Response.json({token:created.token,url:`${originBase}/r/${created.token}`,expiresAt:created.expiresAt},{headers:{'Cache-Control':'no-store'}});
   }
   if(url.pathname==='/api/status' && request.method==='GET'){
    if(!privileged)return new Response('Unauthorized',{status:401,headers:{'WWW-Authenticate':'Bearer','Cache-Control':'no-store'}});

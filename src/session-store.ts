@@ -2,12 +2,14 @@
 // Persists active/paused/archived conversation sessions and per-session webhook target bindings.
 
 export const CREATE_SESSIONS =
-  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', worker_sessions TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
+  "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '', view_mode TEXT NOT NULL DEFAULT '', worker_sessions TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL DEFAULT '', message_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER)";
 
 export const CREATE_SESSION_META =
   'CREATE TABLE IF NOT EXISTS session_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
 
 export type SessionStatus = 'active' | 'paused' | 'archived';
+
+export type SessionViewMode = '' | 'auto' | 'card' | 'text';
 
 export interface SessionRecord {
   id: string;
@@ -16,6 +18,7 @@ export interface SessionRecord {
   target: string;
   model: string;
   workspace: string;
+  viewMode: SessionViewMode;
   workerSessions: Record<string, string>;
   summary: string;
   messageCount: number;
@@ -31,6 +34,7 @@ type SessionRow = {
   target: string;
   model?: string;
   workspace?: string;
+  view_mode?: string;
   worker_sessions?: string;
   summary: string;
   message_count: number;
@@ -63,6 +67,12 @@ function parseWorkerSessions(raw: string | undefined): Record<string, string> {
   }
 }
 
+function toViewMode(raw: string | undefined): SessionViewMode {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === 'auto' || v === 'card' || v === 'text') return v;
+  return '';
+}
+
 function toRecord(row: SessionRow): SessionRecord {
   const status: SessionStatus =
     row.status === 'active' || row.status === 'paused' || row.status === 'archived'
@@ -75,6 +85,7 @@ function toRecord(row: SessionRow): SessionRecord {
     target: row.target,
     model: row.model ?? '',
     workspace: row.workspace ?? '',
+    viewMode: toViewMode(row.view_mode),
     workerSessions: parseWorkerSessions(row.worker_sessions),
     summary: row.summary,
     messageCount: row.message_count,
@@ -105,6 +116,11 @@ export class SessionStore {
     }
     try {
       this.sql.exec("ALTER TABLE sessions ADD COLUMN workspace TEXT NOT NULL DEFAULT ''");
+    } catch {
+      /* Column already exists. */
+    }
+    try {
+      this.sql.exec("ALTER TABLE sessions ADD COLUMN view_mode TEXT NOT NULL DEFAULT ''");
     } catch {
       /* Column already exists. */
     }
@@ -173,6 +189,7 @@ export class SessionStore {
       target: '',
       model: '',
       workspace: '',
+      viewMode: '',
       workerSessions: {},
       summary: '',
       messageCount: 0,
@@ -219,6 +236,7 @@ export class SessionStore {
       target: cleanTarget,
       model: '',
       workspace: '',
+      viewMode: '',
       workerSessions: {},
       summary: '',
       messageCount: 0,
@@ -353,6 +371,20 @@ export class SessionStore {
       sessionId,
     );
     return { ...existing, workspace: cleanWs, updatedAt: now };
+  }
+
+  /** Sets preferred WeChat display mode ('auto' | 'card' | 'text' | ''). */
+  setSessionViewMode(sessionId: string, mode: string, now: number = Date.now()): SessionRecord | null {
+    const existing = this.getById(sessionId);
+    if (!existing) return null;
+    const cleanMode = toViewMode(mode);
+    this.sql.exec(
+      'UPDATE sessions SET view_mode = ?, updated_at = ? WHERE id = ?',
+      cleanMode,
+      now,
+      sessionId,
+    );
+    return { ...existing, viewMode: cleanMode, updatedAt: now };
   }
 
   /** Stores an external worker conversation ID (e.g. agy conversation_id) keyed by workerId::workspace. */
