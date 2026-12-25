@@ -57,7 +57,7 @@ const TOOLS = [
   },
   {
     name: "wechat_reply",
-    description: "Send one text reply to the sender of a received Weixin message. For multiple parts, use the same messageId with distinct text and wait for each send to succeed before sending the next. Exact duplicate text for that message is not resent. Stop if the outcome is uncertain. This external send is subject to host authorization; the recipient is determined by messageId.",
+    description: "Send a text reply to the sender of a received Weixin message. Prefer sending your ENTIRE answer (up to 4000 chars) in a SINGLE wechat_reply call instead of manually splitting into (1/2)/(2/2) parts — the gateway automatically formats long Markdown replies into a crisp conclusion summary plus an interactive HTML reader page. Exact duplicate text for that message is not resent. Stop if the outcome is uncertain. This external send is subject to host authorization; the recipient is determined by messageId.",
     inputSchema: {
       type: "object", properties: {
         messageId: { type: "string", minLength: 1, maxLength: 256 },

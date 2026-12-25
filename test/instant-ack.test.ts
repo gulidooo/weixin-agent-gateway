@@ -62,7 +62,7 @@ test('instant ack: new owner message gets one ack to its own context, before the
   assert.equal((await h.call('/reply',{id:'m1',text:'正式结果'})).data.status,'sent');
   assert.equal((await h.call('/reply',{id:'m1',text:ACK})).data.status,'sent');
   assert.equal((await h.call('/reply',{id:'m1',text:ACK})).data.duplicateSuppressed,true);
-  assert.deepEqual(h.sent.map(s=>s.text),[ACK,'正式结果',ACK]);
+  assert.deepEqual(h.sent.map(s=>s.text),[ACK,'正式结果\n\n— grok · 云端',`${ACK}\n\n— grok · 云端`]);
  }finally{await h.mf.dispose();}
 });
 

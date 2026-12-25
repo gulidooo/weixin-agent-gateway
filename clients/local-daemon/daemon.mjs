@@ -5,6 +5,7 @@
 // cleans Markdown + redacts secrets before replying, and supports 30s progress hints & `stop` cancellation.
 //
 // Zero external dependencies. Requires Node.js >= 22.
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -190,10 +191,43 @@ async function main() {
   }, config.readinessRefreshMs);
   readinessTimer.unref();
 
+  let lastDarkWakeCheckAt = 0;
+  let lastDarkWakeResult = false;
+  const isMacDarkWake = () => {
+    if (process.platform !== 'darwin') return false;
+    const now = Date.now();
+    if (now - lastDarkWakeCheckAt < 3000) return lastDarkWakeResult;
+    lastDarkWakeCheckAt = now;
+    try {
+      const out = execFileSync('/usr/bin/pmset', ['-g', 'powerstate', 'IOPMrootDomain'], {
+        timeout: 600,
+        encoding: 'utf8',
+      });
+      const match = /IOPMrootDomain\s+(\d+)/.exec(out);
+      if (match) {
+        const currentState = Number(match[1]);
+        // State 4 = full wake (ON, including clamshell with external monitor); <4 = DarkWake / Sleep.
+        lastDarkWakeResult = Number.isFinite(currentState) && currentState < 4;
+        return lastDarkWakeResult;
+      }
+    } catch {
+      // Fail open if pmset is unavailable.
+    }
+    lastDarkWakeResult = false;
+    return false;
+  };
+
+  const sleepAbortedControllers = new WeakSet();
+  let connectTimer = null;
+
   const clearTimers = () => {
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
+    }
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
     }
   };
 
@@ -211,6 +245,25 @@ async function main() {
     reconnectDelayMs = Math.min(30_000, reconnectDelayMs * 2);
   };
 
+  /**
+   * Immediately detaches a dead/half-open WebSocket and schedules reconnect without waiting
+   * for a TCP close handshake that may never fire after macOS sleep.
+   */
+  const forceReconnect = (reason, code = 4001) => {
+    const old = ws;
+    ws = null;
+    clearTimers();
+    if (old) {
+      try {
+        old.close(code, reason);
+      } catch {
+        // ignore
+      }
+    }
+    reconnectDelayMs = 1000;
+    scheduleReconnect(reason);
+  };
+
   const startHeartbeat = () => {
     clearTimers();
     lastPongAt = Date.now();
@@ -219,40 +272,43 @@ async function main() {
       const silentMs = Date.now() - lastPongAt;
       if (silentMs > heartbeatIntervalMs * 2.5) {
         log('WARN', 'Heartbeat pong timeout — forcing reconnect', { silentMs });
-        try {
-          ws.close(4001, 'pong_timeout');
-        } catch {
-          // ignore
-        }
+        forceReconnect('pong_timeout', 4001);
         return;
       }
       sendFrame({ type: 'ping', ts: Date.now() });
     }, heartbeatIntervalMs);
   };
 
-  // Sleep/wake detector: if the Mac slept and jumped clock by >15s, immediately probe the socket.
+  // Sleep/wake detector: if the Mac slept and jumped clock by >15s, immediately probe the socket,
+  // and if it slept for >45s mid-task, abort frozen turns so the gateway fails over cleanly.
   const watchdog = setInterval(() => {
     const now = Date.now();
     const gap = now - lastWatchdogTick;
     lastWatchdogTick = now;
     if (gap > 15_000) {
       log('INFO', 'Clock jump detected (possible Mac wake from sleep), probing connection', { gapMs: gap });
+      if (gap > 45_000 && activeControllers.size > 0) {
+        log('WARN', 'Mac slept during active turn(s) — aborting frozen execution', {
+          gapMs: gap,
+          activeSessions: activeControllers.size,
+        });
+        for (const controller of activeControllers.values()) {
+          sleepAbortedControllers.add(controller);
+          controller.abort();
+        }
+      }
       if (ws && ws.readyState === WebSocket.OPEN) {
         const probeSentAt = now;
+        const probedSocket = ws;
         sendFrame({ type: 'ping', ts: probeSentAt });
         setTimeout(() => {
-          if (lastPongAt < probeSentAt && ws && ws.readyState === WebSocket.OPEN) {
+          if (ws === probedSocket && lastPongAt < probeSentAt) {
             log('WARN', 'Post-wake probe failed, forcing reconnect');
-            try {
-              ws.close(4002, 'wake_probe_failed');
-            } catch {
-              // ignore
-            }
+            forceReconnect('wake_probe_failed', 4002);
           }
-        }, 5000);
+        }, 4000);
       } else {
-        reconnectDelayMs = 1000;
-        scheduleReconnect('wake_from_sleep');
+        forceReconnect('wake_from_sleep', 4002);
       }
     }
   }, 5000);
@@ -277,6 +333,12 @@ async function main() {
 
     if (!deliveryId || !messageId) {
       log('WARN', 'Malformed dispatch frame ignored');
+      return;
+    }
+
+    if (isMacDarkWake()) {
+      log('WARN', 'Rejecting dispatch because Mac is in lid-closed DarkWake/sleep', { messageId });
+      sendFrame({ type: 'nack', deliveryId, messageId, reason: 'mac_sleeping_darkwake' });
       return;
     }
 
@@ -438,8 +500,20 @@ async function main() {
         }
 
         if (outcome.cancelled) {
-          log('INFO', 'Turn was cancelled by user', { messageId, sessionId });
-          sendFrame({ type: 'result', deliveryId, sessionId, messageId, ok: false, error: 'cancelled' });
+          const slept = sleepAbortedControllers.has(controller);
+          log(slept ? 'WARN' : 'INFO', slept ? 'Turn aborted due to Mac sleep' : 'Turn was cancelled by user', {
+            messageId,
+            sessionId,
+          });
+          sendFrame({
+            type: 'result',
+            deliveryId,
+            sessionId,
+            messageId,
+            ok: false,
+            repliedViaMcp: false,
+            error: slept ? 'mac_slept' : 'cancelled',
+          });
           return;
         }
 
@@ -621,9 +695,20 @@ async function main() {
       },
     });
     ws = socket;
+    if (connectTimer) clearTimeout(connectTimer);
+    connectTimer = setTimeout(() => {
+      if (ws === socket && socket.readyState === WebSocket.CONNECTING) {
+        log('WARN', 'WebSocket connect handshake timed out — forcing reconnect');
+        forceReconnect('connect_timeout', 4003);
+      }
+    }, 12_000);
 
     socket.addEventListener('open', () => {
       if (ws !== socket) return;
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
       reconnectDelayMs = 1000;
       lastPongAt = Date.now();
       log('INFO', 'WebSocket connected');

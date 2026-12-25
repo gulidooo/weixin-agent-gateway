@@ -499,8 +499,20 @@ export function analyzeReplyPresentation(markdown, viewMode = 'auto', readerThre
   return { mode, plainText, plainLen, hasTable, hasCodeBlock, shouldUseReader };
 }
 
+function isOrphanHeadingLine(line) {
+  const t = String(line ?? '').trim();
+  if (!t) return true;
+  if (/^【[^】]{1,48}】$/.test(t)) return true;
+  if (/^#{1,6}\s+/.test(t)) return true;
+  if (/^(?:[一二三四五六七八九十百]+|\d+)[、.．)）]\s*\S{1,36}$/.test(t) && !/[。！？!?；;，,：:]/.test(t.slice(0, -1))) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Extracts a crisp 4-5 line conclusion-first plain-text summary paired with the interactive HTML reader link.
+ * Strips any trailing orphaned section headings so previews never end on an empty title.
  */
 export function buildWeChatSummary(markdown, maxChars = 260, maxLines = 5) {
   const clean = formatForWeChat(markdown);
@@ -518,6 +530,9 @@ export function buildWeChatSummary(markdown, maxChars = 260, maxLines = 5) {
     const clipped = line.length > remaining ? line.slice(0, remaining - 1) + '…' : line;
     picked.push(clipped);
     total += clipped.length + 1;
+  }
+  while (picked.length > 1 && isOrphanHeadingLine(picked[picked.length - 1])) {
+    picked.pop();
   }
   return picked.join('\n');
 }

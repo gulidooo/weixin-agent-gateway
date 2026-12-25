@@ -449,3 +449,169 @@ test('End-to-end: gateway unified Grok reader, reader quick actions, colored dif
     await mf.dispose();
   }
 });
+
+test('In-flight Mac disconnect fails over immediately to Grok, stamps failover footer, and merges multi-part Grok replies into ONE reader page', { timeout: 25000 }, async () => {
+  const sentTexts: string[] = [];
+  const grokDeliveries: unknown[] = [];
+  let inboundIdx = 0;
+  const inboundQueue = [
+    {
+      message_id: 9101,
+      from_user_id: 'owner-1',
+      message_type: 1,
+      context_token: 'ctx-9101',
+      item_list: [{ type: 1, text_item: { text: '分析一下腾讯技术面' } }],
+    },
+  ];
+
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await prodBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: {
+        BRIDGE_TOKEN: TOKEN,
+        AGENT_TOKEN: AGENT_TOK,
+        APP_ORIGIN: ORIGIN,
+        GROK_DEBOUNCE_MS: '0',
+        GROK_WEBHOOK_URL: 'https://grok.example.test/webhook',
+        GROK_WEBHOOK_SECRET: 'grok-secret-0123456789abcdef',
+      },
+      durableObjects: { ACCOUNTS: { className: 'WeixinAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const u = new URL(request.url);
+        if (u.hostname === 'grok.example.test') {
+          grokDeliveries.push(JSON.parse(await request.text()));
+          return new Response('ok');
+        }
+        if (u.pathname.endsWith('/get_bot_qrcode')) {
+          return Response.json({ qrcode: 'qr-1', qrcode_img_content: 'https://weixin.example/qr' });
+        }
+        if (u.pathname.endsWith('/get_qrcode_status')) {
+          return Response.json({
+            status: 'confirmed',
+            bot_token: 'mock-bot-token',
+            ilink_bot_id: 'bot-1',
+            baseurl: 'https://ilinkai.weixin.qq.com',
+            ilink_user_id: 'owner-1',
+          });
+        }
+        if (u.pathname.endsWith('/getconfig')) return Response.json({ ret: 0, typing_ticket: 'ticket-1' });
+        if (u.pathname.endsWith('/sendtyping')) return Response.json({ ret: 0 });
+        if (u.pathname.endsWith('/getupdates')) {
+          const msg = inboundQueue[inboundIdx];
+          if (msg) {
+            inboundIdx++;
+            return Response.json({ ret: 0, get_updates_buf: 'c-' + inboundIdx, msgs: [msg] });
+          }
+          return Response.json({ ret: 0, get_updates_buf: 'c-end', msgs: [] });
+        }
+        if (u.pathname.endsWith('/sendmessage')) {
+          const parsed = (await request.json()) as any;
+          sentTexts.push(parsed?.msg?.item_list?.[0]?.text_item?.text ?? '');
+          return Response.json({ ret: 0 });
+        }
+        throw new Error('Unexpected outbound: ' + request.url);
+      },
+    }),
+  );
+
+  try {
+    const authHeaders = { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' };
+    const agentHeaders = { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+
+    // Connect Mac A BEFORE login/inbound so default route picks 'agy' and dispatches 9101 to Mac A
+    const wsRes = await mf.dispatchFetch(
+      `${ORIGIN}/ws/agent?workerId=mac-a-agy&runtime=agy&priority=100&label=MacBook-Pro&ready=1`,
+      { headers: { Authorization: 'Bearer ' + AGENT_TOK, Upgrade: 'websocket' } },
+    );
+    assert.equal(wsRes.status, 101);
+    const ws = wsRes.webSocket!;
+    ws.accept();
+    let gotDispatch = false;
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+      if (msg.type === 'dispatch' && typeof msg.deliveryId === 'string') {
+        gotDispatch = true;
+        ws.send(JSON.stringify({ type: 'ack', deliveryId: msg.deliveryId }));
+      }
+    });
+
+    // Bind owner -> alarm polls 9101 -> dispatches to Mac A
+    await mf.dispatchFetch(ORIGIN + '/api/login/start', { method: 'POST', headers: authHeaders });
+    await mf.dispatchFetch(ORIGIN + '/api/login/status', { method: 'POST', headers: authHeaders });
+    for (let i = 0; i < 30 && !gotDispatch; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(gotDispatch, true, 'Mac A should receive and ACK the initial dispatch');
+
+    // Simulate Mac A lid-closed disconnect mid-task (before replying!)
+    ws.close(4001, 'lid_closed');
+
+    // Wait briefly for in-flight failover to deliver to Grok webhook automatically!
+    for (let i = 0; i < 30 && grokDeliveries.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(grokDeliveries.length, 1, 'disconnect mid-task must immediately fail over to Grok');
+    assert.ok(sentTexts.some((t) => t.includes('已自动转由 grok 处理')), 'owner must be notified of failover');
+
+    // Now Grok replies in TWO parts (Part 1 + Part 2) for messageId 9101:
+    const part1 = [
+      '截至 12 月 24 日收盘，腾讯控股报 359.00 港元，略高于持仓成本。',
+      '一、一句话定性',
+      '中长期空头未改，底部缩量筑底后首次放量试探箱体上沿。',
+      '日线短周期转强，上方 365 到 400 港元压力密集。',
+      '二、均线系统（趋势位置）',
+      '现价已站上 MA5、MA10 和 MA20，但 MA60/120/250 仍在上方呈空头排列。',
+      '三、动量指标',
+      '日线 RSI6=66.3 偏热，周线 RSI14=39.5 待修复。' + '补充技术面细节分析。'.repeat(6),
+    ].join('\n');
+
+    const part2 = [
+      '（2/2）',
+      '四、波动率与筹码结构',
+      '日线布林上轨 360.8，60 日最大筹码峰在 340 到 350 港元。',
+      '五、关键区间与操作参考',
+      '不建议直接追高，回踩 348 到 352 港元缩量企稳再考虑接回。' + '补充风控建议与仓位控制。'.repeat(6),
+    ].join('\n');
+
+    const r1 = await mf.dispatchFetch(ORIGIN + '/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'wechat_reply', arguments: { messageId: '9101', text: part1 } } }),
+    });
+    assert.equal(r1.status, 200);
+
+    const r2 = await mf.dispatchFetch(ORIGIN + '/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'wechat_reply', arguments: { messageId: '9101', text: part2 } } }),
+    });
+    assert.equal(r2.status, 200);
+
+    const bubble1 = sentTexts[sentTexts.length - 2]!;
+    const bubble2 = sentTexts[sentTexts.length - 1]!;
+
+    // Bubble 1: no orphaned trailing heading '二、均线系统', has failover Grok footer, has /r/<token>
+    assert.doesNotMatch(bubble1, /二、均线系统/);
+    assert.match(bubble1, /— grok · 云端（本地 agy 离线自动接管）/);
+    const m1 = /\/r\/([A-Za-z0-9_-]{32,64})/.exec(bubble1);
+    const m2 = /\/r\/([A-Za-z0-9_-]{32,64})/.exec(bubble2);
+    assert.ok(m1 && m2, 'both bubbles must point to a reader link');
+    assert.equal(m2![1], m1![1], 'Part 2 must merge into the EXACT SAME reader doc token instead of creating a second link!');
+    assert.match(bubble2, /已合并至同一完整排版页/);
+    assert.match(bubble2, /— grok · 云端（本地 agy 离线自动接管）/);
+
+    // Verify the single merged reader HTML page contains ALL sections (一 through 五)!
+    const mergedPage = await mf.dispatchFetch(`${ORIGIN}/r/${m1![1]}`);
+    assert.equal(mergedPage.status, 200);
+    const mergedHtml = await mergedPage.text();
+    assert.match(mergedHtml, /一、一句话定性/);
+    assert.match(mergedHtml, /三、动量指标/);
+    assert.match(mergedHtml, /四、波动率与筹码结构/);
+    assert.match(mergedHtml, /五、关键区间与操作参考/);
+  } finally {
+    await mf.dispose();
+  }
+});
