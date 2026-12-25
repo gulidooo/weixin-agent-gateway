@@ -474,3 +474,95 @@ test('WS_OFFLINE_FALLBACK=queue holds messages offline and flushes immediately w
     await mf.dispose();
   }
 });
+
+test('readiness probe skips unready Mac, dynamic models update /model, progress sends hint, and stop broadcasts cancel', { timeout: 20000 }, async () => {
+  let nextMsgs: unknown[] = [];
+  const wechatSent: string[] = [];
+
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await fixtureBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: {
+        GROK_DEBOUNCE_MS: '0',
+        GROK_WEBHOOK_URL: GROK_HOOK,
+        GROK_WEBHOOK_SECRET: GROK_SECRET,
+      },
+      durableObjects: { ACCOUNTS: { className: 'TestAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/getupdates')) {
+          const msgs = nextMsgs;
+          nextMsgs = [];
+          return Response.json({ msgs, get_updates_buf: 'cursor-r' });
+        }
+        if (url.pathname.endsWith('/sendmessage')) {
+          const body = (await request.json()) as any;
+          wechatSent.push(body?.msg?.item_list?.[0]?.text_item?.text ?? '');
+          return Response.json({ ret: 0 });
+        }
+        throw new Error('Unexpected outbound: ' + request.url);
+      },
+    }),
+  );
+
+  const call = async (path: string) => {
+    const r = await mf.dispatchFetch('https://fixture.test' + path);
+    return { status: r.status, data: (await r.json()) as any };
+  };
+
+  try {
+    await call('/seed');
+    // Connect Mac A (priority 100, NOT logged in) and Mac B (priority 50, READY with dynamic models)
+    const macA = await connectWorker(mf, {
+      headers: { 'X-Worker-Id': 'mac-a-agy', 'X-Worker-Runtime': 'agy', 'X-Worker-Priority': '100', 'X-Worker-Label': 'Mac-A' },
+    });
+    const macB = await connectWorker(mf, {
+      headers: { 'X-Worker-Id': 'mac-b-agy', 'X-Worker-Runtime': 'agy', 'X-Worker-Priority': '50', 'X-Worker-Label': 'Mac-B' },
+    });
+    macA.send({ type: 'capabilities', ready: false, reason: '未登录 agy', models: [] });
+    macB.send({
+      type: 'capabilities',
+      ready: true,
+      reason: '',
+      models: [
+        { id: 'gemini-5-preview', label: 'Gemini 5 Preview' },
+        { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // /nodes shows Mac-A as unready and /model shows Mac-B's dynamically reported models!
+    nextMsgs = [textMsg('c-nodes', 'nodes'), textMsg('c-route', 'route 2'), textMsg('c-model', 'model')];
+    await call('/poll');
+    assert.ok(wechatSent.some((t) => t.includes('未就绪(未登录 agy)')));
+    assert.ok(wechatSent.some((t) => t.includes('1. Gemini 5 Preview (gemini-5-preview)')));
+
+    // Even though route 2 picked mac-a-agy (higher priority), mac-a is unready -> automatically dispatches to mac-b!
+    nextMsgs = [textMsg('m-skip-unready', '测试跳过未登录节点')];
+    await call('/poll');
+    const bDispatch = await macB.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-skip-unready');
+    assert.equal(bDispatch.event.text, '测试跳过未登录节点');
+    assert.equal(macA.received.filter((m) => m.type === 'dispatch').length, 0);
+
+    // Progress frame delivers hint without marking message sent (stays pending for final reply)
+    macB.send({ type: 'progress', deliveryId: bDispatch.deliveryId, messageId: 'm-skip-unready', text: '仍在处理中（已用时 30s）' });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(wechatSent.some((t) => t.includes('仍在处理中（已用时 30s）')));
+    assert.equal((await call('/receive')).data.messages.some((m: any) => m.messageId === 'm-skip-unready'), true);
+
+    // stop command broadcasts cancel frame to online workers
+    nextMsgs = [textMsg('c-stop', 'stop')];
+    await call('/poll');
+    const cancelFrame = await macB.waitFor((m) => m.type === 'cancel');
+    assert.equal(cancelFrame.sessionId, 'default');
+    assert.ok(wechatSent.some((t) => t.includes('发送中断信号')));
+
+    macA.close();
+    macB.close();
+  } finally {
+    await mf.dispose();
+  }
+});

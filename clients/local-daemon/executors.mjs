@@ -1,4 +1,5 @@
-// Pluggable local executors (agy CLI & orca CLI), MCP fallback client, and state persistence
+// Pluggable local executors (agy CLI & orca CLI), readiness & dynamic model discovery,
+// cross-device context injection, MCP fallback client, and state persistence
 // for the Weixin Agent Gateway reverse-WebSocket Mac daemon.
 // Zero external dependencies — requires Node.js >= 22.
 import { spawn } from 'node:child_process';
@@ -63,7 +64,116 @@ export class LocalStateStore {
   }
 }
 
-export function buildAgentPrompt(event, workerLabel) {
+/**
+ * Parses `agy models` stdout (stripping ANSI/CR spinner frames) into [{ id, label }].
+ */
+export function parseAgyModelsOutput(stdout) {
+  const cleaned = String(stdout ?? '')
+    .replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '')
+    .replace(/[^\n]*\r/g, '');
+  const models = [];
+  const seen = new Set();
+  for (const rawLine of cleaned.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('Fetching') || line.startsWith('Error:') || line.startsWith('Available')) continue;
+    const match = /^([a-z0-9][a-z0-9._-]{2,79})\s{2,}(.+)$/.exec(line);
+    if (!match) continue;
+    const id = match[1].trim();
+    const label = match[2].trim();
+    if (seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    models.push({ id, label });
+  }
+  return models;
+}
+
+/**
+ * Probes local agy CLI readiness (signed-in status + live model catalog).
+ */
+export async function probeAgyReadiness(config, runner = spawnCommand) {
+  const res = await runner(config.agyBin, ['models'], {
+    cwd: config.workdir,
+    timeoutMs: 20_000,
+  });
+  const combined = `${res.stdout}\n${res.stderr}`;
+  if (/please sign in|not logged in|unauthenticated/i.test(combined)) {
+    return { ready: false, reason: '未登录 agy', models: [] };
+  }
+  const models = parseAgyModelsOutput(res.stdout);
+  if (res.exitCode === 0 && models.length > 0) {
+    return { ready: true, reason: '', models };
+  }
+  if (res.timedOut) {
+    return { ready: false, reason: 'agy 探活超时', models: [] };
+  }
+  if (res.exitCode !== 0) {
+    return { ready: false, reason: `agy 不可用(exit ${res.exitCode})`, models: [] };
+  }
+  return { ready: true, reason: '', models };
+}
+
+/**
+ * Builds a compact cross-device context snapshot when handing off from Grok Bot or another Mac.
+ */
+export function formatCrossDeviceContext(ctxData, currentMessageId) {
+  if (!ctxData || typeof ctxData !== 'object') return '';
+  const summary = typeof ctxData.session?.summary === 'string' ? ctxData.session.summary.trim() : '';
+  const rawEntries = Array.isArray(ctxData.entries) ? ctxData.entries : [];
+  const prior = rawEntries
+    .filter((e) => e && typeof e.content === 'string' && e.message_id !== currentMessageId)
+    .slice(-6);
+
+  if (!summary && prior.length === 0) return '';
+
+  const parts = ['[Cross-Device Context Snapshot (synced from Weixin Gateway DO)]'];
+  if (summary) {
+    parts.push('Rolling summary:');
+    parts.push(summary.slice(0, 2400));
+  }
+  if (prior.length > 0) {
+    parts.push('Recent turns:');
+    let budget = 2600;
+    for (const e of prior) {
+      const role = e.role === 'assistant' ? 'Assistant' : 'User';
+      const content = e.content.trim().slice(0, 600);
+      const line = `- ${role}: ${content}`;
+      if (line.length > budget) break;
+      parts.push(line);
+      budget -= line.length;
+    }
+  }
+  return parts.join('\n');
+}
+
+export async function maybeFetchCrossDeviceContext(
+  gatewayUrl,
+  token,
+  sessionId,
+  currentMessageId,
+  sessionState,
+  fetcher = fetch,
+) {
+  try {
+    const ctxData = await callGatewayMcpTool(
+      gatewayUrl,
+      token,
+      'ctx_get',
+      { session_id: sessionId, limit: 8 },
+      fetcher,
+    );
+    const gatewayCount = Number(ctxData?.session?.messageCount ?? 0);
+    const localCount = Number(sessionState?.lastGatewayMessageCount ?? 0);
+    const hasLocalConv = Boolean(sessionState?.agyConversationId || sessionState?.orcaSessionId);
+    // Inject snapshot when this Mac has no local conversation yet OR other devices/Grok ran turns in between.
+    const needsInjection = !hasLocalConv || gatewayCount > localCount + 1;
+    const contextBlock = needsInjection ? formatCrossDeviceContext(ctxData, currentMessageId) : '';
+    return { contextBlock, gatewayCount };
+  } catch {
+    return { contextBlock: '', gatewayCount: Number(sessionState?.lastGatewayMessageCount ?? 0) };
+  }
+}
+
+export function buildAgentPrompt(event, workerLabel, crossDeviceContext = '') {
   const sessionId = event.sessionId || 'default';
   const sessionName = event.sessionName || 'default';
   const attachmentsSummary =
@@ -71,7 +181,7 @@ export function buildAgentPrompt(event, workerLabel) {
       ? JSON.stringify(event.attachments)
       : 'none';
 
-  return [
+  const sections = [
     `[Weixin Gateway Inbound Event | local node: ${workerLabel}]`,
     `messageId: ${event.messageId}`,
     `sessionId: ${sessionId} (${sessionName})`,
@@ -80,12 +190,17 @@ export function buildAgentPrompt(event, workerLabel) {
     '',
     'Instructions:',
     '1. Reply directly in your final response text using concise, mobile-friendly plain text (avoid raw Markdown tables or heavy formatting). The local daemon automatically chunks and delivers your text response to WeChat — do NOT call MCP wechat_reply for text replies.',
-    `2. If you need prior cross-device conversation history for this session, call MCP tool ctx_get(session_id="${sessionId}") or ctx_search.`,
-    '3. If attachments are present, call MCP tool wechat_get_attachment(messageId, index) to inspect them.',
-    '',
-    'User message:',
-    event.text || '',
-  ].join('\n');
+    `2. If you need deeper or older cross-device history beyond any snapshot below, call MCP tool ctx_get(session_id="${sessionId}") or ctx_search.`,
+    '3. If inbound attachments are present, call MCP tool wechat_get_attachment(messageId, index) to inspect them.',
+    `4. When your task produces a chart, screenshot, diagram (PNG/JPEG <=4 MiB) or downloadable report file (<=2 MiB), proactively send it to WeChat using MCP tool wechat_reply_image(messageId="${event.messageId}", imageBase64=...) or wechat_reply_file(messageId="${event.messageId}", fileName=..., fileBase64=...), and still include a brief plain-text summary in your final response.`,
+  ];
+
+  if (crossDeviceContext) {
+    sections.push('', crossDeviceContext);
+  }
+
+  sections.push('', 'User message:', event.text || '');
+  return sections.join('\n');
 }
 
 /**
@@ -200,8 +315,13 @@ export async function sendFallbackWeChatReply(gatewayUrl, token, messageId, text
   return chunks.length;
 }
 
-export function spawnCommand(bin, args, { cwd, timeoutMs, env } = {}) {
+export function spawnCommand(bin, args, { cwd, timeoutMs, env, signal } = {}) {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ exitCode: -1, stdout: '', stderr: 'cancelled', timedOut: false, cancelled: true });
+      return;
+    }
+
     const child = spawn(bin, args, {
       cwd,
       env: env ?? process.env,
@@ -210,15 +330,41 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env } = {}) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let cancelled = false;
+
+    const killChild = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }, 2000).unref();
+    };
+
+    const onAbort = () => {
+      cancelled = true;
+      killChild();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     const timer =
       timeoutMs && timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
-            child.kill('SIGTERM');
-            setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+            killChild();
           }, timeoutMs)
         : null;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
 
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString('utf8');
@@ -227,12 +373,12 @@ export function spawnCommand(bin, args, { cwd, timeoutMs, env } = {}) {
       stderr += chunk.toString('utf8');
     });
     child.on('error', (err) => {
-      if (timer) clearTimeout(timer);
-      resolve({ exitCode: -1, stdout, stderr: stderr + '\n' + err.message, timedOut });
+      cleanup();
+      resolve({ exitCode: -1, stdout, stderr: stderr + '\n' + err.message, timedOut, cancelled });
     });
     child.on('close', (code) => {
-      if (timer) clearTimeout(timer);
-      resolve({ exitCode: code ?? -1, stdout, stderr, timedOut });
+      cleanup();
+      resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, cancelled });
     });
   });
 }
@@ -249,8 +395,14 @@ const AGY_SESSION_MCP_SETTINGS = JSON.stringify({
   },
 });
 
-export async function runAgyTurn(event, sessionState, config, runner = spawnCommand) {
-  const prompt = buildAgentPrompt(event, config.workerLabel);
+export async function runAgyTurn(
+  event,
+  sessionState,
+  config,
+  runner = spawnCommand,
+  opts = {},
+) {
+  const prompt = buildAgentPrompt(event, config.workerLabel, opts.crossDeviceContext || '');
   const effectiveModel = (event.model || config.agyModel || '').trim();
   const buildArgs = (conversationId) => {
     const args = ['-p', prompt, '--output-format', 'json', '--settings', AGY_SESSION_MCP_SETTINGS];
@@ -264,40 +416,59 @@ export async function runAgyTurn(event, sessionState, config, runner = spawnComm
   let res = await runner(config.agyBin, buildArgs(sessionState.agyConversationId || ''), {
     cwd: config.workdir,
     timeoutMs: config.timeoutMs,
+    signal: opts.signal,
   });
   let parsed = parseAgyJsonOutput(res.stdout);
 
   // If resuming a previous conversation fails (or produced an empty response after an error), retry fresh once.
-  if (sessionState.agyConversationId && (!parsed.ok || res.exitCode !== 0 || !parsed.response.trim()) && !res.timedOut) {
+  if (
+    sessionState.agyConversationId &&
+    (!parsed.ok || res.exitCode !== 0 || !parsed.response.trim()) &&
+    !res.timedOut &&
+    !res.cancelled
+  ) {
     res = await runner(config.agyBin, buildArgs(''), {
       cwd: config.workdir,
       timeoutMs: config.timeoutMs,
+      signal: opts.signal,
     });
     parsed = parseAgyJsonOutput(res.stdout);
   }
 
   return {
-    ok: !res.timedOut && res.exitCode === 0 && parsed.ok,
-    timedOut: res.timedOut,
+    ok: !res.timedOut && !res.cancelled && res.exitCode === 0 && parsed.ok,
+    timedOut: Boolean(res.timedOut),
+    cancelled: Boolean(res.cancelled),
     conversationId: parsed.conversationId || sessionState.agyConversationId || '',
     responseText: parsed.response,
-    error: res.timedOut
-      ? `agy execution timed out after ${Math.round(config.timeoutMs / 1000)}s`
-      : parsed.error || (res.exitCode !== 0 ? res.stderr.trim() || `agy exited with code ${res.exitCode}` : ''),
+    error: res.cancelled
+      ? 'cancelled'
+      : res.timedOut
+        ? `agy execution timed out after ${Math.round(config.timeoutMs / 1000)}s`
+        : parsed.error || (res.exitCode !== 0 ? res.stderr.trim() || `agy exited with code ${res.exitCode}` : ''),
   };
 }
 
-export async function runOrcaTurn(event, sessionState, config, runner = spawnCommand) {
-  const prompt = buildAgentPrompt(event, config.workerLabel);
+export async function runOrcaTurn(
+  event,
+  sessionState,
+  config,
+  runner = spawnCommand,
+  opts = {},
+) {
+  const prompt = buildAgentPrompt(event, config.workerLabel, opts.crossDeviceContext || '');
   let orcaSessionId = sessionState.orcaSessionId || '';
 
   if (orcaSessionId) {
     const sendRes = await runner(config.orcaBin, ['agent', 'send', '--session', orcaSessionId, '--text', prompt, '--json'], {
       cwd: config.workdir,
       timeoutMs: 30_000,
+      signal: opts.signal,
     });
+    if (sendRes.cancelled) {
+      return { ok: false, timedOut: false, cancelled: true, orcaSessionId, responseText: '', error: 'cancelled' };
+    }
     if (sendRes.exitCode !== 0) {
-      // Session no longer exists; fall through to launch a fresh one.
       orcaSessionId = '';
     }
   }
@@ -317,14 +488,16 @@ export async function runOrcaTurn(event, sessionState, config, runner = spawnCom
     const launchRes = await runner(config.orcaBin, launchArgs, {
       cwd: config.workdir,
       timeoutMs: 45_000,
+      signal: opts.signal,
     });
-    if (launchRes.exitCode !== 0) {
+    if (launchRes.cancelled || launchRes.exitCode !== 0) {
       return {
         ok: false,
-        timedOut: launchRes.timedOut,
+        timedOut: Boolean(launchRes.timedOut),
+        cancelled: Boolean(launchRes.cancelled),
         orcaSessionId: '',
         responseText: '',
-        error: launchRes.stderr.trim() || `orca agent launch exited with code ${launchRes.exitCode}`,
+        error: launchRes.cancelled ? 'cancelled' : launchRes.stderr.trim() || `orca agent launch exited with code ${launchRes.exitCode}`,
       };
     }
     try {
@@ -337,14 +510,18 @@ export async function runOrcaTurn(event, sessionState, config, runner = spawnCom
   }
 
   if (orcaSessionId) {
-    await runner(
+    const waitRes = await runner(
       config.orcaBin,
       ['agent', 'wait', '--session', orcaSessionId, '--timeout-ms', String(config.timeoutMs), '--json'],
-      { cwd: config.workdir, timeoutMs: config.timeoutMs + 10_000 },
+      { cwd: config.workdir, timeoutMs: config.timeoutMs + 10_000, signal: opts.signal },
     );
+    if (waitRes.cancelled) {
+      return { ok: false, timedOut: false, cancelled: true, orcaSessionId, responseText: '', error: 'cancelled' };
+    }
     const readRes = await runner(config.orcaBin, ['agent', 'read', '--session', orcaSessionId, '--json'], {
       cwd: config.workdir,
       timeoutMs: 15_000,
+      signal: opts.signal,
     });
     let responseText = '';
     try {
@@ -356,7 +533,8 @@ export async function runOrcaTurn(event, sessionState, config, runner = spawnCom
     }
     return {
       ok: readRes.exitCode === 0,
-      timedOut: readRes.timedOut,
+      timedOut: Boolean(readRes.timedOut),
+      cancelled: Boolean(readRes.cancelled),
       orcaSessionId,
       responseText: String(responseText ?? '').trim(),
       error: readRes.exitCode === 0 ? '' : readRes.stderr.trim(),
@@ -366,6 +544,7 @@ export async function runOrcaTurn(event, sessionState, config, runner = spawnCom
   return {
     ok: false,
     timedOut: false,
+    cancelled: false,
     orcaSessionId: '',
     responseText: '',
     error: 'failed to resolve Orca agent sessionId',

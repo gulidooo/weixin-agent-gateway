@@ -76,6 +76,8 @@ export class WeixinAccount extends DurableObject<Env> {
   const res=this.wsPool().handleMessage(ws,message);
   if(res.kind==='result'){
    this.ctx.waitUntil(this.ctx.storage.put('lastWsResult',{at:new Date().toISOString(),workerId:res.workerId??null,messageId:res.messageId??null,ok:res.ok??false,repliedViaMcp:res.repliedViaMcp??false,error:res.error??null}).catch(()=>{}));
+  }else if(res.kind==='progress'&&res.messageId&&res.progressText){
+   this.ctx.waitUntil(this.sendProgressNotice(res.messageId,res.progressText));
   }
  }
  webSocketClose(ws:WebSocket) { this.wsPool().handleClose(ws); }
@@ -286,7 +288,8 @@ export class WeixinAccount extends DurableObject<Env> {
        if(insertedCmd.length){
         batch.inserted++;
         const {availableTargets,routeAliases,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
-        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,routeAliases,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,now});
+        const availableModels=this.wsPool().getAvailableModels('agy',now);
+        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,routeAliases,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,onCancel:(sid)=>this.wsPool().cancelSession(sid,now),now});
         this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
         if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
        }else batch.duplicates++;
@@ -366,6 +369,16 @@ export class WeixinAccount extends DurableObject<Env> {
   if(target.sender!==b.owner)return;
   await new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS})
    .sendText({toUserId:target.sender,text:target.text,contextToken:target.context,clientId:'cmd-'+crypto.randomUUID()});
+ }
+ private async sendProgressNotice(messageId:string,text:string) {
+  try{
+   const b=await this.ctx.storage.get<Binding>('binding');
+   if(!b)return;
+   const row=this.ctx.storage.sql.exec<{sender:string;context:string;state:string}>('SELECT sender,context,state FROM messages WHERE id=?',messageId).toArray()[0];
+   if(!row||row.sender!==b.owner||!row.context||row.state!=='pending')return;
+   await new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS})
+    .sendText({toUserId:row.sender,text,contextToken:row.context,clientId:'prog-'+crypto.randomUUID()});
+  }catch{/* Best-effort progress notice must never disrupt message state or context. */}
  }
  private async sendOfflineNotice(b:Binding,messageId:string,text:string) {
   try{

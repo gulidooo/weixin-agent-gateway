@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Weixin Agent Gateway — Local Mac Reverse-WebSocket Daemon (agy / orca)
-// Connects outbound to wss://<gateway>/ws/agent with Bearer BRIDGE_TOKEN,
-// maintains heartbeat & sleep/wake recovery, executes agy/orca turns serially per session,
-// and ensures a guaranteed fallback WeChat reply via /mcp if the agent did not call wechat_reply.
+// Connects outbound to wss://<gateway>/ws/agent with Bearer AGENT_TOKEN/BRIDGE_TOKEN,
+// probes real runtime readiness & dynamic models, maintains heartbeat & sleep/wake recovery,
+// auto-injects cross-device context on handoff, sends 30s progress hints, supports `stop` cancellation,
+// and delivers plain-text replies via gateway /mcp.
 //
 // Zero external dependencies. Requires Node.js >= 22.
 import os from 'node:os';
@@ -10,6 +11,8 @@ import path from 'node:path';
 import {
   LocalStateStore,
   isMessageStillPending,
+  maybeFetchCrossDeviceContext,
+  probeAgyReadiness,
   runAgyTurn,
   runOrcaTurn,
   sendFallbackWeChatReply,
@@ -65,6 +68,8 @@ function loadConfig() {
     orcaWorktree: (process.env.ORCA_WORKTREE || '').trim(),
     orcaModel: (process.env.ORCA_MODEL || '').trim(),
     timeoutMs: Math.max(30_000, Number(process.env.AGENT_TIMEOUT_MS || 240_000)),
+    progressHintMs: Math.max(0, Number(process.env.PROGRESS_HINT_MS || 30_000)),
+    readinessRefreshMs: Math.max(60_000, Number(process.env.READINESS_REFRESH_MS || 300_000)),
     fallbackReply: parseBool(process.env.FALLBACK_REPLY_ENABLED, true),
     stateFile:
       process.env.STATE_FILE ||
@@ -82,6 +87,7 @@ async function main() {
   const config = loadConfig();
   const state = new LocalStateStore(config.stateFile);
   const sessionQueues = new Map();
+  const activeControllers = new Map(); // sessionId -> AbortController
   let ws = null;
   let shuttingDown = false;
   let reconnectDelayMs = 1000;
@@ -90,6 +96,7 @@ async function main() {
   let heartbeatTimer = null;
   let reconnectTimer = null;
   let lastWatchdogTick = Date.now();
+  let capabilities = { ready: true, reason: '', models: [] };
 
   const sendFrame = (obj) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -102,6 +109,44 @@ async function main() {
     }
     return false;
   };
+
+  const publishCapabilities = () => {
+    sendFrame({
+      type: 'capabilities',
+      ready: capabilities.ready,
+      reason: capabilities.reason,
+      models: capabilities.models,
+    });
+  };
+
+  const refreshReadiness = async () => {
+    if (config.runtime !== 'agy') return;
+    try {
+      const next = await probeAgyReadiness(config);
+      const changed =
+        next.ready !== capabilities.ready ||
+        next.reason !== capabilities.reason ||
+        next.models.length !== capabilities.models.length;
+      capabilities = next;
+      log(next.ready ? 'INFO' : 'WARN', 'Readiness probe completed', {
+        ready: next.ready,
+        reason: next.reason || undefined,
+        modelCount: next.models.length,
+      });
+      if (changed || ws?.readyState === WebSocket.OPEN) {
+        publishCapabilities();
+      }
+    } catch (err) {
+      log('WARN', 'Readiness probe failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  // Initial readiness & model catalog check before opening WS so gateway immediately gets accurate readiness.
+  await refreshReadiness();
+  const readinessTimer = setInterval(() => {
+    void refreshReadiness();
+  }, config.readinessRefreshMs);
+  readinessTimer.unref();
 
   const clearTimers = () => {
     if (heartbeatTimer) {
@@ -171,6 +216,17 @@ async function main() {
   }, 5000);
   watchdog.unref();
 
+  const handleCancel = (frame) => {
+    const sessionId = typeof frame.sessionId === 'string' && frame.sessionId ? frame.sessionId : 'default';
+    const controller = activeControllers.get(sessionId);
+    if (controller) {
+      log('WARN', 'Cancelling active turn on user request', { sessionId });
+      controller.abort();
+    } else {
+      log('INFO', 'Cancel received but no active turn running for session', { sessionId });
+    }
+  };
+
   const handleDispatch = (frame) => {
     const deliveryId = frame.deliveryId;
     const event = frame.event;
@@ -179,6 +235,15 @@ async function main() {
 
     if (!deliveryId || !messageId) {
       log('WARN', 'Malformed dispatch frame ignored');
+      return;
+    }
+
+    if (!capabilities.ready) {
+      log('WARN', 'Rejecting dispatch because local runtime is not ready', {
+        messageId,
+        reason: capabilities.reason,
+      });
+      sendFrame({ type: 'nack', deliveryId, messageId, reason: capabilities.reason || 'not_ready' });
       return;
     }
 
@@ -200,48 +265,116 @@ async function main() {
           messageId,
           sessionId,
           runtime: config.runtime,
+          model: event.model || config.agyModel || 'default',
           textPreview: String(event.text || '').slice(0, 60),
         });
 
         const sessionState = state.getSession(sessionId);
+        const { contextBlock, gatewayCount } = await maybeFetchCrossDeviceContext(
+          config.gatewayUrl,
+          config.bridgeToken,
+          sessionId,
+          messageId,
+          sessionState,
+        );
+        if (contextBlock) {
+          log('INFO', 'Injected cross-device context snapshot', {
+            messageId,
+            sessionId,
+            chars: contextBlock.length,
+          });
+        }
+
+        const controller = new AbortController();
+        activeControllers.set(sessionId, controller);
+
+        const progressTimer =
+          config.progressHintMs > 0
+            ? setTimeout(() => {
+                if (!controller.signal.aborted) {
+                  const sec = Math.round(config.progressHintMs / 1000);
+                  sendFrame({
+                    type: 'progress',
+                    deliveryId,
+                    messageId,
+                    text: `仍在本地节点（${config.workerLabel}）处理中（已用时 ${sec}s），如需中断可发送 stop。`,
+                  });
+                }
+              }, config.progressHintMs)
+            : null;
+
         let outcome;
-        if (config.runtime === 'orca') {
-          outcome = await runOrcaTurn(event, sessionState, config);
-          if (outcome.orcaSessionId) {
-            state.updateSession(sessionId, { orcaSessionId: outcome.orcaSessionId });
+        try {
+          if (config.runtime === 'orca') {
+            outcome = await runOrcaTurn(event, sessionState, config, undefined, {
+              crossDeviceContext: contextBlock,
+              signal: controller.signal,
+            });
+            if (outcome.orcaSessionId) {
+              state.updateSession(sessionId, {
+                orcaSessionId: outcome.orcaSessionId,
+                lastGatewayMessageCount: gatewayCount + 1,
+              });
+            }
+          } else {
+            outcome = await runAgyTurn(event, sessionState, config, undefined, {
+              crossDeviceContext: contextBlock,
+              signal: controller.signal,
+            });
+            if (outcome.conversationId) {
+              state.updateSession(sessionId, {
+                agyConversationId: outcome.conversationId,
+                lastGatewayMessageCount: gatewayCount + 1,
+              });
+            }
           }
-        } else {
-          outcome = await runAgyTurn(event, sessionState, config);
-          if (outcome.conversationId) {
-            state.updateSession(sessionId, { agyConversationId: outcome.conversationId });
+        } finally {
+          if (progressTimer) clearTimeout(progressTimer);
+          if (activeControllers.get(sessionId) === controller) {
+            activeControllers.delete(sessionId);
           }
+        }
+
+        if (outcome.cancelled) {
+          log('INFO', 'Turn was cancelled by user', { messageId, sessionId });
+          sendFrame({ type: 'result', deliveryId, messageId, ok: false, error: 'cancelled' });
+          return;
         }
 
         let repliedViaMcp = false;
         if (config.fallbackReply) {
           try {
-            const stillPending = await isMessageStillPending(
-              config.gatewayUrl,
-              config.bridgeToken,
-              messageId,
-            );
-            repliedViaMcp = !stillPending;
-
-            if (stillPending) {
-              const fallbackText =
-                outcome.ok && outcome.responseText
-                  ? outcome.responseText
-                  : `[本地节点 ${config.workerLabel} 执行失败] ${outcome.error || '未返回有效内容，请稍后重试或发送 /route grok 切换云端。'}`;
+            const cleanResponse = String(outcome.responseText || '').trim();
+            if (outcome.ok && cleanResponse) {
+              // Always deliver the plain-text response (even if agy already sent an image/file via MCP);
+              // gateway deduplicates exact text and supports multi-part replies after images/files.
               const parts = await sendFallbackWeChatReply(
                 config.gatewayUrl,
                 config.bridgeToken,
                 messageId,
-                fallbackText,
+                cleanResponse,
               );
-              log('INFO', 'Delivered fallback reply via gateway MCP', { messageId, parts, ok: outcome.ok });
+              log('INFO', 'Delivered text reply via gateway MCP', { messageId, parts, ok: true });
+            } else {
+              const stillPending = await isMessageStillPending(
+                config.gatewayUrl,
+                config.bridgeToken,
+                messageId,
+              );
+              repliedViaMcp = !stillPending;
+              if (stillPending) {
+                const fallbackText = `[本地节点 ${config.workerLabel} 执行失败] ${outcome.error || '未返回有效内容，请稍后重试或发送 route 1 切换云端。'}`;
+                const parts = await sendFallbackWeChatReply(
+                  config.gatewayUrl,
+                  config.bridgeToken,
+                  messageId,
+                  fallbackText,
+                );
+                log('INFO', 'Delivered error fallback reply via gateway MCP', { messageId, parts, ok: false });
+              }
             }
           } catch (err) {
-            log('ERROR', 'Fallback reply check/send failed', {
+            log('ERROR', 'Reply delivery failed', {
               messageId,
               error: err instanceof Error ? err.message : String(err),
             });
@@ -284,6 +417,7 @@ async function main() {
       runtime: config.runtime,
       priority: config.priority,
       label: config.workerLabel,
+      ready: capabilities.ready,
     });
 
     const socket = new WebSocket(config.wsUrl, {
@@ -293,6 +427,7 @@ async function main() {
         'X-Worker-Runtime': config.runtime,
         'X-Worker-Priority': String(config.priority),
         'X-Worker-Label': config.workerLabel,
+        'X-Worker-Ready': String(capabilities.ready),
       },
     });
     ws = socket;
@@ -322,10 +457,13 @@ async function main() {
             heartbeatIntervalMs = frame.heartbeatIntervalMs;
             startHeartbeat();
           }
+          publishCapabilities();
           log('INFO', 'Registered with gateway', {
             workerId: frame.workerId,
             runtime: frame.runtime,
             priority: frame.priority,
+            ready: capabilities.ready,
+            modelCount: capabilities.models.length,
             heartbeatIntervalMs,
           });
           break;
@@ -336,6 +474,10 @@ async function main() {
           lastPongAt = Date.now();
           handleDispatch(frame);
           break;
+        case 'cancel':
+          lastPongAt = Date.now();
+          handleCancel(frame);
+          break;
         default:
           break;
       }
@@ -345,7 +487,6 @@ async function main() {
       if (ws !== socket) return;
       ws = null;
       log('WARN', 'WebSocket closed', { code: ev.code, reason: ev.reason || '' });
-      // Code 4000 means another instance with the same workerId replaced us; back off longer.
       if (ev.code === 4000) {
         reconnectDelayMs = Math.max(reconnectDelayMs, 10_000);
       }
@@ -363,7 +504,9 @@ async function main() {
     shuttingDown = true;
     log('INFO', `Received ${signal}, shutting down`);
     clearTimers();
+    clearInterval(readinessTimer);
     if (reconnectTimer) clearTimeout(reconnectTimer);
+    for (const c of activeControllers.values()) c.abort();
     try {
       ws?.close(1000, 'daemon_shutdown');
     } catch {

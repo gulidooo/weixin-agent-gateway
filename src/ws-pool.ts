@@ -14,6 +14,11 @@ export const DEFAULT_WORKER_STALE_MS = 90_000;
 export const DEFAULT_WS_ACK_TIMEOUT_MS = 4_000;
 export const BUILTIN_WS_RUNTIMES = ['agy', 'orca'] as const;
 
+export interface WorkerModelInfo {
+  id: string;
+  label: string;
+}
+
 export interface WorkerMeta {
   workerId: string;
   runtime: string;
@@ -21,6 +26,9 @@ export interface WorkerMeta {
   label: string;
   connectedAt: number;
   lastSeenAt: number;
+  ready: boolean;
+  readyReason?: string;
+  models?: WorkerModelInfo[];
 }
 
 export interface WorkerSummary extends WorkerMeta {
@@ -44,12 +52,15 @@ export interface WsPoolOptions {
 }
 
 export interface WsInboundResult {
-  kind: 'ping' | 'ack' | 'nack' | 'result' | 'ignored';
+  kind: 'ping' | 'ack' | 'nack' | 'result' | 'capabilities' | 'progress' | 'ignored';
   workerId?: string;
   deliveryId?: string;
   messageId?: string;
   ok?: boolean;
   repliedViaMcp?: boolean;
+  ready?: boolean;
+  readyReason?: string;
+  progressText?: string;
   error?: string;
 }
 
@@ -91,7 +102,29 @@ function sanitizeLabel(raw: string | null | undefined, fallback: string): string
   return cleaned || fallback;
 }
 
-export function parseWorkerParams(request: Request): Omit<WorkerMeta, 'connectedAt' | 'lastSeenAt'> {
+function sanitizeModels(raw: unknown): WorkerModelInfo[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: WorkerModelInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
+    if (!id || !/^[a-zA-Z0-9._() -]{2,80}$/.test(id)) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label =
+      typeof obj.label === 'string' && obj.label.trim()
+        ? obj.label.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+        : id;
+    out.push({ id, label });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+export function parseWorkerParams(request: Request): Omit<WorkerMeta, 'connectedAt' | 'lastSeenAt' | 'ready' | 'readyReason' | 'models'> {
   const url = new URL(request.url);
   const workerId = sanitizeWorkerId(request.headers.get('X-Worker-Id') ?? url.searchParams.get('workerId'));
   const runtime = sanitizeRuntime(request.headers.get('X-Worker-Runtime') ?? url.searchParams.get('runtime'));
@@ -142,6 +175,9 @@ function readAttachment(ws: WebSocket): WorkerMeta | null {
       label: typeof obj.label === 'string' && obj.label ? obj.label : obj.workerId,
       connectedAt: typeof obj.connectedAt === 'number' ? obj.connectedAt : Date.now(),
       lastSeenAt: typeof obj.lastSeenAt === 'number' ? obj.lastSeenAt : Date.now(),
+      ready: obj.ready !== false,
+      ...(typeof obj.readyReason === 'string' && obj.readyReason ? { readyReason: obj.readyReason } : {}),
+      ...(Array.isArray(obj.models) ? { models: sanitizeModels(obj.models) } : {}),
     };
   } catch {
     return null;
@@ -174,10 +210,12 @@ export class WsWorkerPool {
   /** Accepts an authenticated WebSocket upgrade and registers the worker node. */
   accept(request: Request, now = Date.now()): { response: Response; meta: WorkerMeta } {
     const params = parseWorkerParams(request);
+    const readyHeader = request.headers.get('X-Worker-Ready');
     const meta: WorkerMeta = {
       ...params,
       connectedAt: now,
       lastSeenAt: now,
+      ready: readyHeader ? readyHeader.toLowerCase() !== 'false' : true,
     };
 
     // Replace any stale/duplicate socket carrying the same workerId.
@@ -277,6 +315,35 @@ export class WsWorkerPool {
         return { kind: 'nack', workerId: meta.workerId, deliveryId, messageId, error: reason };
       }
 
+      case 'capabilities': {
+        const ready = parsed.ready !== false;
+        const readyReason =
+          typeof parsed.reason === 'string'
+            ? parsed.reason.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120)
+            : '';
+        const models = sanitizeModels(parsed.models);
+        meta.ready = ready;
+        if (readyReason) meta.readyReason = readyReason;
+        else delete meta.readyReason;
+        if (models !== undefined) meta.models = models;
+        try {
+          ws.serializeAttachment(meta);
+        } catch {
+          // Best-effort attachment persist.
+        }
+        return { kind: 'capabilities', workerId: meta.workerId, ready, ...(readyReason ? { readyReason } : {}) };
+      }
+
+      case 'progress': {
+        const deliveryId = typeof parsed.deliveryId === 'string' ? parsed.deliveryId : '';
+        const messageId = typeof parsed.messageId === 'string' ? parsed.messageId : '';
+        const progressText =
+          typeof parsed.text === 'string'
+            ? parsed.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300)
+            : '';
+        return { kind: 'progress', workerId: meta.workerId, deliveryId, messageId, progressText };
+      }
+
       case 'result': {
         const deliveryId = typeof parsed.deliveryId === 'string' ? parsed.deliveryId : '';
         const messageId = typeof parsed.messageId === 'string' ? parsed.messageId : '';
@@ -345,6 +412,8 @@ export class WsWorkerPool {
         safeClose(ws, 4001, 'heartbeat_timeout');
         continue;
       }
+      // Never dispatch work to a node whose local runtime failed readiness probe (e.g. agy not logged in).
+      if (!meta.ready) continue;
       healthy.push({ ws, meta });
     }
 
@@ -375,6 +444,41 @@ export class WsWorkerPool {
 
   hasHealthyWorkers(targetName: string, now = Date.now()): boolean {
     return this.matchCandidates(targetName, now).length > 0;
+  }
+
+  /** Aggregates dynamically reported models from online ready workers (highest priority worker wins order). */
+  getAvailableModels(runtime = 'agy', now = Date.now()): WorkerModelInfo[] {
+    const workers = this.listWorkers(now).filter(
+      (w) => w.ready && w.runtime.toLowerCase() === runtime.toLowerCase() && w.models && w.models.length > 0,
+    );
+    const merged: WorkerModelInfo[] = [];
+    const seen = new Set<string>();
+    for (const w of workers) {
+      for (const m of w.models ?? []) {
+        const key = m.id.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(m);
+      }
+    }
+    return merged;
+  }
+
+  /** Broadcasts a cancel signal for a sessionId to all online workers; returns how many sockets were notified. */
+  cancelSession(sessionId: string, now = Date.now()): string[] {
+    const notified: string[] = [];
+    const frame = JSON.stringify({ type: 'cancel', sessionId, ts: now });
+    for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+      const meta = readAttachment(ws);
+      if (!meta || ws.readyState !== 1) continue;
+      try {
+        ws.send(frame);
+        notified.push(meta.workerId);
+      } catch {
+        // Ignore broken sockets; stale sweep handles them.
+      }
+    }
+    return notified;
   }
 
   /**

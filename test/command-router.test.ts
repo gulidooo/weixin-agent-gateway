@@ -182,4 +182,30 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   const modelReset = executeGatewayCommand({ type: 'model', model: 'default' }, { ...ctx, now: 5200 });
   assert.match(modelReset, /恢复为默认模型/);
   assert.equal(store.getActiveSession(5300).model, '');
+
+  // Grok compatibility: when on grok route, model warns user clearly
+  store.setSessionTarget(store.getActiveSession(5350).id, 'grok', 5350);
+  const grokModelView = executeGatewayCommand({ type: 'model' }, { ...ctx, now: 5400 });
+  assert.match(grokModelView, /当前路由为 grok（云端），不支持切换模型/);
+  const grokModelSet = executeGatewayCommand({ type: 'model', model: '1' }, { ...ctx, now: 5450 });
+  assert.match(grokModelSet, /当前路由为 grok（不支持改模型）/);
+
+  // stop / cancel command
+  assert.deepEqual(parseGatewayCommand('stop', false), { type: 'cancel' });
+  assert.deepEqual(parseGatewayCommand('/cancel', false), { type: 'cancel' });
+  assert.deepEqual(parseGatewayCommand('停止', false), { type: 'cancel' });
+  const cancelled: string[] = [];
+  const cancelOut = executeGatewayCommand(
+    { type: 'cancel' },
+    {
+      ...ctx,
+      onCancel: (sid) => {
+        cancelled.push(sid);
+        return ['daniels-macbook-pro-14-agy'];
+      },
+      now: 5500,
+    },
+  );
+  assert.equal(cancelled.length, 1);
+  assert.match(cancelOut, /已向本地节点.*发送中断信号/);
 });

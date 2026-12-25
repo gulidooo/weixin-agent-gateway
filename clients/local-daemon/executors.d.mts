@@ -1,7 +1,13 @@
 export interface SessionMapping {
   agyConversationId?: string;
   orcaSessionId?: string;
+  lastGatewayMessageCount?: number;
   updatedAt?: string;
+}
+
+export interface ModelEntry {
+  id: string;
+  label: string;
 }
 
 export class LocalStateStore {
@@ -25,7 +31,29 @@ export interface InboundEventLike {
   createdAt?: string;
 }
 
-export function buildAgentPrompt(event: InboundEventLike, workerLabel: string): string;
+export function parseAgyModelsOutput(stdout: string): ModelEntry[];
+
+export function probeAgyReadiness(
+  config: { agyBin: string; workdir: string },
+  runner?: typeof spawnCommand,
+): Promise<{ ready: boolean; reason: string; models: ModelEntry[] }>;
+
+export function formatCrossDeviceContext(ctxData: unknown, currentMessageId: string): string;
+
+export function maybeFetchCrossDeviceContext(
+  gatewayUrl: string,
+  token: string,
+  sessionId: string,
+  currentMessageId: string,
+  sessionState: SessionMapping,
+  fetcher?: typeof fetch,
+): Promise<{ contextBlock: string; gatewayCount: number }>;
+
+export function buildAgentPrompt(
+  event: InboundEventLike,
+  workerLabel: string,
+  crossDeviceContext?: string,
+): string;
 
 export function parseAgyJsonOutput(stdout: string): {
   ok: boolean;
@@ -65,12 +93,13 @@ export interface SpawnResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  cancelled?: boolean;
 }
 
 export function spawnCommand(
   bin: string,
   args: string[],
-  opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv },
+  opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal },
 ): Promise<SpawnResult>;
 
 export function runAgyTurn(
@@ -86,9 +115,11 @@ export function runAgyTurn(
     timeoutMs: number;
   },
   runner?: typeof spawnCommand,
+  opts?: { crossDeviceContext?: string; signal?: AbortSignal },
 ): Promise<{
   ok: boolean;
   timedOut: boolean;
+  cancelled: boolean;
   conversationId: string;
   responseText: string;
   error: string;
@@ -107,9 +138,11 @@ export function runOrcaTurn(
     timeoutMs: number;
   },
   runner?: typeof spawnCommand,
+  opts?: { crossDeviceContext?: string; signal?: AbortSignal },
 ): Promise<{
   ok: boolean;
   timedOut: boolean;
+  cancelled: boolean;
   orcaSessionId: string;
   responseText: string;
   error: string;

@@ -8,6 +8,7 @@ export type ParsedGatewayCommand =
   | { type: 'use'; target: string }
   | { type: 'route'; target?: string }
   | { type: 'model'; model?: string }
+  | { type: 'cancel' }
   | { type: 'nodes' }
   | { type: 'help' };
 
@@ -33,6 +34,8 @@ export interface CommandWorkerInfo {
   priority: number;
   label: string;
   lastSeenAgoMs: number;
+  ready?: boolean;
+  readyReason?: string;
 }
 
 export interface CommandContext {
@@ -44,6 +47,7 @@ export interface CommandContext {
   onlineWorkers?: readonly CommandWorkerInfo[];
   offlineFallbackTarget?: string | null;
   availableModels?: readonly ModelOption[];
+  onCancel?: (sessionId: string) => string[];
   now?: number;
 }
 
@@ -101,6 +105,11 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
     return model ? { type: 'model', model } : { type: 'model' };
   }
 
+  // /cancel | /stop | stop | 取消 | 停止
+  if (/^(?:\/cancel|\/stop|stop|取消|停止)$/i.test(trimmed)) {
+    return { type: 'cancel' };
+  }
+
   // /nodes | /workers | /status | nodes | 节点 | 在线节点 | 在线状态
   if (/^(?:\/nodes|\/workers|\/status|nodes|节点|在线节点|在线状态)$/i.test(trimmed)) {
     return { type: 'nodes' };
@@ -155,8 +164,12 @@ function formatIndexedRouteLines(
         exactWorker.label && exactWorker.label !== exactWorker.workerId
           ? `${exactWorker.label} (${exactWorker.workerId})`
           : exactWorker.workerId;
+      const readinessTag =
+        exactWorker.ready === false
+          ? ` | ⚠️ 未就绪(${exactWorker.readyReason || '不可用'})`
+          : '';
       lines.push(
-        `${idx}. ${title} | ${exactWorker.runtime} | 优先级 ${exactWorker.priority} | ${formatAgeLabel(exactWorker.lastSeenAgoMs)}`,
+        `${idx}. ${title} | ${exactWorker.runtime} | 优先级 ${exactWorker.priority} | ${formatAgeLabel(exactWorker.lastSeenAgoMs)}${readinessTag}`,
       );
       return;
     }
@@ -179,12 +192,23 @@ function formatIndexedRouteLines(
 
 function formatOnlineWorkersLines(workers: readonly CommandWorkerInfo[] | undefined): string[] {
   if (!workers || workers.length === 0) return ['在线本地节点：无'];
-  const lines = [`在线本地节点（${workers.length} 台）：`];
+  const readyCount = workers.filter((w) => w.ready !== false).length;
+  const header =
+    readyCount === workers.length
+      ? `在线本地节点（${workers.length} 台）：`
+      : `在线本地节点（${workers.length} 台，可接单 ${readyCount} 台）：`;
+  const lines = [header];
   for (const w of workers) {
     const title = w.label && w.label !== w.workerId ? `${w.label} (${w.workerId})` : w.workerId;
-    lines.push(`- ${title} | ${w.runtime} | 优先级 ${w.priority} | ${formatAgeLabel(w.lastSeenAgoMs)}`);
+    const readiness = w.ready === false ? ` | ⚠️ 未就绪(${w.readyReason || '不可用'})` : '';
+    lines.push(`- ${title} | ${w.runtime} | 优先级 ${w.priority} | ${formatAgeLabel(w.lastSeenAgoMs)}${readiness}`);
   }
   return lines;
+}
+
+function isGrokRoute(target: string, defaultTargetName: string | null): boolean {
+  const effective = (target || defaultTargetName || '').trim().toLowerCase();
+  return effective === 'grok';
 }
 
 /**
@@ -302,9 +326,11 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
     case 'model': {
       const active = store.getActiveSession(now);
       const models = ctx.availableModels?.length ? ctx.availableModels : CURATED_AGY_MODELS;
+      const onGrok = isGrokRoute(active.target, defaultTargetName);
       if (!cmd.model) {
         const lines = [
           `当前会话「${active.name}」模型：${active.model || '默认（agy 默认模型）'}`,
+          ...(onGrok ? ['提示：当前路由为 grok（云端），不支持切换模型；切到本地 agy 节点后生效。'] : []),
           '可选模型（发「model 序号」秒切，仅对 agy 生效）：',
           ...models.map((m, i) => `${i + 1}. ${m.label} (${m.id})`),
           '发送「model default」恢复默认，或直接输入完整模型 ID。',
@@ -342,7 +368,19 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       }
 
       store.setSessionModel(active.id, chosenId, now);
+      if (onGrok) {
+        return `已为会话「${active.name}」记录 agy 模型：${chosenLabel}。\n提示：当前路由为 grok（不支持改模型），发送「route 2」切到本地 agy 节点后生效。`;
+      }
       return `已将会话「${active.name}」模型切换为：${chosenLabel}。下一条发给 agy 的消息即生效。`;
+    }
+
+    case 'cancel': {
+      const active = store.getActiveSession(now);
+      const notified = ctx.onCancel ? ctx.onCancel(active.id) : [];
+      if (notified.length === 0) {
+        return '当前没有在线的本地节点可中断。';
+      }
+      return `已向本地节点（${notified.join('、')}）发送中断信号，正在停止会话「${active.name}」中正在执行的任务。`;
     }
 
     case 'nodes': {
@@ -371,8 +409,9 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '3. use <序号或名称>（别名：/use / 切换）— 按序号秒切会话（如 use 2）',
         '4. route [序号或目标]（别名：/route / 路由）— 查看编号并秒切云端/指定 Mac（如 route 1 / route 2）',
         '5. model [序号或模型ID]（别名：/model / 模型）— 查看并切换 agy 模型（如 model 1 / model 7）',
-        '6. nodes（别名：/nodes / /status / 节点）— 查看在线 Mac 节点与降级策略',
-        '7. /help（别名：帮助）— 查看本帮助',
+        '6. nodes（别名：/nodes / /status / 节点）— 查看在线 Mac 节点、登录就绪态与降级策略',
+        '7. stop（别名：/cancel / 取消 / 停止）— 立即中断当前正在运行的本地任务',
+        '8. /help（别名：帮助）— 查看本帮助',
       ].join('\n');
     }
   }
