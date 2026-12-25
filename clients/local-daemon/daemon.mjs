@@ -69,7 +69,7 @@ function loadConfig() {
     orcaModel: (process.env.ORCA_MODEL || '').trim(),
     timeoutMs: Math.max(30_000, Number(process.env.AGENT_TIMEOUT_MS || 240_000)),
     progressHintMs: Math.max(0, Number(process.env.PROGRESS_HINT_MS || 30_000)),
-    readinessRefreshMs: Math.max(60_000, Number(process.env.READINESS_REFRESH_MS || 300_000)),
+    readinessRefreshMs: Math.max(60_000, Number(process.env.READINESS_REFRESH_MS || 86_400_000)),
     fallbackReply: parseBool(process.env.FALLBACK_REPLY_ENABLED, true),
     stateFile:
       process.env.STATE_FILE ||
