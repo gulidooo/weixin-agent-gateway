@@ -389,7 +389,9 @@ test('End-to-end: gateway unified Grok reader, reader quick actions, colored dif
     assert.equal(consoleAnon.status, 200);
     const consoleHtml = await consoleAnon.text();
     assertValidInlineScripts(consoleHtml, 'console page');
-    assert.match(consoleHtml, /Agent 控制台/);
+    assert.match(consoleHtml, /网关实时控制台/);
+    assert.match(consoleHtml, /网关实时进度与人工干预/);
+    assert.match(consoleHtml, /网关实时事件流/);
 
     // Unauthenticated state rejected
     const unauthState = await mf.dispatchFetch(`${ORIGIN}/api/console/state`);
@@ -611,6 +613,178 @@ test('In-flight Mac disconnect fails over immediately to Grok, stamps failover f
     assert.match(mergedHtml, /三、动量指标/);
     assert.match(mergedHtml, /四、波动率与筹码结构/);
     assert.match(mergedHtml, /五、关键区间与操作参考/);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('Console live pipeline observability & operator interventions (retry_other_mac, force_grok, kick_worker, abort_message)', { timeout: 25000 }, async () => {
+  const sentTexts: string[] = [];
+  const grokDeliveries: unknown[] = [];
+  let inboundIdx = 0;
+  const inboundQueue = [
+    {
+      message_id: 9201,
+      from_user_id: 'owner-1',
+      message_type: 1,
+      context_token: 'ctx-9201',
+      item_list: [{ type: 1, text_item: { text: '帮我跑一下深度研报分析' } }],
+    },
+    {
+      message_id: 9202,
+      from_user_id: 'owner-1',
+      message_type: 1,
+      context_token: 'ctx-9202',
+      item_list: [{ type: 1, text_item: { text: '这条卡住了我要人工中止' } }],
+    },
+  ];
+
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await prodBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: {
+        BRIDGE_TOKEN: TOKEN,
+        AGENT_TOKEN: AGENT_TOK,
+        APP_ORIGIN: ORIGIN,
+        GROK_DEBOUNCE_MS: '0',
+        GROK_WEBHOOK_URL: 'https://grok.example.test/webhook',
+        GROK_WEBHOOK_SECRET: 'grok-secret-0123456789abcdef',
+      },
+      durableObjects: { ACCOUNTS: { className: 'WeixinAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const u = new URL(request.url);
+        if (u.hostname === 'grok.example.test') {
+          grokDeliveries.push(JSON.parse(await request.text()));
+          return new Response('ok');
+        }
+        if (u.pathname.endsWith('/get_bot_qrcode')) return Response.json({ qrcode: 'qr-1', qrcode_img_content: 'https://weixin.example/qr' });
+        if (u.pathname.endsWith('/get_qrcode_status')) {
+          return Response.json({ status: 'confirmed', bot_token: 'mock-bot-token', ilink_bot_id: 'bot-1', baseurl: 'https://ilinkai.weixin.qq.com', ilink_user_id: 'owner-1' });
+        }
+        if (u.pathname.endsWith('/getconfig')) return Response.json({ ret: 0, typing_ticket: 'ticket-1' });
+        if (u.pathname.endsWith('/sendtyping')) return Response.json({ ret: 0 });
+        if (u.pathname.endsWith('/getupdates')) {
+          const msg = inboundQueue[inboundIdx];
+          if (msg) {
+            inboundIdx++;
+            return Response.json({ ret: 0, get_updates_buf: 'c-' + inboundIdx, msgs: [msg] });
+          }
+          return Response.json({ ret: 0, get_updates_buf: 'c-end', msgs: [] });
+        }
+        if (u.pathname.endsWith('/sendmessage')) {
+          const parsed = (await request.json()) as any;
+          sentTexts.push(parsed?.msg?.item_list?.[0]?.text_item?.text ?? '');
+          return Response.json({ ret: 0 });
+        }
+        throw new Error('Unexpected outbound: ' + request.url);
+      },
+    }),
+  );
+
+  try {
+    const authHeaders = { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' };
+    const agentHeaders = { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+
+    // Connect Mac A (prio 100) & Mac B (prio 50)
+    const wsARes = await mf.dispatchFetch(`${ORIGIN}/ws/agent?workerId=mac-a-agy&runtime=agy&priority=100&label=Mac-A&ready=1`, { headers: { Authorization: 'Bearer ' + AGENT_TOK, Upgrade: 'websocket' } });
+    const wsBRes = await mf.dispatchFetch(`${ORIGIN}/ws/agent?workerId=mac-b-agy&runtime=agy&priority=50&label=Mac-B&ready=1`, { headers: { Authorization: 'Bearer ' + AGENT_TOK, Upgrade: 'websocket' } });
+    const wsA = wsARes.webSocket!; wsA.accept();
+    const wsB = wsBRes.webSocket!; wsB.accept();
+    const aMsgs: any[] = [];
+    const bMsgs: any[] = [];
+    wsA.addEventListener('message', (ev) => {
+      const m = JSON.parse(String(ev.data)); aMsgs.push(m);
+      if (m.type === 'dispatch' && m.deliveryId) wsA.send(JSON.stringify({ type: 'ack', deliveryId: m.deliveryId }));
+    });
+    wsB.addEventListener('message', (ev) => {
+      const m = JSON.parse(String(ev.data)); bMsgs.push(m);
+      if (m.type === 'dispatch' && m.deliveryId) wsB.send(JSON.stringify({ type: 'ack', deliveryId: m.deliveryId }));
+    });
+
+    // Bind owner & wait for message 9201 to land on Mac A
+    await mf.dispatchFetch(ORIGIN + '/api/login/start', { method: 'POST', headers: authHeaders });
+    await mf.dispatchFetch(ORIGIN + '/api/login/status', { method: 'POST', headers: authHeaders });
+    for (let i = 0; i < 30 && !aMsgs.some((m) => m.type === 'dispatch' && m.event?.messageId === '9201'); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(aMsgs.some((m) => m.type === 'dispatch' && m.event?.messageId === '9201'));
+
+    // 1. Console state exposes live pipeline (inFlight on mac-a-agy + events)
+    const state1 = await (await mf.dispatchFetch(ORIGIN + '/api/console/state', { headers: { Authorization: 'Bearer ' + AGENT_TOK } })).json() as any;
+    assert.ok(state1.pipeline.inFlight.some((x: any) => x.messageId === '9201' && x.workerId === 'mac-a-agy'));
+    assert.ok(state1.pipeline.events.length >= 2);
+
+    // 2. Operator intervention: retry_other_mac moves 9201 from Mac A -> Mac B and sends cancel to Mac A
+    const retryRes = await mf.dispatchFetch(ORIGIN + '/api/console/action', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'retry_other_mac', messageId: '9201', excludeWorkerId: 'mac-a-agy' }),
+    });
+    assert.equal(retryRes.status, 200);
+    assert.ok(aMsgs.some((m) => m.type === 'cancel'), 'Mac A must receive cancel signal');
+    assert.ok(bMsgs.some((m) => m.type === 'dispatch' && m.event?.messageId === '9201'), 'Mac B must receive retried message');
+
+    // 3. Operator intervention: force_grok cancels Mac B and dispatches 9201 directly to Grok
+    const forceGrokRes = await mf.dispatchFetch(ORIGIN + '/api/console/action', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'force_grok', messageId: '9201' }),
+    });
+    assert.equal(forceGrokRes.status, 200);
+    assert.equal(grokDeliveries.length, 1);
+
+    // When Grok replies to 9201, footer explicitly marks 控制台人工接管
+    await mf.dispatchFetch(ORIGIN + '/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'wechat_reply', arguments: { messageId: '9201', text: '这是 Grok 人工接管后的简短结论。' } } }),
+    });
+    assert.ok(sentTexts.some((t) => t.includes('— grok · 云端（控制台人工接管）')));
+
+    // Verify gateway-level auto-rename works even when replying via Grok on an auto-named session
+    await mf.dispatchFetch(ORIGIN + '/api/console/action', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'new', name: '' }),
+    });
+    const autoStateBefore = await (await mf.dispatchFetch(ORIGIN + '/api/console/state', { headers: { Authorization: 'Bearer ' + AGENT_TOK } })).json() as any;
+    assert.match(autoStateBefore.activeSession.name, /^session-\d{8}-\d{4}$/);
+    await mf.dispatchFetch(ORIGIN + '/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'wechat_reply', arguments: { messageId: '9201', text: '补充研报结论完成。' } } }),
+    });
+    const autoStateAfter = await (await mf.dispatchFetch(ORIGIN + '/api/console/state', { headers: { Authorization: 'Bearer ' + AGENT_TOK } })).json() as any;
+    assert.equal(autoStateAfter.activeSession.name, '跑一下深度研报分析');
+
+    // 4. Operator intervention: kick_worker disconnects Mac B cleanly
+    const kickRes = await mf.dispatchFetch(ORIGIN + '/api/console/action', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'kick_worker', workerId: 'mac-b-agy' }),
+    });
+    assert.equal(kickRes.status, 200);
+    const kickJson = await kickRes.json() as any;
+    assert.ok(!kickJson.state.workers.some((w: any) => w.workerId === 'mac-b-agy'));
+
+    // 5. Operator intervention: abort_message terminates message 9202 (once polled) and removes from pending
+    for (let i = 0; i < 30 && !aMsgs.some((m) => m.type === 'dispatch' && m.event?.messageId === '9202'); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const abortRes = await mf.dispatchFetch(ORIGIN + '/api/console/action', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'abort_message', messageId: '9202' }),
+    });
+    assert.equal(abortRes.status, 200);
+    const abortJson = await abortRes.json() as any;
+    assert.ok(!abortJson.state.pipeline.pendingMessages.some((m: any) => m.messageId === '9202'));
+    assert.ok(!abortJson.state.pipeline.inFlight.some((m: any) => m.messageId === '9202'));
+
+    wsA.close();
   } finally {
     await mf.dispose();
   }

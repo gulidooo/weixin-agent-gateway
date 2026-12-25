@@ -33,6 +33,7 @@ const CREATE_INSTANT_ACKS = 'CREATE TABLE IF NOT EXISTS instant_acks (message_id
 const CREATE_OFFLINE_NOTICES = 'CREATE TABLE IF NOT EXISTS offline_notices (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 const CREATE_MESSAGE_ROUTES = "CREATE TABLE IF NOT EXISTS message_routes (message_id TEXT PRIMARY KEY, source TEXT NOT NULL, fallback_from TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)";
 const CREATE_IN_FLIGHT = 'CREATE TABLE IF NOT EXISTS in_flight_dispatches (message_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, target TEXT NOT NULL, normalized TEXT NOT NULL, dispatched_at INTEGER NOT NULL)';
+const CREATE_GATEWAY_EVENTS = "CREATE TABLE IF NOT EXISTS gateway_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL)";
 export const INSTANT_ACK_TEXT = '收到，正在处理。';
 const INSTANT_ACK_TIMEOUT_MS = 8000;
 const TYPING_TICKET_TTL_MS = 12 * 60 * 60 * 1000;
@@ -50,6 +51,7 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
   ctx.storage.sql.exec(CREATE_MESSAGE_ROUTES);
   ctx.storage.sql.exec(CREATE_IN_FLIGHT);
+  ctx.storage.sql.exec(CREATE_GATEWAY_EVENTS);
   ctx.storage.sql.exec(CREATE_GROK_BURST);
   ctx.storage.sql.exec(CREATE_READER_DOCS);
   ctx.storage.sql.exec(CREATE_APPROVALS);
@@ -82,6 +84,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const url=new URL(request.url);
   if(url.pathname==='/ws/agent' && (request.headers.get('Upgrade')??'').toLowerCase()==='websocket'){
    const {response,meta}=this.wsPool().accept(request);
+   this.recordGatewayEvent('ok','ws_connect',`节点上线：${meta.label}（${meta.runtime} · 优先级 ${meta.priority}）`,{target:meta.workerId});
    this.ctx.waitUntil(this.flushOnWorkerConnect(meta.workerId,meta.runtime));
    return response;
   }
@@ -93,6 +96,12 @@ export class WeixinAccount extends DurableObject<Env> {
    if(res.sessionId&&res.workerId&&res.conversationId){
     try{this.sessions().setWorkerConversation(res.sessionId,`${res.workerId}::${res.workspace||'workspace'}`,res.conversationId);}catch{/* Best-effort conversation ID sync. */}
    }
+   this.recordGatewayEvent(
+    res.ok?'ok':res.error==='cancelled'?'warn':'error',
+    'worker_result',
+    `节点 ${res.workerId||'local'} 返回：${res.ok?'执行完成':(res.error||'执行失败')}`,
+    {messageId:res.messageId,target:res.workerId},
+   );
    if(res.messageId){
     if(res.ok||res.repliedViaMcp||res.error==='cancelled'){
      try{this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',res.messageId);}catch{/* ignore */}
@@ -112,11 +121,37 @@ export class WeixinAccount extends DurableObject<Env> {
  }
  webSocketClose(ws:WebSocket) {
   const workerId=this.wsPool().handleClose(ws);
-  if(workerId)this.ctx.waitUntil(this.failoverInFlightDispatches(workerId));
+  if(workerId){
+   this.recordGatewayEvent('warn','ws_disconnect',`节点断开：${workerId}`,{target:workerId});
+   this.ctx.waitUntil(this.failoverInFlightDispatches(workerId));
+  }
  }
  webSocketError(ws:WebSocket) {
   const workerId=this.wsPool().handleError(ws);
-  if(workerId)this.ctx.waitUntil(this.failoverInFlightDispatches(workerId));
+  if(workerId){
+   this.recordGatewayEvent('error','ws_disconnect',`节点连接异常断开：${workerId}`,{target:workerId});
+   this.ctx.waitUntil(this.failoverInFlightDispatches(workerId));
+  }
+ }
+ private recordGatewayEvent(
+  level:'info'|'ok'|'warn'|'error',
+  kind:string,
+  summary:string,
+  meta?:{messageId?:string;target?:string;now?:number},
+ ) {
+  try{
+   const ts=meta?.now??Date.now();
+   const cleanSummary=summary.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,220);
+   const msgId=(meta?.messageId??'').trim().slice(0,128);
+   const target=(meta?.target??'').trim().slice(0,80);
+   this.ctx.storage.sql.exec(
+    'INSERT INTO gateway_events (ts,level,kind,message_id,target,summary) VALUES(?,?,?,?,?,?)',
+    ts,level,kind,msgId,target,cleanSummary,
+   );
+   this.ctx.storage.sql.exec(
+    'DELETE FROM gateway_events WHERE id NOT IN (SELECT id FROM gateway_events ORDER BY id DESC LIMIT 60)',
+   );
+  }catch{/* Best-effort observability log must never disrupt gateway flow. */}
  }
  private recordMessageRoute(messageId:string,source:string,fallbackFrom='',now=Date.now()) {
   try{
@@ -163,6 +198,7 @@ export class WeixinAccount extends DurableObject<Env> {
       row.message_id,wsRes.workerId,row.target,row.normalized,Date.now(),
      );
      this.recordMessageRoute(row.message_id,'local','',Date.now());
+     this.recordGatewayEvent('warn','failover',`节点 ${failedWorkerId} 中断，已自动改派至备用节点 ${wsRes.label||wsRes.workerId}`,{messageId:row.message_id,target:wsRes.workerId});
      await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.message_id,target:row.target,workerId:wsRes.workerId,label:wsRes.label??null,runtime:wsRes.runtime??null,tried:[failedWorkerId,...wsRes.tried],fallback:false});
      continue;
     }
@@ -175,8 +211,11 @@ export class WeixinAccount extends DurableObject<Env> {
      if((await this.ctx.storage.get<Binding>('binding'))?.generation!==b.generation)return;
      if(result.ok){
       this.recordMessageRoute(row.message_id,fallback.name,row.target,Date.now());
+      this.recordGatewayEvent('warn','failover',`节点 ${failedWorkerId} 中断且无备用 Mac，已自动转交 ${fallback.name}`,{messageId:row.message_id,target:fallback.name});
       await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.message_id,target:row.target,workerId:null,label:null,runtime:fallback.name,tried:[failedWorkerId],fallback:true});
       await this.sendOfflineNotice(b,row.message_id,`本地 ${row.target} 节点已断开/休眠，已自动转由 ${fallback.name} 处理。`);
+     }else{
+      this.recordGatewayEvent('error','failover',`自动转交 ${fallback.name} 失败（HTTP ${result.status??0}）`,{messageId:row.message_id,target:fallback.name});
      }
     }
    }
@@ -615,6 +654,7 @@ export class WeixinAccount extends DurableObject<Env> {
       }catch{/* ignore */}
      }
      this.recordMessageRoute(row.id,'local','');
+     this.recordGatewayEvent('info','dispatch_ws',`已派发至本地节点 ${wsRes.label||wsRes.workerId}（路由 ${targetName}）`,{messageId:row.id,target:wsRes.workerId});
      await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.id,target:targetName,workerId:wsRes.workerId??null,label:wsRes.label??null,runtime:wsRes.runtime??null,tried:wsRes.tried,fallback:false});
      continue;
     }
@@ -629,7 +669,9 @@ export class WeixinAccount extends DurableObject<Env> {
     if(result.ok){
      this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
      this.recordMessageRoute(row.id,httpTarget.name,'');
+     this.recordGatewayEvent('info','dispatch_grok',`已投递至 ${httpTarget.name} 云端 Webhook`,{messageId:row.id,target:httpTarget.name});
     }else{
+     this.recordGatewayEvent('error','outbox_retry',`投递 ${httpTarget.name} 失败（HTTP ${result.status??0}，第 ${row.attempts+1} 次）`,{messageId:row.id,target:httpTarget.name});
      await this.ctx.storage.put('lastGrokWebhookError',{at:new Date().toISOString(),status:result.status,error:result.error??null});
      this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
     }
@@ -647,9 +689,11 @@ export class WeixinAccount extends DurableObject<Env> {
     if(result.ok){
      this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
      this.recordMessageRoute(row.id,fallback.name,targetName);
+     this.recordGatewayEvent('warn','failover',`本地 ${targetName} 无在线节点，自动降级至 ${fallback.name}`,{messageId:row.id,target:fallback.name});
      await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.id,target:targetName,workerId:null,label:null,runtime:fallback.name,tried:[],fallback:true});
      await this.sendOfflineNotice(active,row.id,`本地 ${targetName} 节点当前均离线，已自动转由 ${fallback.name} 处理。`);
     }else{
+     this.recordGatewayEvent('error','outbox_retry',`降级投递 ${fallback.name} 失败（HTTP ${result.status??0}）`,{messageId:row.id,target:fallback.name});
      await this.ctx.storage.put('lastGrokWebhookError',{at:new Date().toISOString(),status:result.status,error:result.error??null});
      this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
     }
@@ -745,10 +789,48 @@ export class WeixinAccount extends DurableObject<Env> {
   ).toArray()[0];
   if(!route||route.source==='local')return '';
   const src=route.source.toLowerCase();
+  if(route.fallback_from==='operator'){
+   return `— ${src} · 云端（控制台人工接管）`;
+  }
   if(route.fallback_from){
    return `— ${src} · 云端（本地 ${route.fallback_from} 离线自动接管）`;
   }
   return src==='grok'?'— grok · 云端':`— ${route.source}`;
+ }
+ private deriveFallbackSessionTitle(rawText:string):string {
+  const cleaned=rawText
+   .replace(/[\u0000-\u001f\u007f]/g,' ')
+   .replace(/\s+/g,' ')
+   .trim();
+  if(!cleaned||cleaned.length<3)return '';
+  const lower=cleaned.toLowerCase();
+  if(/^(?:你好|您好|在吗|在么|哈喽|嗨|测试|谢谢|好的|收到|明白|嗯+|哦+|ok|hi|hello|hey|ping|test|\d+)$/i.test(lower))return '';
+  const stripped=cleaned
+   .replace(/^(?:请|麻烦|帮我|帮忙|能否|能不能|可以|可不可以|我想|我要|给我|看下|看看|查一下|查下|分析一下|分析下|总结一下|总结下|解释一下|介绍一下|聊聊|说说|问一下|请问)+/,'')
+   .replace(/^[\s,，。！？?!:：、-]+/,'')
+   .trim();
+  const base=stripped.length>=3?stripped:cleaned;
+  const firstClause=base.split(/[。！？?!；;\n]/)[0]?.trim()||base;
+  const subParts=firstClause.split(/[，,]/).map(s=>s.replace(/[吧呀呢啊嘛哦哈]+$/,'').trim()).filter(Boolean);
+  let candidate=subParts[0]||'';
+  if(candidate.length<4&&subParts.length>1){
+   candidate=(candidate+(subParts[1]!.replace(/^(?:从|用|按|把|对|针对)/,''))).trim();
+  }
+  candidate=candidate.replace(/^[\s"'`「」『』《》【】\[\]()（）<>:：-]+|[\s"'`「」『』《》【】\[\]()（）<>。，、；！？,.!?-]+$/g,'').trim();
+  if(candidate.length<2||/^session-\d{8}-\d{4}$/i.test(candidate))return '';
+  return candidate.slice(0,16);
+ }
+ private maybeAutoRenameSession(sessionId:string,currentName:string,messageId:string,now=Date.now()) {
+  if(!/^session-\d{8}-\d{4}$/i.test(currentName))return;
+  try{
+   const msgRow=this.ctx.storage.sql.exec<{text:string}>('SELECT text FROM messages WHERE id=?',messageId).toArray()[0];
+   const derived=this.deriveFallbackSessionTitle(msgRow?.text||'');
+   if(!derived)return;
+   const updated=this.sessions().renameSession(sessionId,derived,now);
+   if(updated){
+    this.recordGatewayEvent('info','auto_rename',`会话已自动命名：${updated.name}`,{messageId});
+   }
+  }catch{/* Best-effort auto-rename must never block reply. */}
  }
  async reply(messageId:string,text:string) {
   if(!text.trim() || text.length>4000 || text.includes('\u0000'))throw new Error('Invalid reply');
@@ -808,6 +890,8 @@ export class WeixinAccount extends DurableObject<Env> {
   const res=await this.sendReply(messageId,deliveredText,(client,b,row,clientId)=>client.sendText({toUserId:row.sender,text:deliveredText,contextToken:row.context,clientId}));
   if(res.status==='sent'&&!('duplicateSuppressed' in res&&res.duplicateSuppressed)){
    if(originalDigest){try{this.ctx.storage.sql.exec('INSERT OR IGNORE INTO reply_digests VALUES (?,?)',messageId,originalDigest);}catch{/* ignore */}}
+   this.recordGatewayEvent('ok',existingDoc?'reader_merge':'reply',existingDoc?'回复续篇已合并到同一阅览页并送达微信':`回复已送达微信（${text.length}字${footer?' · '+footer.replace(/^—\s*/,''):''}）`,{messageId});
+   this.maybeAutoRenameSession(active.id,active.name,messageId,Date.now());
    try{this.context().append({role:'assistant',content:text,now:Date.now()});}catch{/* Best-effort context capture. */}
   }
   return res;
@@ -1170,6 +1254,19 @@ export class WeixinAccount extends DurableObject<Env> {
   const rows=this.ctx.storage.sql.exec<{key_hash:string}>('SELECT key_hash FROM console_keys WHERE key_hash=? AND expires_at>?',hash,now).toArray();
   return rows.length>0;
  }
+ private buildNormalizedForMessage(messageId:string,now=Date.now()):NormalizedWeixinEvent {
+  const inFlight=this.ctx.storage.sql.exec<{normalized:string}>('SELECT normalized FROM in_flight_dispatches WHERE message_id=?',messageId).toArray()[0];
+  if(inFlight?.normalized){try{return JSON.parse(inFlight.normalized) as NormalizedWeixinEvent;}catch{/* fall through */}}
+  const outbox=this.ctx.storage.sql.exec<{normalized:string|null}>('SELECT normalized FROM grok_outbox WHERE id=?',messageId).toArray()[0];
+  if(outbox?.normalized){try{return JSON.parse(outbox.normalized) as NormalizedWeixinEvent;}catch{/* fall through */}}
+  const msg=this.ctx.storage.sql.exec<{id:string;text:string;created:number}>('SELECT id,text,created FROM messages WHERE id=?',messageId).toArray()[0];
+  if(!msg)throw new Error('消息不存在');
+  const session=this.sessions().getActiveSession(now);
+  return buildNormalizedBurstEvent(
+   [{messageId:msg.id,text:msg.text,attachments:[],createdAt:msg.created||now}],
+   {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
+  );
+ }
  async getConsoleState(now=Date.now()) {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession(now);
@@ -1191,11 +1288,95 @@ export class WeixinAccount extends DurableObject<Env> {
    }
    return {id:t,label:lower==='grok'?'grok（云端）':t,sub:lower==='grok'?'云端兜底':'HTTP 目标',active:activeRoute===lower,ready:true};
   });
+
+  // Live observability pipeline snapshot (eliminates all gateway black boxes)
+  const allActiveTasks=this.wsPool().listAllActiveTasks(now);
+  const taskByMsgId=new Map(allActiveTasks.map(t=>[t.messageId,t]));
+  const inFlightRows=this.ctx.storage.sql.exec<{message_id:string;worker_id:string;target:string;dispatched_at:number;text:string|null;state:string|null}>(
+   'SELECT d.message_id,d.worker_id,d.target,d.dispatched_at,m.text,m.state FROM in_flight_dispatches d LEFT JOIN messages m ON m.id=d.message_id ORDER BY d.dispatched_at DESC LIMIT 10',
+  ).toArray();
+  const inFlightByMsg=new Map(inFlightRows.map(r=>[r.message_id,r]));
+  const outboxRows=this.ctx.storage.sql.exec<{id:string;target:string;attempts:number;next:number;created:number;text:string|null}>(
+   'SELECT o.id,o.target,o.attempts,o.next,o.created,m.text FROM grok_outbox o LEFT JOIN messages m ON m.id=o.id ORDER BY o.created DESC LIMIT 10',
+  ).toArray();
+  const outboxByMsg=new Map(outboxRows.map(r=>[r.id,r]));
+  const pendingRows=this.ctx.storage.sql.exec<{id:string;text:string;created:number;source:string|null;fallback_from:string|null}>(
+   "SELECT m.id,m.text,m.created,r.source,r.fallback_from FROM messages m LEFT JOIN message_routes r ON r.message_id=m.id WHERE m.state='pending' AND m.created>=? ORDER BY m.created DESC LIMIT 10",
+   now-24*60*60*1000,
+  ).toArray();
+  const burstCount=this.ctx.storage.sql.exec<{n:number}>('SELECT COUNT(*) AS n FROM grok_burst').one().n;
+  const eventRows=this.ctx.storage.sql.exec<{id:number;ts:number;level:string;kind:string;message_id:string;target:string;summary:string}>(
+   'SELECT id,ts,level,kind,message_id,target,summary FROM gateway_events ORDER BY id DESC LIMIT 30',
+  ).toArray();
+  const [lastPoll,lastError,lastGrokWebhookError,lastWsDispatch,lastWsResult]=await Promise.all([
+   this.ctx.storage.get('lastPoll'),
+   this.ctx.storage.get('lastError'),
+   this.ctx.storage.get('lastGrokWebhookError'),
+   this.ctx.storage.get('lastWsDispatch'),
+   this.ctx.storage.get('lastWsResult'),
+  ]);
+
+  const pipeline={
+   now,
+   burstCount,
+   inFlight:inFlightRows.map(r=>{
+    const task=taskByMsgId.get(r.message_id);
+    return {
+     messageId:r.message_id,
+     workerId:r.worker_id,
+     target:r.target,
+     dispatchedAt:r.dispatched_at,
+     ageMs:Math.max(0,now-r.dispatched_at),
+     preview:(r.text??'').replace(/\s+/g,' ').trim().slice(0,56),
+     state:r.state??'pending',
+     currentStep:task?.currentStep??null,
+     stepCount:task?.stepCount??0,
+     completedSteps:task?.completedSteps??[],
+    };
+   }),
+   outbox:outboxRows.map(r=>({
+    messageId:r.id,
+    target:r.target||'grok',
+    attempts:r.attempts,
+    maxAttempts:GROK_MAX_ATTEMPTS,
+    failed:r.attempts>=GROK_MAX_ATTEMPTS,
+    nextAt:r.next,
+    createdAt:r.created,
+    ageMs:Math.max(0,now-r.created),
+    preview:(r.text??'').replace(/\s+/g,' ').trim().slice(0,56),
+   })),
+   pendingMessages:pendingRows.map(r=>{
+    const inf=inFlightByMsg.get(r.id);
+    const ob=outboxByMsg.get(r.id);
+    const task=taskByMsgId.get(r.id);
+    return {
+     messageId:r.id,
+     createdAt:r.created,
+     ageMs:Math.max(0,now-r.created),
+     preview:(r.text??'').replace(/\s+/g,' ').trim().slice(0,56),
+     routeSource:r.source??(inf?'local':ob?ob.target:'unknown'),
+     fallbackFrom:r.fallback_from??'',
+     workerId:inf?.worker_id??null,
+     inOutbox:!!ob,
+     outboxAttempts:ob?.attempts??0,
+     currentStep:task?.currentStep??null,
+     stepCount:task?.stepCount??0,
+    };
+   }),
+   events:eventRows.map(e=>({id:e.id,ts:e.ts,level:e.level,kind:e.kind,messageId:e.message_id,target:e.target,summary:e.summary})),
+   lastPoll:lastPoll??null,
+   lastError:lastError??null,
+   lastGrokWebhookError:lastGrokWebhookError??null,
+   lastWsDispatch:lastWsDispatch??null,
+   lastWsResult:lastWsResult??null,
+  };
+
   return {
    connected:!!b,
    defaultTargetName:effectiveDefaultTarget,
    activeSession:active,
    activeTask:this.wsPool().getActiveTask(active.id,now),
+   allActiveTasks,
    workers,
    routes,
    topModels,
@@ -1205,6 +1386,7 @@ export class WeixinAccount extends DurableObject<Env> {
    effectiveWorkspace:eff.workspaceLabel,
    sessions:this.sessions().listSessions(20),
    pendingApprovals:await this.listPendingApprovals(now),
+   pipeline,
   };
  }
  async executeConsoleAction(body:Record<string,unknown>) {
@@ -1219,6 +1401,7 @@ export class WeixinAccount extends DurableObject<Env> {
     const matched=availableTargets.find(t=>t.toLowerCase()===target.toLowerCase());
     if(!matched)throw new Error('目标不可用');
     this.sessions().setSessionTarget(active.id,matched,now);
+    this.recordGatewayEvent('info','operator',`控制台切换路由至 ${matched}`,{target:matched});
     message=`已切换路由至 ${matched}`;
     break;
    }
@@ -1264,7 +1447,88 @@ export class WeixinAccount extends DurableObject<Env> {
    case 'stop':{
     this.ctx.waitUntil(this.stopTypingIndicator());
     const notified=this.wsPool().cancelSession(active.id,now);
+    this.recordGatewayEvent('warn','operator',notified.length?`控制台中断当前会话任务（${notified.join('、')}）`:'控制台尝试中断任务，但无在线节点');
     message=notified.length?`已中断本地节点任务（${notified.join('、')}）`:'当前没有在线的本地节点可中断';
+    break;
+   }
+   case 'force_grok':{
+    const msgId=typeof body.messageId==='string'?body.messageId.trim():'';
+    if(!msgId)throw new Error('缺少 messageId');
+    const {targets,defaultTarget}=resolveWebhookTargets(this.env);
+    const grokTarget=targets.get('grok')??defaultTarget;
+    if(!grokTarget)throw new Error('未配置云端 Grok Webhook');
+    const event=this.buildNormalizedForMessage(msgId,now);
+    this.wsPool().cancelSession(event.sessionId||active.id,now);
+    this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',msgId);
+    this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',msgId);
+    const result=await postWebhook(grokTarget,msgId,grokTarget.strategy.formatBody(event));
+    if(!result.ok){
+     this.recordGatewayEvent('error','operator',`人工转交 ${grokTarget.name} 失败（HTTP ${result.status??0}）`,{messageId:msgId,target:grokTarget.name});
+     throw new Error(`转交 ${grokTarget.name} 失败（HTTP ${result.status??0}）`);
+    }
+    this.recordMessageRoute(msgId,grokTarget.name,'operator',now);
+    this.recordGatewayEvent('warn','operator',`控制台人工中断本地并立即转交 ${grokTarget.name}`,{messageId:msgId,target:grokTarget.name});
+    await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:msgId,target:'operator',workerId:null,label:null,runtime:grokTarget.name,tried:[],fallback:true});
+    message=`已中断本地并立即转交 ${grokTarget.name} 处理`;
+    break;
+   }
+   case 'retry_other_mac':{
+    const msgId=typeof body.messageId==='string'?body.messageId.trim():'';
+    if(!msgId)throw new Error('缺少 messageId');
+    const excludeRaw=typeof body.excludeWorkerId==='string'?body.excludeWorkerId.trim():'';
+    const currentInf=this.ctx.storage.sql.exec<{worker_id:string}>('SELECT worker_id FROM in_flight_dispatches WHERE message_id=?',msgId).toArray()[0];
+    const excludeId=excludeRaw||currentInf?.worker_id||'';
+    const event=this.buildNormalizedForMessage(msgId,now);
+    this.wsPool().cancelSession(event.sessionId||active.id,now);
+    this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',msgId);
+    this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',msgId);
+    const excluded=excludeId?new Set([excludeId]):undefined;
+    const wsRes=await this.wsPool().dispatch('agy',event,now,excluded);
+    if(!wsRes.ok||!wsRes.workerId){
+     this.recordGatewayEvent('warn','operator','控制台换机重试失败：无其他就绪本地节点',{messageId:msgId});
+     throw new Error('没有其他就绪的本地 Mac 可接单，可改点「立即转 Grok」');
+    }
+    this.ctx.storage.sql.exec('INSERT OR REPLACE INTO in_flight_dispatches (message_id,worker_id,target,normalized,dispatched_at) VALUES(?,?,?,?,?)',msgId,wsRes.workerId,'agy',JSON.stringify(event),now);
+    this.recordMessageRoute(msgId,'local','',now);
+    this.recordGatewayEvent('ok','operator',`控制台已改派至节点 ${wsRes.label||wsRes.workerId}`,{messageId:msgId,target:wsRes.workerId});
+    await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:msgId,target:'agy',workerId:wsRes.workerId,label:wsRes.label??null,runtime:wsRes.runtime??null,tried:wsRes.tried,fallback:false});
+    message=`已改派至 ${wsRes.label||wsRes.workerId} 重新执行`;
+    break;
+   }
+   case 'abort_message':{
+    const msgId=typeof body.messageId==='string'?body.messageId.trim():'';
+    if(!msgId)throw new Error('缺少 messageId');
+    this.wsPool().cancelSession(active.id,now);
+    this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',msgId);
+    this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',msgId);
+    this.ctx.storage.sql.exec("UPDATE messages SET state='aborted',reply='[控制台人工中止]' WHERE id=? AND state='pending'",msgId);
+    this.ctx.waitUntil(this.stopTypingIndicator());
+    this.recordGatewayEvent('warn','operator','控制台强制中止消息并标记结束',{messageId:msgId});
+    message='已强制中止该任务并关闭等待态';
+    break;
+   }
+   case 'kick_worker':{
+    const workerId=typeof body.workerId==='string'?body.workerId.trim():'';
+    if(!workerId)throw new Error('缺少 workerId');
+    const kicked=this.wsPool().kickWorker(workerId);
+    this.recordGatewayEvent('warn','operator',kicked?`控制台强制踢下线节点：${workerId}`:`节点 ${workerId} 已离线`,{target:workerId});
+    await this.failoverInFlightDispatches(workerId);
+    message=kicked?`已断开 ${workerId} 并自动接管其未完成任务`:`节点 ${workerId} 当前不在线`;
+    break;
+   }
+   case 'flush_outbox':{
+    const b=await this.ctx.storage.get<Binding>('binding');
+    if(!b)throw new Error('微信未连接');
+    this.ctx.storage.sql.exec('UPDATE grok_outbox SET attempts=0,next=?',now);
+    this.recordGatewayEvent('info','operator','控制台触发立即重试投递队列');
+    await this.flushGrok(b.generation);
+    message='已触发队列立即重新投递';
+    break;
+   }
+   case 'clear_outbox':{
+    this.ctx.storage.sql.exec('DELETE FROM grok_outbox');
+    this.recordGatewayEvent('warn','operator','控制台已清空待投递/失败队列');
+    message='已清空待投递队列';
     break;
    }
    case 'dispatch':{
@@ -1292,6 +1556,7 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
    this.ctx.storage.sql.exec(CREATE_MESSAGE_ROUTES);
    this.ctx.storage.sql.exec(CREATE_IN_FLIGHT);
+   this.ctx.storage.sql.exec(CREATE_GATEWAY_EVENTS);
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
    this.ctx.storage.sql.exec(CREATE_READER_DOCS);
    this.ctx.storage.sql.exec(CREATE_APPROVALS);
