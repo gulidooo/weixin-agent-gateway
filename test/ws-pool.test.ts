@@ -554,7 +554,7 @@ test('readiness probe skips unready Mac, dynamic models update /model, progress 
     await new Promise((r) => setTimeout(r, 60));
 
     // /nodes shows Mac-A as unready, /model shows dynamic models, and ws 2 binds workspace!
-    nextMsgs = [textMsg('c-nodes', 'nodes'), textMsg('c-route', 'route 2'), textMsg('c-model', 'model'), textMsg('c-ws', 'ws 2')];
+    nextMsgs = [textMsg('c-nodes', '/nodes'), textMsg('c-route', 'route 2'), textMsg('c-model', '/model'), textMsg('c-ws', 'ws 2')];
     await call('/poll');
     assert.ok(wechatSent.some((t) => t.includes('未就绪(未登录 agy)')));
     assert.ok(wechatSent.some((t) => t.includes('Claude Opus 5.5 (High)')));
@@ -575,8 +575,8 @@ test('readiness probe skips unready Mac, dynamic models update /model, progress 
     assert.ok(wechatSent.some((t) => t.includes('仍在处理中（已用时 30s）')));
     assert.equal((await call('/receive')).data.messages.some((m: any) => m.messageId === 'm-skip-unready'), true);
 
-    // stop command broadcasts cancel frame to online workers
-    nextMsgs = [textMsg('c-stop', 'stop')];
+    // /stop command broadcasts cancel frame to online workers
+    nextMsgs = [textMsg('c-stop', '/stop')];
     await call('/poll');
     const cancelFrame = await macB.waitFor((m) => m.type === 'cancel');
     assert.equal(cancelFrame.sessionId, 'default');

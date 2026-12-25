@@ -133,6 +133,8 @@ async function main() {
       reason: capabilities.reason,
       supportsModel: capabilities.supportsModel,
       supportsWorkspace: capabilities.supportsWorkspace,
+      defaultModel: config.agyModel || capabilities.models[0]?.id || '',
+      defaultWorkspace: workspaceCatalog[0]?.name || path.basename(path.resolve(config.workdir)) || 'workspace',
       models: capabilities.models,
       workspaces: capabilities.workspaces,
     });
