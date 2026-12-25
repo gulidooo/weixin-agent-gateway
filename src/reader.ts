@@ -222,14 +222,28 @@ footer{margin-top:18px;text-align:center;font-size:12px;color:var(--muted)}
 <script nonce="${nonce}">
 'use strict';
 async function copyText(str, btn, origLabel) {
+  let ok = false;
   try {
-    await navigator.clipboard.writeText(str);
-    btn.textContent = '已复制 ✓';
-    setTimeout(() => { btn.textContent = origLabel; }, 1600);
-  } catch {
-    btn.textContent = '长按复制';
-    setTimeout(() => { btn.textContent = origLabel; }, 1800);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(str);
+      ok = true;
+    }
+  } catch {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch {}
   }
+  btn.textContent = ok ? '已复制 ✓' : '长按复制';
+  setTimeout(() => { btn.textContent = origLabel; }, 1600);
 }
 
 // 1. Copy full markdown & code blocks
@@ -282,11 +296,11 @@ if (headings.length >= 2) {
   tocBox.hidden = false;
 }
 
-// 5. Interactive tables: click header to sort + one-click UTF-8 BOM CSV export
+// 5. Interactive tables: click header to sort + copy table (TSV for Excel/Numbers) + UTF-8 BOM CSV export
 function parseSortKey(raw) {
   const s = (raw || '').trim();
-  const num = Number(s.replace(/[¥$€£,%+,\s]/g, '').replace(/元|股|万|亿/g, ''));
-  if (s && Number.isFinite(num) && /[0-9]/.test(s) && !/^[^0-9.-]*[a-zA-Z\u4e00-\u9fff]{3,}/.test(s)) {
+  const num = Number(s.replace(/[¥$€£,%+,\\s]/g, '').replace(/元|股|万|亿/g, ''));
+  if (s && Number.isFinite(num) && /[0-9]/.test(s) && !/^[^0-9.-]*[a-zA-Z\\u4e00-\\u9fff]{3,}/.test(s)) {
     return { isNum: true, val: num, str: s };
   }
   return { isNum: false, val: 0, str: s };
@@ -297,7 +311,23 @@ for (const wrap of document.querySelectorAll('.table-wrap')) {
   const bar = document.createElement('div');
   bar.className = 'table-tools';
   const hint = document.createElement('span');
-  hint.textContent = '点击表头可排序 · 可左右滑动';
+  hint.textContent = '点表头可排序 · 左右滑动';
+  const btnGroup = document.createElement('div');
+  btnGroup.className = 'actions';
+  const copyTblBtn = document.createElement('button');
+  copyTblBtn.type = 'button';
+  copyTblBtn.className = 'csv-btn';
+  copyTblBtn.textContent = '复制表格';
+  copyTblBtn.addEventListener('click', () => {
+    const tsv = Array.from(table.querySelectorAll('tr'))
+      .map((tr) =>
+        Array.from(tr.querySelectorAll('th,td'))
+          .map((cell) => (cell.textContent || '').replace(/[↑↓]/g, '').replace(/[\\r\\n\\t]+/g, ' ').trim())
+          .join('\\t'),
+      )
+      .join('\\n');
+    copyText(tsv, copyTblBtn, '复制表格');
+  });
   const csvBtn = document.createElement('button');
   csvBtn.type = 'button';
   csvBtn.className = 'csv-btn';
@@ -308,14 +338,22 @@ for (const wrap of document.querySelectorAll('.table-wrap')) {
         .map((cell) => '"' + (cell.textContent || '').replace(/[↑↓]/g, '').trim().replace(/"/g, '""') + '"')
         .join(','),
     );
-    const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'table.csv';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const csvText = '\\uFEFF' + rows.join('\\n');
+    try {
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'table.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    } catch {
+      copyText(csvText, csvBtn, '导出 CSV');
+    }
   });
-  bar.append(hint, csvBtn);
+  btnGroup.append(copyTblBtn, csvBtn);
+  bar.append(hint, btnGroup);
   wrap.insertBefore(bar, table);
 
   const ths = Array.from(table.querySelectorAll('thead th'));
