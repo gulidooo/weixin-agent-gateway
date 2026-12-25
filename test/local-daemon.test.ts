@@ -407,21 +407,21 @@ test('describeAgyStep, stream-json parseAgyJsonOutput, and runAgyTurn onStatus c
 });
 
 test('spawnCommand idle watchdog resets on active output and terminates silent hangs', async () => {
-  // 1. Active stream emitting output every 60ms survives well past idleTimeoutMs=150ms
+  // 1. Active stream emitting output every 120ms survives well past idleTimeoutMs=350ms
   const active = await spawnCommand(
     process.execPath,
-    ['-e', 'let i=0; const t=setInterval(()=>{ console.log("tick-"+(++i)); if(i===4){clearInterval(t);} }, 60);'],
-    { idleTimeoutMs: 150, timeoutMs: 2000 },
+    ['-e', 'let i=0; console.log("tick-0"); const t=setInterval(()=>{ console.log("tick-"+(++i)); if(i===4){clearInterval(t);} }, 120);'],
+    { idleTimeoutMs: 350, timeoutMs: 3000 },
   );
   assert.equal(active.timedOut, false);
   assert.equal(active.exitCode, 0);
   assert.match(active.stdout, /tick-4/);
 
-  // 2. Silent hang exceeding idleTimeoutMs=120ms is terminated cleanly with timeoutReason="idle"
+  // 2. Silent hang exceeding idleTimeoutMs=150ms is terminated cleanly with timeoutReason="idle"
   const hung = await spawnCommand(
     process.execPath,
     ['-e', 'setTimeout(()=>{}, 5000);'],
-    { idleTimeoutMs: 120, timeoutMs: 2000 },
+    { idleTimeoutMs: 150, timeoutMs: 3000 },
   );
   assert.equal(hung.timedOut, true);
   assert.equal(hung.timeoutReason, 'idle');

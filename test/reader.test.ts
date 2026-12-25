@@ -116,6 +116,11 @@ test('POST /api/render-doc requires auth and GET /r/:token serves strict-CSP HTM
     assert.match(html, /会话记录 \(1\)/);
     assert.match(html, /帮我对比五粮液和腾讯/);
 
+    // Validate the emitted inline script parses cleanly with zero JS syntax errors!
+    const scriptMatches = Array.from(html.matchAll(/<script\b(?![^>]*type="application\/json")[^>]*>([\s\S]*?)<\/script>/g));
+    assert.equal(scriptMatches.length, 1, 'expected exactly one executable inline script');
+    assert.doesNotThrow(() => new Function(scriptMatches[0]![1]!), 'inline reader script must be valid JavaScript');
+
     // Nonexistent token returns 404
     const missing = await mf.dispatchFetch(`${ORIGIN}/r/${'a'.repeat(43)}`);
     assert.equal(missing.status, 404);
