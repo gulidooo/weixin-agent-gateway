@@ -10,6 +10,7 @@ export type ParsedGatewayCommand =
   | { type: 'route'; target?: string }
   | { type: 'model'; model?: string }
   | { type: 'workspace'; workspace?: string }
+  | { type: 'view'; mode?: string }
   | { type: 'progress' }
   | { type: 'cancel' }
   | { type: 'nodes' }
@@ -151,6 +152,17 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
   const bareWsNum = /^ws\s+([1-9]\d*)$/i.exec(trimmed);
   if (bareWsNum) {
     return { type: 'workspace', workspace: bareWsNum[1]! };
+  }
+
+  // /view [auto|card|text|1|2|3] | 视图 [mode] | 显示模式 [mode] | numeric quick shortcut: "view 2"
+  const viewMatch = /^(?:\/view|视图|显示模式)(?:\s+([\s\S]+))?$/i.exec(trimmed);
+  if (viewMatch) {
+    const mode = viewMatch[1]?.trim();
+    return mode ? { type: 'view', mode } : { type: 'view' };
+  }
+  const bareViewNum = /^view\s+([1-9]\d*)$/i.exec(trimmed);
+  if (bareViewNum) {
+    return { type: 'view', mode: bareViewNum[1]! };
   }
 
   // /ps | /progress | /task | 进度 | 查看进度
@@ -631,6 +643,47 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       return `已将会话「${active.name}」工作区切换为：${display}。下一条发给 agy 的消息将在该目录执行。`;
     }
 
+    case 'view': {
+      const active = store.getActiveSession(now);
+      const currentMode = active.viewMode || 'auto';
+      const rawArg = (cmd.mode ?? '').trim().toLowerCase();
+      const modeDesc: Record<'auto' | 'card' | 'text', string> = {
+        auto: 'auto（智能：≤200字清爽文本，>200字或含表格出高清卡片图+摘要，长文/代码附阅览页）',
+        card: 'card（强制高清卡片图 + 3行速览摘要）',
+        text: 'text（纯卡片化文本，不发图）',
+      };
+      if (!rawArg) {
+        return [
+          `当前会话「${active.name}」显示模式：${currentMode}`,
+          '可选模式（发「/view 序号」秒切，仅本地 agy 生效）：',
+          `1. ${modeDesc.auto}`,
+          `2. ${modeDesc.card}`,
+          `3. ${modeDesc.text}`,
+        ].join('\n');
+      }
+      const map: Record<string, 'auto' | 'card' | 'text'> = {
+        '1': 'auto',
+        auto: 'auto',
+        default: 'auto',
+        智能: 'auto',
+        默认: 'auto',
+        '2': 'card',
+        card: 'card',
+        卡片: 'card',
+        图片: 'card',
+        '3': 'text',
+        text: 'text',
+        纯文本: 'text',
+        文本: 'text',
+      };
+      const picked = map[rawArg];
+      if (!picked) {
+        return `无效的显示模式「${cmd.mode}」。请发送 /view 1（auto）、/view 2（card）或 /view 3（text）。`;
+      }
+      store.setSessionViewMode(active.id, picked === 'auto' ? '' : picked, now);
+      return `已将会话「${active.name}」显示模式切换为：${modeDesc[picked]}。下一条回复即生效。`;
+    }
+
     case 'progress': {
       const active = store.getActiveSession(now);
       const task = ctx.activeTask;
@@ -750,6 +803,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '【本地 agy 专属】',
         '/model [序号|all|default] — 查看 Top 8 / 全部模型并切换',
         '/ws [序号|default] — 切换本地工作区（如 /ws 2）',
+        '/view [1|2|3] — 切换显示模式（智能卡片图 / 强制卡片 / 纯文本）',
         '注：云端 Grok 不支持切换模型与工作区',
         '',
         '【控制与帮助】',
@@ -764,7 +818,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '· 自动容灾：首选 Mac 离线/未登录自动切备机，全离线降级 Grok',
         '· 角标：回复末尾带「节点·模型·工作区」',
         '· 多模态：支持收发图片、PDF、zip，本地图表/文件可原生回传',
-        '· 快捷输入：带数字序号支持省斜杠（如 use 2 / route 1 / model 1 / ws 2）',
+        '· 快捷输入：带数字序号支持省斜杠（如 use 2 / route 1 / model 1 / ws 2 / view 2）',
         '',
         statusLine,
       ].join('\n');

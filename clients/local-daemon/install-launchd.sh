@@ -59,8 +59,9 @@ fi
 # Copy daemon runtime files outside ~/Documents so macOS launchd is never blocked by Documents TCC.
 cp "$SCRIPT_DIR/daemon.mjs" "$CONFIG_DIR/daemon.mjs"
 cp "$SCRIPT_DIR/executors.mjs" "$CONFIG_DIR/executors.mjs"
+cp "$SCRIPT_DIR/card-renderer.mjs" "$CONFIG_DIR/card-renderer.mjs"
 chmod 700 "$CONFIG_DIR/daemon.mjs"
-chmod 600 "$CONFIG_DIR/executors.mjs"
+chmod 600 "$CONFIG_DIR/executors.mjs" "$CONFIG_DIR/card-renderer.mjs"
 
 cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash

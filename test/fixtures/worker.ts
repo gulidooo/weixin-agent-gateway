@@ -1,4 +1,5 @@
 import { WeixinAccount } from '../../src/account';
+import { renderReaderHtmlPage, renderReaderNotFoundPage } from '../../src/reader';
 /** Test-only storage hooks. Never exported by the production Worker. */
 export class TestAccount extends WeixinAccount {
  async seed() {
@@ -22,6 +23,11 @@ export default {
   const path=new URL(request.url).pathname;
   if(path==='/ws/agent'){
    return stub.fetch(request);
+  }
+  const readerMatch=/^\/r\/([A-Za-z0-9_-]{32,64})$/.exec(path);
+  if(readerMatch && request.method==='GET'){
+   const doc=await stub.getReaderDoc(readerMatch[1]!);
+   return doc?renderReaderHtmlPage(doc):renderReaderNotFoundPage();
   }
   const data=request.method==='POST'?await request.json() as any:{};
   try{
@@ -47,6 +53,7 @@ export default {
     case '/ctx-search':value=await stub.ctxSearch(data);break;
     case '/ctx-compact':value=await stub.ctxCompact(data);break;
     case '/ctx-rename':value=await stub.ctxRename(data);break;
+    case '/render-doc':value=await stub.createReaderDoc(data);break;
     default:return new Response('not found',{status:404});
    }
    return Response.json(value);

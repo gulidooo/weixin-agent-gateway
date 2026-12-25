@@ -5,8 +5,10 @@ import path from 'node:path';
 import { rmSync } from 'node:fs';
 import {
   LocalStateStore,
+  analyzeReplyPresentation,
   appendSourceFooter,
   buildAgentPrompt,
+  buildWeChatSummary,
   describeAgyStep,
   discoverLocalWorkspaces,
   extractAndStripTitle,
@@ -25,6 +27,7 @@ import {
   spawnCommand,
   splitWeChatText,
 } from '../clients/local-daemon/executors.mjs';
+import { buildCardHtml } from '../clients/local-daemon/card-renderer.mjs';
 
 test('parseAgyJsonOutput parses valid agy JSON (SUCCESS and OK) even with leading diagnostic lines', () => {
   const stdout = [
@@ -423,4 +426,41 @@ test('spawnCommand idle watchdog resets on active output and terminates silent h
   );
   assert.equal(hung.timedOut, true);
   assert.equal(hung.timeoutReason, 'idle');
+});
+
+test('Scheme 1/2/3 presentation: table-to-mobile-cards, 200-char threshold routing, summary, and safe card HTML', () => {
+  // Scheme 1: Markdown table converts to clean vertical mobile cards
+  const tableMd = '### 持仓\n\n| 标的 | 现价 | 建议 |\n| --- | --- | --- |\n| 五粮液 | 128.5 | 观望 |\n| 腾讯 | 412 | 持有 |';
+  const mobile = formatForWeChat(tableMd);
+  assert.match(mobile, /【持仓】/);
+  assert.match(mobile, /▸ 五粮液\n  现价：128\.5 ｜ 建议：观望/);
+  assert.match(mobile, /▸ 腾讯\n  现价：412 ｜ 建议：持有/);
+
+  // Auto threshold: <=200 plain text -> text; >200 or table/code -> card
+  const shortPres = analyzeReplyPresentation('今天市场震荡，建议继续观望。', 'auto', 200);
+  assert.equal(shortPres.shouldRenderCard, false);
+  assert.equal(shortPres.shouldCreateReader, false);
+
+  const longPres = analyzeReplyPresentation('这是一段超过两百字的详细分析。'.repeat(20), 'auto', 200);
+  assert.equal(longPres.shouldRenderCard, true);
+
+  const tablePres = analyzeReplyPresentation(tableMd, 'auto', 200);
+  assert.equal(tablePres.shouldRenderCard, true);
+  assert.equal(tablePres.shouldCreateReader, true);
+
+  const forcedText = analyzeReplyPresentation(tableMd, 'text', 200);
+  assert.equal(forcedText.shouldRenderCard, false);
+
+  const forcedCard = analyzeReplyPresentation('好的，收到。', 'card', 200);
+  assert.equal(forcedCard.shouldRenderCard, true);
+
+  // 3-line summary
+  const summary = buildWeChatSummary('## 结论\n\n第一点建议。\n\n第二点补充。\n\n第三点细节。', 120);
+  assert.match(summary, /【结论】/);
+  assert.match(summary, /第一点建议/);
+
+  // Card HTML escapes XSS and renders table
+  const html = buildCardHtml(tableMd + '\n\n<script>alert(1)</script>', { title: '测试卡片' });
+  assert.match(html, /<table>/);
+  assert.ok(!html.includes('<script>alert(1)</script>'));
 });
