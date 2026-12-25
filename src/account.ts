@@ -10,9 +10,11 @@ import {CREATE_GROK_OUTBOX,GROK_MAX_ATTEMPTS,GROK_RETENTION_MS,backoffMs} from '
 import {buildNormalizedBurstEvent,buildNormalizedTestEvent,getWebhookStrategy,postWebhook,resolveWebhookTargets,type NormalizedWeixinEvent} from './webhook-adapter';
 import {SessionStore} from './session-store';
 import {ContextStore,type ContextRole} from './context-store';
-import {executeGatewayCommand,parseGatewayCommand} from './command-router';
+import {buildOrderedModels,executeGatewayCommand,parseGatewayCommand,resolveEffectiveModelAndWorkspace} from './command-router';
 import {DEFAULT_WORKER_STALE_MS,DEFAULT_WS_ACK_TIMEOUT_MS,WsWorkerPool,resolveWsOfflineFallback} from './ws-pool';
 import {CREATE_READER_DOCS,DEFAULT_READER_TTL_MS,MAX_READER_DOCS,MAX_READER_MARKDOWN_BYTES,generateReaderToken,type ReaderDocMeta,type ReaderDocRecord} from './reader';
+import {CREATE_APPROVALS,DEFAULT_APPROVAL_TTL_MS,MAX_APPROVALS_STORED,MAX_APPROVAL_DIFF_BYTES,type ApprovalRecord,type ApprovalStatus} from './approval';
+import {CONSOLE_KEY_TTL_MS,CREATE_CONSOLE_KEYS} from './console';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
 type TypingTicketCache = { owner:string; ticket:string; expiresAt:number };
@@ -46,6 +48,8 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
   ctx.storage.sql.exec(CREATE_GROK_BURST);
   ctx.storage.sql.exec(CREATE_READER_DOCS);
+  ctx.storage.sql.exec(CREATE_APPROVALS);
+  ctx.storage.sql.exec(CREATE_CONSOLE_KEYS);
   this.ensureOutboxColumns();
   this.sessions().init();
   this.context().init();
@@ -115,8 +119,10 @@ export class WeixinAccount extends DurableObject<Env> {
   const names=new Set<string>(targets.keys());
   for(const w of workers){names.add(w.runtime);}
   for(const w of workers){names.add(w.workerId);}
+  const readyRuntime=workers.find(w=>w.ready)?.runtime??null;
+  const effectiveDefaultTarget=readyRuntime??defaultTarget?.name??workers[0]?.runtime??null;
   const fallback=resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,'agy');
-  return {targets,defaultTarget,workers,availableTargets:Array.from(names),offlineFallbackTarget:fallback?.name??null};
+  return {targets,defaultTarget,effectiveDefaultTarget,workers,availableTargets:Array.from(names),offlineFallbackTarget:fallback?.name??null};
  }
  private events() { return new EventStore(this.ctx,(this.env.CALLBACK_HOSTS ?? '').split(',').map(x=>x.trim()).filter(Boolean)); }
  async subscribe(params:EventSubscribeParams,oauthGrant?:string) { return this.events().subscribe(params,oauthGrant); }
@@ -233,7 +239,8 @@ export class WeixinAccount extends DurableObject<Env> {
   // incrementing here as well would double-count inbound messages.
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
   const onlineWorkers=this.wsPool().listWorkers(now);
-  const requestedTarget=session.target||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
+  const readyRuntime=onlineWorkers.find(w=>w.ready)?.runtime||'';
+  const requestedTarget=session.target||readyRuntime||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
   if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
     rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
@@ -278,6 +285,7 @@ export class WeixinAccount extends DurableObject<Env> {
     const batch={at:new Date().toISOString(),total:updates.msgs.length,accepted:0,inserted:0,duplicates:0,skipped:{type:0,owner:0,id:0,context:0,no_text:0}};
     const ackTargets:{id:string;sender:string;context:string}[]=[];
     const commandReplies:{id:string;sender:string;context:string;text:string}[]=[];
+    const pendingConsoleCmds:{id:string;sender:string;context:string;revoke:boolean}[]=[];
     // A burst that is already due is flushed before new messages join it, so they start a fresh burst.
     this.flushBurst();
     let burstAcked=this.burstRows().length>0;
@@ -301,14 +309,18 @@ export class WeixinAccount extends DurableObject<Env> {
        const insertedCmd=this.ctx.storage.sql.exec("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,'sent',NULL,NULL,?) RETURNING id",msg.message_id,msg.from_user_id,visible,msg.context_token??'',now).toArray();
        if(insertedCmd.length){
         batch.inserted++;
-        const {availableTargets,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
-        const activeSession=this.sessions().getActiveSession(now);
-        const availableModels=this.wsPool().getAvailableModels('agy',now);
-        const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
-        const activeTask=this.wsPool().getActiveTask(activeSession.id,now);
-        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},now});
-        this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
-        if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
+        if(cmd.type==='console'){
+         if(msg.context_token)pendingConsoleCmds.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,revoke:Boolean(cmd.revoke)});
+        }else{
+         const {availableTargets,effectiveDefaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
+         const activeSession=this.sessions().getActiveSession(now);
+         const availableModels=this.wsPool().getAvailableModels('agy',now);
+         const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
+         const activeTask=this.wsPool().getActiveTask(activeSession.id,now);
+         const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:effectiveDefaultTarget,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},now});
+         this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
+         if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
+        }
        }else batch.duplicates++;
        continue;
       }
@@ -335,8 +347,26 @@ export class WeixinAccount extends DurableObject<Env> {
      this.ctx.storage.sql.exec('DELETE FROM instant_acks WHERE created < ?',Date.now()-GROK_RETENTION_MS);
      this.ctx.storage.sql.exec('DELETE FROM offline_notices WHERE created < ?',Date.now()-GROK_RETENTION_MS);
      this.ctx.storage.sql.exec('DELETE FROM reader_docs WHERE expires_at <= ?',Date.now());
+     this.ctx.storage.sql.exec("UPDATE approvals SET status='expired' WHERE status='pending' AND expires_at <= ?",Date.now());
+     this.ctx.storage.sql.exec('DELETE FROM approvals WHERE created_at < ?',Date.now()-7*86400_000);
+     this.ctx.storage.sql.exec('DELETE FROM console_keys WHERE expires_at <= ?',Date.now());
     });
     if(batch.total>0)await this.ctx.storage.put('lastNonEmptyBatch',batch);
+    for(const cCmd of pendingConsoleCmds){
+     try{
+      let text:string;
+      if(cCmd.revoke){
+       await this.revokeConsoleKeys();
+       text='已作废全部旧控制台登录链接。如需重新打开，请再次发送 /console。';
+      }else{
+       const minted=await this.mintConsoleKey();
+       const origin=(this.env.APP_ORIGIN?.trim()||'https://weixin-agent-gateway.yyx3254.workers.dev').replace(/\/+$/,'');
+       text=`🎛️ 个人移动控制台（30 天有效，点开可收藏/浮窗）：\n${origin}/console?k=${minted.key}\n支持一键切会话、选节点/模型/工作区、看实时进度与审批 Diff。\n如需作废旧链接，发送 /console revoke。`;
+      }
+      this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',text,cCmd.id);
+      commandReplies.push({id:cCmd.id,sender:cCmd.sender,context:cCmd.context,text});
+     }catch{/* Best-effort console link minting. */}
+    }
     // Instant ack goes out right after the message is durably stored and before the Grok webhook is
     // delivered, so the owner sees it without waiting for the webhook routine to start.
     for(const cmdReply of commandReplies){
@@ -582,10 +612,58 @@ export class WeixinAccount extends DurableObject<Env> {
   if((await active())?.generation!==b.generation)throw new Error('Attachment not available');
   return attachment;
  }
+ private buildGatewaySummary(markdown:string,maxChars=260,maxLines=5):string {
+  const clean=markdown
+   .replace(/\r\n/g,'\n')
+   .replace(/```[a-zA-Z0-9_+#.-]*\n([\s\S]*?)```/g,(_m,code)=>`\n${String(code).trim()}\n`)
+   .replace(/^#{1,6}\s+(.+?)\s*$/gm,'【$1】')
+   .replace(/^>\s?(.*)$/gm,'▎$1')
+   .replace(/^\s*[-*+]\s+/gm,'• ')
+   .replace(/\*\*([^*\n]+)\*\*/g,'$1')
+   .replace(/__([^_\n]+)__/g,'$1')
+   .replace(/`([^`\n]+)`/g,'$1')
+   .replace(/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/gm,'')
+   .replace(/\n{3,}/g,'\n\n')
+   .trim();
+  const lines=clean.split('\n').map(l=>l.trim()).filter(Boolean);
+  const picked:string[]=[];
+  let total=0;
+  for(const line of lines){
+   if(picked.length>=maxLines)break;
+   const remaining=maxChars-total;
+   if(remaining<=12)break;
+   const clipped=line.length>remaining?line.slice(0,remaining-1)+'…':line;
+   picked.push(clipped);
+   total+=clipped.length+1;
+  }
+  return picked.join('\n')||clean.slice(0,maxChars);
+ }
  async reply(messageId:string,text:string) {
   if(!text.trim() || text.length>4000 || text.includes('\u0000'))throw new Error('Invalid reply');
-  const res=await this.sendReply(messageId,text,(client,b,row,clientId)=>client.sendText({toUserId:row.sender,text,contextToken:row.context,clientId}));
+  let deliveredText=text;
+  let originalDigest:string|null=null;
+  const originBase=(this.env.APP_ORIGIN?.trim()||'').replace(/\/+$/,'');
+  const active=this.sessions().getActiveSession();
+  const hasTable=/(?:^|\n)\s*\|.+\|\s*\n\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*(?:\n|$)/.test(text);
+  const hasCode=/```[\s\S]*?```/.test(text);
+  const shouldWrapReader=Boolean(originBase)&&!text.includes('/r/')&&active.viewMode!=='text'&&(active.viewMode==='reader'||text.trim().length>200||hasTable||hasCode);
+  if(shouldWrapReader){
+   originalDigest=await sha256(text);
+   const dup=this.ctx.storage.sql.exec('SELECT 1 FROM reply_digests WHERE message_id=? AND digest=?',messageId,originalDigest).toArray().length>0;
+   if(dup)return {status:'sent',duplicateSuppressed:true};
+   try{
+    const created=await this.createReaderDoc({
+     title:active.name==='default'?'AI 回复详情':active.name,
+     markdown:text,
+     meta:{sessionId:active.id,sessionName:active.name,workerLabel:active.target||'grok'},
+    });
+    const summary=this.buildGatewaySummary(text,260,5);
+    deliveredText=`${summary}\n\n📖 完整排版（表格排序/导出CSV/复制代码）：${originBase}/r/${created.token}`;
+   }catch{/* Fall back to original text if reader doc creation fails. */}
+  }
+  const res=await this.sendReply(messageId,deliveredText,(client,b,row,clientId)=>client.sendText({toUserId:row.sender,text:deliveredText,contextToken:row.context,clientId}));
   if(res.status==='sent'&&!('duplicateSuppressed' in res&&res.duplicateSuppressed)){
+   if(originalDigest){try{this.ctx.storage.sql.exec('INSERT OR IGNORE INTO reply_digests VALUES (?,?)',messageId,originalDigest);}catch{/* ignore */}}
    try{this.context().append({role:'assistant',content:text,now:Date.now()});}catch{/* Best-effort context capture. */}
   }
   return res;
@@ -782,6 +860,279 @@ export class WeixinAccount extends DurableObject<Env> {
   }
   return {token:row.token,title:row.title,markdown:row.markdown,meta,createdAt:row.created_at,expiresAt:row.expires_at,...(timeline?{timeline}:{})};
  }
+ /** Dispatches a synthetic owner prompt (from HTML reader quick actions, approval resume, or /console) to local Mac or cloud Grok. */
+ async dispatchSyntheticPrompt(params:{text:string;sessionId?:string;preferredTarget?:string}) {
+  const prompt=params.text.trim().slice(0,12000);
+  if(!prompt)throw new Error('Prompt must not be empty');
+  const b=await this.ctx.storage.get<Binding>('binding');
+  if(!b)throw new Error('WeChat account is not connected');
+  const now=Date.now();
+  const latestCtx=this.ctx.storage.sql.exec<{context:string}>(
+   "SELECT context FROM messages WHERE sender=? AND context<>'' AND created>=? ORDER BY created DESC,rowid DESC LIMIT 1",
+   b.owner,now-PUSH_CONTEXT_MAX_AGE_MS,
+  ).toArray()[0];
+  if(!latestCtx?.context)throw new Error('缺少有效的微信会话上下文（请先在微信发一条消息）');
+
+  if(params.sessionId&&params.sessionId.trim()){
+   const cur=this.sessions().getActiveSession(now);
+   if(cur.id!==params.sessionId.trim())this.sessions().switchSession(params.sessionId.trim(),now);
+  }
+  const session=this.sessions().getActiveSession(now);
+  const {targets,defaultTarget}=resolveWebhookTargets(this.env);
+  const onlineWorkers=this.wsPool().listWorkers(now);
+  const readyRuntime=onlineWorkers.find(w=>w.ready)?.runtime||'';
+  const requestedTarget=params.preferredTarget?.trim().toLowerCase()||session.target||readyRuntime||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
+  if(!requestedTarget)throw new Error('没有可用的 Agent 路由目标');
+
+  const messageId='act-'+crypto.randomUUID();
+  this.ctx.storage.sql.exec("INSERT INTO messages VALUES(?,?,?,?,'pending',NULL,NULL,?)",messageId,b.owner,prompt,latestCtx.context,now);
+  try{this.context().append({sessionId:session.id,role:'user',content:prompt,messageId,now});}catch{/* ignore */}
+  const normalized=buildNormalizedBurstEvent(
+   [{messageId,text:prompt,attachments:[],createdAt:now}],
+   {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount+1,workerSessions:session.workerSessions},
+  );
+  const httpTarget=targets.get(requestedTarget);
+  const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
+  const body=strategy.formatBody(normalized);
+  this.ctx.storage.sql.exec('INSERT OR IGNORE INTO grok_outbox (id,body,attempts,next,created,target,normalized) VALUES(?,?,0,?,?,?,?)',messageId,body,now,now,requestedTarget,JSON.stringify(normalized));
+  await this.setTypingIndicator(b,1,latestCtx.context,true);
+  await this.flushGrok(b.generation);
+  return {ok:true,messageId,target:requestedTarget,sessionId:session.id,sessionName:session.name};
+ }
+ /** Triggers a quick follow-up action directly from a /r/<token> interactive reader page. */
+ async triggerReaderAction(token:string,action:string,userPrompt?:string) {
+  const doc=await this.getReaderDoc(token);
+  if(!doc)throw new Error('文档不存在或已过期');
+  const excerpt=doc.markdown.slice(0,5000);
+  const workers=this.wsPool().listWorkers();
+  const hasReadyLocal=workers.some(w=>w.ready);
+  let prompt='';
+  let preferredTarget:string|undefined;
+  if(action==='save_inote'){
+   prompt=`请将下面这篇报告按 iNote（Obsidian）笔记规范整理并归档沉淀到我的 iNote 笔记库中，完成后在微信告诉我保存的文件路径和要点：\n\n标题：${doc.title}\n\n${excerpt}`;
+   if(hasReadyLocal)preferredTarget='agy';
+  }else if(action==='export_excel'){
+   prompt=`请将下面这篇报告中的数据与表格整理生成一份排版美观、列宽自适应的 .xlsx Excel 文件，并通过 wechat_reply_file 原生发回微信给我：\n\n标题：${doc.title}\n\n${excerpt}`;
+   if(hasReadyLocal)preferredTarget='agy';
+  }else if(action==='followup'){
+   const q=(userPrompt??'').trim().slice(0,1000);
+   if(!q)throw new Error('请输入要追问的内容');
+   prompt=`针对刚才的报告《${doc.title}》，继续追问：${q}`;
+  }else{
+   throw new Error('不支持的操作类型');
+  }
+  const res=await this.dispatchSyntheticPrompt({text:prompt,sessionId:doc.meta.sessionId,preferredTarget});
+  return {ok:true,target:res.target,message:`已派发至 ${res.target} 处理，结果将自动发回微信！`};
+ }
+ /** Creates a one-time colored git diff / command approval card and notifies the owner in WeChat. */
+ async createApproval(params:{title:string;summary:string;diff?:string;command?:string;timeout_seconds?:number;auto_resume?:boolean;session_id?:string}) {
+  const title=params.title.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,120);
+  const summary=params.summary.trim().slice(0,2000);
+  if(!title||!summary)throw new Error('title and summary are required');
+  const diff=(params.diff??'').slice(0,MAX_APPROVAL_DIFF_BYTES);
+  const command=(params.command??'').trim().slice(0,2000);
+  const now=Date.now();
+  const ttlMs=typeof params.timeout_seconds==='number'&&Number.isFinite(params.timeout_seconds)
+   ?Math.max(60,Math.min(3600,Math.floor(params.timeout_seconds)))*1000
+   :DEFAULT_APPROVAL_TTL_MS;
+  const expiresAt=now+ttlMs;
+  const sessionId=params.session_id?.trim()||this.sessions().getActiveSession(now).id;
+  const autoResume=params.auto_resume!==false;
+  const token=generateReaderToken();
+  const workerId=this.wsPool().listWorkers(now)[0]?.workerId||'';
+  this.ctx.storage.sql.exec(
+   "INSERT INTO approvals (token,title,summary,diff,command,session_id,worker_id,auto_resume,status,decision_note,created_at,expires_at,decided_at) VALUES(?,?,?,?,?,?,?,?,'pending','',?,?,NULL)",
+   token,title,summary,diff,command,sessionId,workerId,autoResume?1:0,now,expiresAt,
+  );
+  this.ctx.storage.sql.exec('DELETE FROM approvals WHERE token NOT IN (SELECT token FROM approvals ORDER BY created_at DESC LIMIT ?)',MAX_APPROVALS_STORED);
+  const origin=(this.env.APP_ORIGIN?.trim()||'https://weixin-agent-gateway.yyx3254.workers.dev').replace(/\/+$/,'');
+  const url=`${origin}/a/${token}`;
+  const notifyText=`⚠️ 待确认操作：${title}\n${summary.slice(0,220)}\n👉 查看彩色 Diff 并审批：${url}`;
+  try{await this.push('appr:'+token.slice(0,24),notifyText);}catch{/* Best-effort notification. */}
+  return {token,url,status:'pending' as ApprovalStatus,expiresAt};
+ }
+ async getApproval(token:string):Promise<ApprovalRecord|null> {
+  if(!/^[A-Za-z0-9_-]{32,64}$/.test(token))return null;
+  const row=this.ctx.storage.sql.exec<{token:string;title:string;summary:string;diff:string;command:string;session_id:string;worker_id:string;auto_resume:number;status:string;decision_note:string;created_at:number;expires_at:number;decided_at:number|null}>(
+   'SELECT * FROM approvals WHERE token=?',token,
+  ).toArray()[0];
+  if(!row)return null;
+  const status=(row.status==='pending'&&row.expires_at<=Date.now()?'expired':row.status) as ApprovalStatus;
+  return {token:row.token,title:row.title,summary:row.summary,diff:row.diff,command:row.command,sessionId:row.session_id,workerId:row.worker_id,autoResume:row.auto_resume!==0,status,decisionNote:row.decision_note,createdAt:row.created_at,expiresAt:row.expires_at,decidedAt:row.decided_at};
+ }
+ async listPendingApprovals(now=Date.now()) {
+  const rows=this.ctx.storage.sql.exec<{token:string;title:string;summary:string;created_at:number;expires_at:number}>(
+   "SELECT token,title,summary,created_at,expires_at FROM approvals WHERE status='pending' AND expires_at>? ORDER BY created_at DESC LIMIT 10",now,
+  ).toArray();
+  return rows.map(r=>({token:r.token,title:r.title,summary:r.summary,createdAt:r.created_at,expiresAt:r.expires_at}));
+ }
+ async checkApproval(params:{token:string;wait_seconds?:number}) {
+  const deadline=Date.now()+Math.max(0,Math.min(20,params.wait_seconds??0))*1000;
+  do{
+   const rec=await this.getApproval(params.token);
+   if(!rec)throw new Error('Approval not found');
+   if(rec.status!=='pending'||Date.now()>=deadline){
+    return {token:rec.token,status:rec.status,decisionNote:rec.decisionNote,decidedAt:rec.decidedAt};
+   }
+   await new Promise(r=>setTimeout(r,Math.min(500,deadline-Date.now())));
+  }while(true);
+ }
+ async decideApproval(token:string,decision:'approve'|'reject',note?:string) {
+  const now=Date.now();
+  const cleanNote=(note??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,200);
+  const nextStatus:ApprovalStatus=decision==='approve'?'approved':'rejected';
+  const rec=await this.getApproval(token);
+  if(!rec)throw new Error('审批单不存在');
+  if(rec.status==='expired')throw new Error('审批单已过期');
+  if(rec.status!=='pending')throw new Error(rec.status==='approved'?'该审批单已批准':'该审批单已拒绝');
+  const updated=this.ctx.storage.sql.exec(
+   "UPDATE approvals SET status=?,decision_note=?,decided_at=? WHERE token=? AND status='pending' RETURNING token",
+   nextStatus,cleanNote,now,token,
+  ).toArray();
+  if(!updated.length)throw new Error('审批单状态已变更');
+  this.wsPool().broadcastApprovalDecision(token,nextStatus,cleanNote,now);
+  if(nextStatus==='approved'){
+   if(rec.autoResume){
+    const resumePrompt=`[审批已通过：${rec.title}]${cleanNote?`（用户备注：${cleanNote}）`:''}\n请继续执行上述已批准的操作${rec.command?`（命令：${rec.command}）`:''}，完成后在微信汇报结果。`;
+    try{
+     await this.dispatchSyntheticPrompt({text:resumePrompt,sessionId:rec.sessionId});
+    }catch{/* Best-effort resume; WS broadcast already sent. */}
+   }
+   return {ok:true,status:'approved',message:'已批准！已通知节点继续执行，完成后将回传微信。'};
+  }
+  try{await this.push('appr-rej:'+token.slice(0,20),`❌ 已拒绝操作：${rec.title}${cleanNote?`（备注：${cleanNote}）`:''}`);}catch{/* ignore */}
+  return {ok:true,status:'rejected',message:'已拒绝该操作，不会执行。'};
+ }
+ /** Console session key management (stores only SHA-256 hash in DO SQLite). */
+ async mintConsoleKey() {
+  const now=Date.now();
+  const key=generateReaderToken();
+  const hash=await sha256(key);
+  const expiresAt=now+CONSOLE_KEY_TTL_MS;
+  this.ctx.storage.sql.exec('DELETE FROM console_keys WHERE expires_at <= ?',now);
+  this.ctx.storage.sql.exec('INSERT INTO console_keys (key_hash,created_at,expires_at) VALUES(?,?,?)',hash,now,expiresAt);
+  this.ctx.storage.sql.exec('DELETE FROM console_keys WHERE key_hash NOT IN (SELECT key_hash FROM console_keys ORDER BY created_at DESC LIMIT 20)');
+  return {key,expiresAt};
+ }
+ async revokeConsoleKeys() {
+  this.ctx.storage.sql.exec('DELETE FROM console_keys');
+  return {revoked:true};
+ }
+ async validateConsoleKey(rawKey:string):Promise<boolean> {
+  if(!rawKey||rawKey.length<16||rawKey.length>128)return false;
+  const hash=await sha256(rawKey);
+  const now=Date.now();
+  const rows=this.ctx.storage.sql.exec<{key_hash:string}>('SELECT key_hash FROM console_keys WHERE key_hash=? AND expires_at>?',hash,now).toArray();
+  return rows.length>0;
+ }
+ async getConsoleState(now=Date.now()) {
+  const b=await this.ctx.storage.get<Binding>('binding');
+  const active=this.sessions().getActiveSession(now);
+  const {availableTargets,effectiveDefaultTarget,workers}=this.availableRouteTargets(now);
+  const reportedModels=this.wsPool().getAvailableModels('agy',now);
+  const {topModels,allModels}=buildOrderedModels(reportedModels);
+  const workspaces=this.wsPool().getAvailableWorkspaces(active.target,now);
+  const eff=resolveEffectiveModelAndWorkspace(active,workers,allModels,workspaces);
+  const activeRoute=(active.target||effectiveDefaultTarget||'grok').toLowerCase();
+  const workerById=new Map(workers.map(w=>[w.workerId.toLowerCase(),w]));
+  const routes=availableTargets.map(t=>{
+   const lower=t.toLowerCase();
+   const w=workerById.get(lower);
+   if(w)return {id:t,label:w.label||w.workerId,sub:`${w.runtime} · 优先级 ${w.priority}${w.ready===false?' · 未就绪':''}`,active:activeRoute===lower,ready:w.ready!==false};
+   const pool=workers.filter(x=>x.runtime.toLowerCase()===lower);
+   if(pool.length>0){
+    const readyCnt=pool.filter(x=>x.ready!==false).length;
+    return {id:t,label:`${t}（自动热备）`,sub:`${readyCnt}/${pool.length} 台就绪`,active:activeRoute===lower,ready:readyCnt>0};
+   }
+   return {id:t,label:lower==='grok'?'grok（云端）':t,sub:lower==='grok'?'云端兜底':'HTTP 目标',active:activeRoute===lower,ready:true};
+  });
+  return {
+   connected:!!b,
+   defaultTargetName:effectiveDefaultTarget,
+   activeSession:active,
+   activeTask:this.wsPool().getActiveTask(active.id,now),
+   workers,
+   routes,
+   topModels,
+   allModels,
+   effectiveModel:eff.modelLabel,
+   workspaces,
+   effectiveWorkspace:eff.workspaceLabel,
+   sessions:this.sessions().listSessions(20),
+   pendingApprovals:await this.listPendingApprovals(now),
+  };
+ }
+ async executeConsoleAction(body:Record<string,unknown>) {
+  const now=Date.now();
+  const action=typeof body.action==='string'?body.action:'';
+  const active=this.sessions().getActiveSession(now);
+  let message='已完成';
+  switch(action){
+   case 'route':{
+    const target=typeof body.target==='string'?body.target.trim():'';
+    const {availableTargets}=this.availableRouteTargets(now);
+    const matched=availableTargets.find(t=>t.toLowerCase()===target.toLowerCase());
+    if(!matched)throw new Error('目标不可用');
+    this.sessions().setSessionTarget(active.id,matched,now);
+    message=`已切换路由至 ${matched}`;
+    break;
+   }
+   case 'model':{
+    const model=typeof body.model==='string'?body.model.trim():'';
+    this.sessions().setSessionModel(active.id,model,now);
+    message=model?`已切换模型至 ${model}`:'已恢复默认模型';
+    break;
+   }
+   case 'workspace':{
+    const ws=typeof body.workspace==='string'?body.workspace.trim():'';
+    this.sessions().setSessionWorkspace(active.id,ws,now);
+    message=ws?`已切换工作区至 ${ws}`:'已恢复默认工作区';
+    break;
+   }
+   case 'view':{
+    const mode=typeof body.mode==='string'?body.mode.trim().toLowerCase():'auto';
+    this.sessions().setSessionViewMode(active.id,mode==='auto'?'':mode,now);
+    message=`显示模式已切换为 ${mode}`;
+    break;
+   }
+   case 'new':{
+    const name=typeof body.name==='string'?body.name.trim():undefined;
+    const {current}=this.sessions().createNewSession(name,active.target,now,{model:active.model,workspace:active.workspace,viewMode:active.viewMode});
+    message=`已开启新会话「${current.name}」`;
+    break;
+   }
+   case 'use':{
+    const sid=typeof body.sessionId==='string'?body.sessionId.trim():'';
+    const res=this.sessions().switchSession(sid,now);
+    if(!res.ok)throw new Error('会话不存在');
+    message=`已切换至会话「${res.current.name}」`;
+    break;
+   }
+   case 'rename':{
+    const sid=typeof body.sessionId==='string'?body.sessionId.trim():active.id;
+    const name=typeof body.name==='string'?body.name.trim():'';
+    const updated=this.sessions().renameSession(sid,name,now);
+    if(!updated)throw new Error('名称无效');
+    message=`已重命名为「${updated.name}」`;
+    break;
+   }
+   case 'stop':{
+    this.ctx.waitUntil(this.stopTypingIndicator());
+    const notified=this.wsPool().cancelSession(active.id,now);
+    message=notified.length?`已中断本地节点任务（${notified.join('、')}）`:'当前没有在线的本地节点可中断';
+    break;
+   }
+   case 'dispatch':{
+    const text=typeof body.text==='string'?body.text.trim():'';
+    const res=await this.dispatchSyntheticPrompt({text});
+    message=`已派发至 ${res.target}，结果将发回微信`;
+    break;
+   }
+   default:
+    throw new Error('未知操作');
+  }
+  return {ok:true,message,state:await this.getConsoleState(Date.now())};
+ }
  async disconnect() {
   return this.ctx.blockConcurrencyWhile(async()=>{
    const grant=await this.ctx.storage.get<OAuthGrant|null>('oauthGrant');
@@ -796,6 +1147,8 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
    this.ctx.storage.sql.exec(CREATE_READER_DOCS);
+   this.ctx.storage.sql.exec(CREATE_APPROVALS);
+   this.ctx.storage.sql.exec(CREATE_CONSOLE_KEYS);
    this.ensureOutboxColumns();
    this.sessions().init();
    this._context=new ContextStore(this.ctx.storage.sql);

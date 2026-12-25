@@ -30,6 +30,8 @@ export interface McpBackend {
   ctxSearch?(params: { query: string; session_id?: string; limit?: number }): Promise<unknown>;
   ctxCompact?(params: { summary: string; title?: string; session_id?: string; keep_recent?: number }): Promise<unknown>;
   ctxRename?(params: { name: string; session_id?: string }): Promise<unknown>;
+  requestApproval?(params: { title: string; summary: string; diff?: string; command?: string; timeout_seconds?: number; auto_resume?: boolean; session_id?: string }): Promise<unknown>;
+  checkApproval?(params: { token: string; wait_seconds?: number }): Promise<unknown>;
 }
 
 const VERSIONS = ["2025-06-18", "2025-03-26"] as const;
@@ -180,6 +182,39 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "wechat_request_approval",
+    description: "Create a one-time colored git diff / command approval card and send its link to the bound WeChat owner for human-in-the-loop confirmation before sensitive actions (e.g. git push, deleting files, production deploys). When auto_resume is true (default), approving on the phone automatically wakes the session to proceed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 120, description: "Short action title (e.g. '部署 Cloudflare Worker')." },
+        summary: { type: "string", minLength: 1, maxLength: 2000, description: "Plain-language explanation of what will change and why." },
+        diff: { type: "string", maxLength: 60000, description: "Optional unified git diff to display with red/green highlighting." },
+        command: { type: "string", maxLength: 2000, description: "Optional shell command that will run upon approval." },
+        timeout_seconds: { type: "integer", minimum: 60, maximum: 3600, default: 1800, description: "Approval expiry window in seconds (default 1800)." },
+        auto_resume: { type: "boolean", default: true, description: "If true, clicking Approve automatically dispatches a follow-up turn to resume execution." },
+        session_id: { type: "string", minLength: 1, maxLength: 128, description: "Optional session ID; defaults to active session." },
+      },
+      required: ["title", "summary"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: "wechat_check_approval",
+    description: "Check the decision status (pending|approved|rejected|expired) of an approval card created by wechat_request_approval, optionally waiting up to 20 seconds.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        token: { type: "string", minLength: 32, maxLength: 64, description: "Approval token returned by wechat_request_approval." },
+        wait_seconds: { type: "integer", minimum: 0, maximum: 20, default: 0, description: "Optional wait seconds before returning." },
+      },
+      required: ["token"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "wechat_disconnect",
     description: "Disconnect the bound Weixin account from this bridge and stop its message polling. Clears the bridge's saved account credentials and pending messages; does not claim to revoke the account session at Weixin.",
     inputSchema: EMPTY_SCHEMA,
@@ -256,7 +291,8 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
     message = body.value;
     if (body.length > MAX_BODY_BYTES && !(object(message) && message.method === "tools/call" &&
         object(message.params) && ((message.params.name === "wechat_reply_image" && backend.replyImage) ||
-        (message.params.name === "wechat_reply_file" && backend.replyFile && body.length<=MAX_FILE_BASE64+8192))))
+        (message.params.name === "wechat_reply_file" && backend.replyFile && body.length<=MAX_FILE_BASE64+8192) ||
+        (message.params.name === "wechat_request_approval" && backend.requestApproval && body.length<=96_000))))
       throw new RangeError("body_too_large");
   }
   catch (cause) {
@@ -342,7 +378,7 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
     case "ping": return replyResult({});
     case "tools/list":
       if (params.cursor !== undefined) return error(id, -32602, "No pagination cursor is supported");
-      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile) && (tool.name!=="wechat_disconnect" || backend.disconnect) && (tool.name!=="ctx_get" || backend.ctxGet) && (tool.name!=="ctx_append" || backend.ctxAppend) && (tool.name!=="ctx_search" || backend.ctxSearch) && (tool.name!=="ctx_compact" || backend.ctxCompact) && (tool.name!=="ctx_rename" || backend.ctxRename)) });
+      return replyResult({ tools: TOOLS.filter(tool=>(tool.name!=="wechat_reply_image" || backend.replyImage) && (tool.name!=="wechat_get_attachment" || backend.getAttachment) && (tool.name!=="wechat_reply_file" || backend.replyFile) && (tool.name!=="wechat_disconnect" || backend.disconnect) && (tool.name!=="ctx_get" || backend.ctxGet) && (tool.name!=="ctx_append" || backend.ctxAppend) && (tool.name!=="ctx_search" || backend.ctxSearch) && (tool.name!=="ctx_compact" || backend.ctxCompact) && (tool.name!=="ctx_rename" || backend.ctxRename) && (tool.name!=="wechat_request_approval" || backend.requestApproval) && (tool.name!=="wechat_check_approval" || backend.checkApproval)) });
     case "tools/call": {
       const args = params.arguments ?? {};
       if (typeof params.name !== "string" || !object(args)) return error(id, -32602, "Invalid tool call");
@@ -468,6 +504,38 @@ export async function handleMcp(request: Request, backend: McpBackend): Promise<
               (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)))
             return error(id, -32602, "Provide name (1–64 chars) and optional session_id (1–128 chars)");
           operation = () => backend.ctxRename!({ name, ...(session_id ? { session_id } : {}) }); break;
+        }
+        case "wechat_request_approval": {
+          if (!backend.requestApproval) return error(id, -32602, "Unknown tool");
+          const { title, summary, diff, command, timeout_seconds, auto_resume, session_id } = args;
+          if (!onlyKeys(args, ["title", "summary", "diff", "command", "timeout_seconds", "auto_resume", "session_id"]) ||
+              typeof title !== "string" || !title.trim() || title.length > 120 ||
+              typeof summary !== "string" || !summary.trim() || summary.length > 2000 ||
+              (diff !== undefined && (typeof diff !== "string" || diff.length > 60000)) ||
+              (command !== undefined && (typeof command !== "string" || command.length > 2000)) ||
+              (timeout_seconds !== undefined && (typeof timeout_seconds !== "number" || !Number.isInteger(timeout_seconds) || timeout_seconds < 60 || timeout_seconds > 3600)) ||
+              (auto_resume !== undefined && typeof auto_resume !== "boolean") ||
+              (session_id !== undefined && (typeof session_id !== "string" || !session_id.trim() || session_id.length > 128)))
+            return error(id, -32602, "Provide title, summary, and optional diff/command/timeout_seconds/auto_resume/session_id");
+          operation = () => backend.requestApproval!({
+            title, summary,
+            ...(diff !== undefined ? { diff } : {}),
+            ...(command !== undefined ? { command } : {}),
+            ...(timeout_seconds !== undefined ? { timeout_seconds } : {}),
+            ...(auto_resume !== undefined ? { auto_resume } : {}),
+            ...(session_id ? { session_id } : {}),
+          });
+          break;
+        }
+        case "wechat_check_approval": {
+          if (!backend.checkApproval) return error(id, -32602, "Unknown tool");
+          const { token, wait_seconds } = args;
+          if (!onlyKeys(args, ["token", "wait_seconds"]) ||
+              typeof token !== "string" || !/^[A-Za-z0-9_-]{32,64}$/.test(token) ||
+              (wait_seconds !== undefined && (typeof wait_seconds !== "number" || !Number.isInteger(wait_seconds) || wait_seconds < 0 || wait_seconds > 20)))
+            return error(id, -32602, "Provide a valid approval token and optional wait_seconds (0–20)");
+          operation = () => backend.checkApproval!({ token, ...(wait_seconds !== undefined ? { wait_seconds } : {}) });
+          break;
         }
         case "wechat_disconnect":
           if (!backend.disconnect) return error(id, -32602, "Disconnect is not enabled for this token");

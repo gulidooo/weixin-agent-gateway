@@ -205,6 +205,7 @@ export class SessionStore {
     name?: string,
     target?: string,
     now: number = Date.now(),
+    inherit?: { model?: string; workspace?: string; viewMode?: SessionViewMode },
   ): { previous: SessionRecord | null; current: SessionRecord } {
     const previous = this.getActiveSession(now);
     if (previous) {
@@ -218,13 +219,19 @@ export class SessionStore {
 
     const cleanName = name?.trim().slice(0, 64) || formatAutoSessionName(now);
     const cleanTarget = target?.trim().toLowerCase() ?? '';
+    const cleanModel = inherit?.model?.trim().slice(0, 128) ?? '';
+    const cleanWorkspace = inherit?.workspace?.trim().slice(0, 128) ?? '';
+    const cleanViewMode = toViewMode(inherit?.viewMode);
     const id = `s-${now.toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
 
     this.sql.exec(
-      "INSERT INTO sessions (id, name, status, target, summary, message_count, created_at, updated_at, archived_at) VALUES (?, ?, 'active', ?, '', 0, ?, ?, NULL)",
+      "INSERT INTO sessions (id, name, status, target, model, workspace, view_mode, summary, message_count, created_at, updated_at, archived_at) VALUES (?, ?, 'active', ?, ?, ?, ?, '', 0, ?, ?, NULL)",
       id,
       cleanName,
       cleanTarget,
+      cleanModel,
+      cleanWorkspace,
+      cleanViewMode,
       now,
       now,
     );
@@ -235,9 +242,9 @@ export class SessionStore {
       name: cleanName,
       status: 'active',
       target: cleanTarget,
-      model: '',
-      workspace: '',
-      viewMode: '',
+      model: cleanModel,
+      workspace: cleanWorkspace,
+      viewMode: cleanViewMode,
       workerSessions: {},
       summary: '',
       messageCount: 0,

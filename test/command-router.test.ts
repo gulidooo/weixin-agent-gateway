@@ -403,3 +403,45 @@ test('/view command switches display mode (auto/reader/text) while bare view pas
   assert.match(setAuto, /切换为：auto/);
   assert.equal(store.getActiveSession(1600).viewMode, '');
 });
+
+test('/new inherits route/model/workspace/viewMode from previous session, and /console parses & executes', () => {
+  assert.deepEqual(parseGatewayCommand('/console', false), { type: 'console' });
+  assert.deepEqual(parseGatewayCommand('/console revoke', false), { type: 'console', revoke: true });
+  assert.deepEqual(parseGatewayCommand('控制台', false), { type: 'console' });
+  assert.deepEqual(parseGatewayCommand('控制台 注销', false), { type: 'console', revoke: true });
+  assert.equal(parseGatewayCommand('console.log(1)', false), null);
+
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  store.getActiveSession(999);
+  store.setSessionTarget('default', 'agy', 1000);
+  store.setSessionModel('default', 'claude-opus-5-5-high', 1001);
+  store.setSessionWorkspace('default', 'iNote', 1002);
+  store.setSessionViewMode('default', 'reader', 1003);
+
+  const ctx = {
+    store,
+    availableTargets: ['grok', 'agy'],
+    defaultTargetName: 'agy',
+    onConsole: (revoke: boolean) => (revoke ? 'revoked-all' : 'https://bridge.example.test/console?k=abc'),
+  };
+
+  // /new inherits target, model, workspace, viewMode
+  const createdOut = executeGatewayCommand({ type: 'new', name: '续聊项目' }, { ...ctx, now: 2000 });
+  assert.match(createdOut, /已开启新会话：续聊项目/);
+  assert.match(createdOut, /当前路由：agy/);
+  const active = store.getActiveSession(2100);
+  assert.equal(active.name, '续聊项目');
+  assert.equal(active.target, 'agy');
+  assert.equal(active.model, 'claude-opus-5-5-high');
+  assert.equal(active.workspace, 'iNote');
+  assert.equal(active.viewMode, 'reader');
+
+  // /console & /console revoke
+  assert.equal(executeGatewayCommand({ type: 'console', revoke: false }, { ...ctx, now: 2200 }), 'https://bridge.example.test/console?k=abc');
+  assert.equal(executeGatewayCommand({ type: 'console', revoke: true }, { ...ctx, now: 2300 }), 'revoked-all');
+
+  // /help mentions /console
+  const helpOut = executeGatewayCommand({ type: 'help' }, { ...ctx, now: 2400 });
+  assert.match(helpOut, /\/console/);
+});

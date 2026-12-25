@@ -2,12 +2,20 @@ import {handleMcp} from './mcp';
 import {WeixinAccount} from './account';
 import {setupPage} from './setup';
 import {renderReaderHtmlPage,renderReaderNotFoundPage,type ReaderDocMeta} from './reader';
+import {renderApprovalHtmlPage,renderApprovalNotFoundPage} from './approval';
+import {CONSOLE_COOKIE_NAME,CONSOLE_KEY_TTL_MS,buildConsoleCookie,parseCookie,renderConsolePage} from './console';
 import {handleOAuth,ownerAuthenticated,oauthChallenge,oauthIssuer} from './oauth';
-import {sha256,type OAuthGrant} from './oauth-crypto';
+import {equalSecret,sha256,type OAuthGrant} from './oauth-crypto';
 import {validateCallbackUrl} from './events';
 export {OAuthState} from './oauth-state';
 import QRCode from 'qrcode';
 export {WeixinAccount};
+function forbiddenForeignOrigin(request:Request,env:Env,url:URL):Response|null {
+ const reqOrigin=request.headers.get('Origin');
+ if(!reqOrigin)return null;
+ const expected=(env.APP_ORIGIN?.trim()||url.origin).replace(/\/+$/,'');
+ return reqOrigin===expected?null:new Response('Forbidden origin',{status:403});
+}
 export default {async fetch(request:Request,env:Env):Promise<Response>{
  const url=new URL(request.url);
  if(url.pathname==='/' && request.method==='GET')return setupPage();
@@ -15,6 +23,90 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  if(readerMatch && request.method==='GET'){
   const doc=await env.ACCOUNTS.getByName('self-hosted-owner').getReaderDoc(readerMatch[1]!);
   return doc?renderReaderHtmlPage(doc):renderReaderNotFoundPage();
+ }
+ const readerActionMatch=/^\/api\/r\/([A-Za-z0-9_-]{32,64})\/action$/.exec(url.pathname);
+ if(readerActionMatch && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  try{
+   const body=await request.json() as {action?:string;prompt?:string};
+   const res=await env.ACCOUNTS.getByName('self-hosted-owner').triggerReaderAction(readerActionMatch[1]!,body.action??'',body.prompt);
+   return Response.json(res,{headers:{'Cache-Control':'no-store'}});
+  }catch(err){
+   return Response.json({error:err instanceof Error?err.message:'派发失败'},{status:400,headers:{'Cache-Control':'no-store'}});
+  }
+ }
+ const approvalMatch=/^\/a\/([A-Za-z0-9_-]{32,64})$/.exec(url.pathname);
+ if(approvalMatch && request.method==='GET'){
+  const rec=await env.ACCOUNTS.getByName('self-hosted-owner').getApproval(approvalMatch[1]!);
+  return rec?renderApprovalHtmlPage(rec):renderApprovalNotFoundPage();
+ }
+ const approvalDecideMatch=/^\/api\/a\/([A-Za-z0-9_-]{32,64})\/decide$/.exec(url.pathname);
+ if(approvalDecideMatch && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  try{
+   const body=await request.json() as {decision?:string;note?:string};
+   if(body.decision!=='approve'&&body.decision!=='reject')return Response.json({error:'Invalid decision'},{status:400,headers:{'Cache-Control':'no-store'}});
+   const res=await env.ACCOUNTS.getByName('self-hosted-owner').decideApproval(approvalDecideMatch[1]!,body.decision,body.note);
+   return Response.json(res,{headers:{'Cache-Control':'no-store'}});
+  }catch(err){
+   return Response.json({error:err instanceof Error?err.message:'审批操作失败'},{status:400,headers:{'Cache-Control':'no-store'}});
+  }
+ }
+ // Mobile Web Console routes (/console + /api/console/*)
+ if(url.pathname==='/console' && request.method==='GET'){
+  const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  const queryKey=url.searchParams.get('k')?.trim()||'';
+  if(queryKey && await account.validateConsoleKey(queryKey)){
+   return renderConsolePage({authenticated:true,setCookieHeader:buildConsoleCookie(queryKey,CONSOLE_KEY_TTL_MS/1000),stripKeyQuery:true});
+  }
+  const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
+  const authed=cookieKey?await account.validateConsoleKey(cookieKey):false;
+  return renderConsolePage({authenticated:authed});
+ }
+ if(url.pathname==='/api/console/unlock' && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  let key='';
+  try{const b=await request.json() as {key?:string};key=(b.key??'').trim();}catch{return Response.json({error:'Invalid JSON'},{status:400});}
+  const passcode=(env as Env & {CONSOLE_PASSCODE?:string}).CONSOLE_PASSCODE?.trim()||'';
+  if(await account.validateConsoleKey(key)){
+   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(key,CONSOLE_KEY_TTL_MS/1000)}});
+  }
+  const matchedPass=passcode.length>=6 && await equalSecret(key,passcode);
+  const matchedAgent=(env.AGENT_TOKEN?.length??0)>=32 && await equalSecret(key,env.AGENT_TOKEN!);
+  const matchedOwner=(env.BRIDGE_TOKEN?.length??0)>=32 && await equalSecret(key,env.BRIDGE_TOKEN!);
+  if(matchedPass || matchedAgent || matchedOwner){
+   const minted=await account.mintConsoleKey();
+   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(minted.key,CONSOLE_KEY_TTL_MS/1000)}});
+  }
+  return Response.json({error:'Unauthorized'},{status:401,headers:{'Cache-Control':'no-store'}});
+ }
+ if(url.pathname==='/api/console/logout' && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie('',0)}});
+ }
+ if(url.pathname==='/api/console/state' || url.pathname==='/api/console/action'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
+  const cookieAuthed=cookieKey?await account.validateConsoleKey(cookieKey):false;
+  const bearerOwner=await ownerAuthenticated(request,env.BRIDGE_TOKEN ?? '');
+  const bearerAgent=await ownerAuthenticated(request,env.AGENT_TOKEN ?? '');
+  if(!cookieAuthed && !bearerOwner && !bearerAgent){
+   return Response.json({error:'Unauthorized'},{status:401,headers:{'Cache-Control':'no-store'}});
+  }
+  try{
+   if(url.pathname==='/api/console/state' && request.method==='GET'){
+    return Response.json(await account.getConsoleState(),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/action' && request.method==='POST'){
+    const body=await request.json() as Record<string,unknown>;
+    return Response.json(await account.executeConsoleAction(body),{headers:{'Cache-Control':'no-store'}});
+   }
+   return new Response('Method not allowed',{status:405});
+  }catch(err){
+   return Response.json({error:err instanceof Error?err.message:'操作失败'},{status:400,headers:{'Cache-Control':'no-store'}});
+  }
  }
  const oauth=await handleOAuth(request,env);if(oauth)return oauth;
  const origin=request.headers.get('Origin');
@@ -31,7 +123,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  const account=env.ACCOUNTS.getByName('self-hosted-owner');
  try {
   if(url.pathname==='/mcp')return handleMcp(request,{
-   status:()=>account.status(),receive:(seconds)=>account.receive(seconds),reply:(id,text)=>account.reply(id,text),getAttachment:(id,index)=>account.getAttachment(id,index,grant?.id),replyImage:(id,base64)=>account.replyImage(id,base64,grant?.id),replyFile:(id,name,b64)=>account.replyFile(id,name,b64,grant?.id),push:(id,text)=>account.push(id,text,grant?.id),...(owner||grant?{disconnect:()=>account.disconnect()}:{}),ctxGet:(p)=>account.ctxGet(p),ctxAppend:(p)=>account.ctxAppend(p),ctxSearch:(p)=>account.ctxSearch(p),ctxCompact:(p)=>account.ctxCompact(p),ctxRename:(p)=>account.ctxRename(p),
+   status:()=>account.status(),receive:(seconds)=>account.receive(seconds),reply:(id,text)=>account.reply(id,text),getAttachment:(id,index)=>account.getAttachment(id,index,grant?.id),replyImage:(id,base64)=>account.replyImage(id,base64,grant?.id),replyFile:(id,name,b64)=>account.replyFile(id,name,b64,grant?.id),push:(id,text)=>account.push(id,text,grant?.id),...(owner||grant?{disconnect:()=>account.disconnect()}:{}),ctxGet:(p)=>account.ctxGet(p),ctxAppend:(p)=>account.ctxAppend(p),ctxSearch:(p)=>account.ctxSearch(p),ctxCompact:(p)=>account.ctxCompact(p),ctxRename:(p)=>account.ctxRename(p),requestApproval:(p)=>account.createApproval(p),checkApproval:(p)=>account.checkApproval(p),
    eventsEnabled:env.EVENTS_DISCOVERY_ENABLED==='true'||!!env.CALLBACK_HOSTS?.trim(),subscribe:async(p)=>{
     const hostname=new URL(p.delivery.url).hostname;
     // Structured, host-only onboarding signal remains available during DO rollout.

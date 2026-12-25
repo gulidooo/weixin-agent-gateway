@@ -356,9 +356,10 @@ export function buildAgentPrompt(event, workerLabel, crossDeviceContext = '', wo
     `2. If you need deeper or older cross-device history beyond any snapshot below, call MCP tool ctx_get(session_id="${sessionId}") or ctx_search.`,
     '3. If inbound attachments are present, call MCP tool wechat_get_attachment(messageId, index) to inspect them.',
     `4. When your task produces a chart, screenshot, diagram (PNG/JPEG <=4 MiB) or downloadable report file (<=2 MiB), proactively send it to WeChat using MCP tool wechat_reply_image(messageId="${event.messageId}", imageBase64=...) or wechat_reply_file(messageId="${event.messageId}", fileName=..., fileBase64=...), and still include a brief plain-text summary in your final response.`,
+    '5. Before executing sensitive or irreversible local actions (such as git push, deleting important files, or production deployments), call MCP tool wechat_request_approval(title, summary, diff, command) so the owner can inspect the colored diff on their phone and tap Approve.',
     ...(needsAutoTitle
       ? [
-          `5. This session still has a temporary auto-generated name (${sessionName}). If this turn reveals a concrete topic (skip pure greetings like "你好" or "在吗"), append one final standalone line in the exact format [[TITLE: 4-10字中文短标题]] (no extra commentary or quotes). The local daemon strips it before sending to WeChat and renames the session automatically.`,
+          `6. This session still has a temporary auto-generated name (${sessionName}). If this turn reveals a concrete topic (skip pure greetings like "你好" or "在吗"), append one final standalone line in the exact format [[TITLE: 4-10字中文短标题]] (no extra commentary or quotes). The local daemon strips it before sending to WeChat and renames the session automatically.`,
         ]
       : []),
     '',
@@ -861,6 +862,8 @@ const AGY_SESSION_MCP_SETTINGS = JSON.stringify({
       'mcp(weixin/wechat_get_attachment)',
       'mcp(weixin/wechat_reply_image)',
       'mcp(weixin/wechat_reply_file)',
+      'mcp(weixin/wechat_request_approval)',
+      'mcp(weixin/wechat_check_approval)',
     ],
     deny: [
       'mcp(weixin/wechat_disconnect)',
