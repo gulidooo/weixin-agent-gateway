@@ -88,6 +88,8 @@ export interface WsInboundResult {
   progressText?: string;
   typing?: boolean;
   liveProgress?: LiveTaskProgress;
+  conversationId?: string;
+  workspace?: string;
   error?: string;
 }
 
@@ -479,9 +481,28 @@ export class WsWorkerPool {
         const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : '';
         const ok = parsed.ok === true;
         const repliedViaMcp = parsed.repliedViaMcp === true;
+        const conversationId =
+          typeof parsed.conversationId === 'string' && parsed.conversationId.trim()
+            ? parsed.conversationId.trim().slice(0, 128)
+            : undefined;
+        const workspace =
+          typeof parsed.workspace === 'string' && parsed.workspace.trim()
+            ? parsed.workspace.trim().slice(0, 80)
+            : undefined;
         const error = typeof parsed.error === 'string' ? parsed.error.slice(0, 300) : undefined;
         this.clearActiveTask({ workerId: meta.workerId, sessionId, messageId });
-        return { kind: 'result', workerId: meta.workerId, sessionId, deliveryId, messageId, ok, repliedViaMcp, error };
+        return {
+          kind: 'result',
+          workerId: meta.workerId,
+          sessionId,
+          deliveryId,
+          messageId,
+          ok,
+          repliedViaMcp,
+          ...(conversationId ? { conversationId } : {}),
+          ...(workspace ? { workspace } : {}),
+          error,
+        };
       }
 
       default:

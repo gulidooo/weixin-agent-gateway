@@ -51,8 +51,10 @@ export class LocalStateStore {
     this.save();
   }
 
-  getSession(sessionKey) {
-    return this.data.sessions[sessionKey] ?? {};
+  getSession(sessionKey, fallbackKey = '') {
+    if (this.data.sessions[sessionKey]) return this.data.sessions[sessionKey];
+    if (fallbackKey && this.data.sessions[fallbackKey]) return this.data.sessions[fallbackKey];
+    return {};
   }
 
   updateSession(sessionKey, patch) {
@@ -202,7 +204,7 @@ export function formatCrossDeviceContext(ctxData, currentMessageId) {
   const rawEntries = Array.isArray(ctxData.entries) ? ctxData.entries : [];
   const prior = rawEntries
     .filter((e) => e && typeof e.content === 'string' && e.message_id !== currentMessageId)
-    .slice(-6);
+    .slice(-10);
 
   if (!summary && prior.length === 0) return '';
 
@@ -213,7 +215,7 @@ export function formatCrossDeviceContext(ctxData, currentMessageId) {
   }
   if (prior.length > 0) {
     parts.push('Recent turns:');
-    let budget = 2600;
+    let budget = 4000;
     for (const e of prior) {
       const role = e.role === 'assistant' ? 'Assistant' : 'User';
       const content = e.content.trim().slice(0, 600);
@@ -255,7 +257,7 @@ export async function maybeFetchCrossDeviceContext(
       gatewayUrl,
       token,
       'ctx_get',
-      { session_id: sessionId, limit: 8 },
+      { session_id: sessionId, limit: 12 },
       fetcher,
     );
     const gatewayCount = Number(ctxData?.session?.messageCount ?? eventSessionMessageCount ?? 0);
@@ -325,12 +327,20 @@ export function buildAgentPrompt(event, workerLabel, crossDeviceContext = '', wo
   const sessionId = event.sessionId || 'default';
   const sessionName = event.sessionName || 'default';
   const needsAutoTitle = isAutoSessionName(sessionName);
+  const preview = String(event.text || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 36);
+  const titlePrefix = needsAutoTitle ? '[Weixin]' : `[Weixin · ${sessionName}]`;
+  const titleLine = preview ? `${titlePrefix} ${preview}` : `${titlePrefix} ${sessionId}`;
   const attachmentsSummary =
     event.hasAttachment && Array.isArray(event.attachments) && event.attachments.length > 0
       ? JSON.stringify(event.attachments)
       : 'none';
 
   const sections = [
+    titleLine,
     `[Weixin Gateway Inbound Event | local node: ${workerLabel}${workspaceName ? ` | workspace: ${workspaceName}` : ''}]`,
     `messageId: ${event.messageId}`,
     `sessionId: ${sessionId} (${sessionName})`,

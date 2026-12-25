@@ -28,6 +28,7 @@ export interface NormalizedWeixinEvent {
   sessionMessageCount?: number;
   model?: string;
   workspace?: string;
+  workerSessions?: Record<string, string>;
 }
 
 export interface WebhookHeaderParams {
@@ -363,7 +364,14 @@ export function resolveWebhookTargets(env: WebhookEnv): ResolvedWebhookTargets {
 
 export function buildNormalizedBurstEvent(
   messages: readonly BurstMessage[],
-  session?: { id: string; name: string; model?: string; workspace?: string; messageCount?: number },
+  session?: {
+    id: string;
+    name: string;
+    model?: string;
+    workspace?: string;
+    messageCount?: number;
+    workerSessions?: Record<string, string>;
+  },
 ): NormalizedWeixinEvent {
   const sessionFields = session
     ? {
@@ -372,6 +380,9 @@ export function buildNormalizedBurstEvent(
         ...(session.model ? { model: session.model } : {}),
         ...(session.workspace ? { workspace: session.workspace } : {}),
         ...(typeof session.messageCount === 'number' ? { sessionMessageCount: session.messageCount } : {}),
+        ...(session.workerSessions && Object.keys(session.workerSessions).length > 0
+          ? { workerSessions: session.workerSessions }
+          : {}),
       }
     : {};
   if (messages.length === 1) {
