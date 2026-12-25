@@ -104,7 +104,8 @@ export function parseAgyJsonOutput(stdout) {
     try {
       const obj = JSON.parse(line);
       if (obj && typeof obj === 'object' && ('response' in obj || 'conversation_id' in obj || 'status' in obj)) {
-        const ok = obj.status ? String(obj.status).toUpperCase() === 'OK' : !obj.error;
+        const st = obj.status ? String(obj.status).toUpperCase() : '';
+        const ok = st ? st === 'SUCCESS' || st === 'OK' : !obj.error;
         return {
           ok,
           conversationId: typeof obj.conversation_id === 'string' ? obj.conversation_id : '',
