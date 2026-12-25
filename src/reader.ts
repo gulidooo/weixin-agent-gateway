@@ -104,6 +104,7 @@ export function renderReaderHtmlPage(doc: ReaderDocRecord): Response {
 
   // Safely embed raw Markdown in a non-executable JSON script tag for one-click "复制全文".
   const safeRawJson = JSON.stringify(doc.markdown).replace(/</g, '\\u003c');
+  const safeTokenJson = JSON.stringify(doc.token);
 
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -189,6 +190,15 @@ tbody tr:last-child td{border-bottom:none}
 .tl-body>*:first-child{margin-top:0}
 .tl-body>*:last-child{margin-bottom:0}
 .empty-tip{text-align:center;color:var(--muted);padding:24px 0}
+.quick-panel{margin-top:24px;padding-top:18px;border-top:1px dashed var(--border)}
+.quick-title{font-size:13px;font-weight:700;color:var(--muted);margin-bottom:10px}
+.quick-btns{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.qbtn{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:10px;padding:8px 13px;font-size:13.5px;font-weight:600;cursor:pointer}
+.qbtn:disabled{opacity:.55;cursor:wait}
+.followup-row{display:flex;gap:8px}
+.followup-input{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:10px;padding:9px 12px;font:inherit;font-size:14px}
+.qbtn-primary{background:var(--accent);color:#ffffff;border-color:var(--accent)}
+.quick-msg{margin-top:8px;font-size:13px;color:var(--accent);min-height:20px}
 footer{margin-top:18px;text-align:center;font-size:12px;color:var(--muted)}
 </style>
 </head>
@@ -214,6 +224,18 @@ footer{margin-top:18px;text-align:center;font-size:12px;color:var(--muted)}
     </header>
     <details class="toc" id="tocBox" hidden><summary>目录导航</summary><ul id="tocList"></ul></details>
     <div class="content" id="docContent">${bodyHtml}</div>
+    <section class="quick-panel" aria-label="快捷后续动作">
+      <div class="quick-title">快捷回调动作（后台派发执行，结果自动发回微信）</div>
+      <div class="quick-btns">
+        <button type="button" class="qbtn" id="actInote">沉淀到 iNote</button>
+        <button type="button" class="qbtn" id="actExcel">生成 Excel 发微信</button>
+      </div>
+      <div class="followup-row">
+        <input type="text" class="followup-input" id="followupInput" maxlength="500" placeholder="针对这篇报告继续追问（发给当前 Agent）…">
+        <button type="button" class="qbtn qbtn-primary" id="actFollowup">发送</button>
+      </div>
+      <div class="quick-msg" id="quickMsg" role="status" aria-live="polite"></div>
+    </section>
   </article>
   ${hasTimeline ? `<div id="viewTimeline" hidden>${timelineHtml}</div>` : ''}
   <footer>有效期至 ${escapeHtml(formatBeijingTime(doc.expiresAt))}（北京时间）· 256-bit 随机令牌保护</footer>
@@ -403,6 +425,59 @@ if (tabCurrent && tabTimeline && viewCurrent && viewTimeline) {
     viewCurrent.hidden = true;
   });
 }
+
+// 7. In-page quick actions -> POST /api/r/:token/action (dispatches to Mac agy or cloud Grok)
+const docToken = ${safeTokenJson};
+const quickMsg = document.getElementById('quickMsg');
+const actInote = document.getElementById('actInote');
+const actExcel = document.getElementById('actExcel');
+const actFollowup = document.getElementById('actFollowup');
+const followupInput = document.getElementById('followupInput');
+
+async function triggerAction(action, btn, origLabel, promptText) {
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '派发中…';
+  }
+  if (quickMsg) quickMsg.textContent = '正在下发任务给 Agent…';
+  try {
+    const res = await fetch('/api/r/' + encodeURIComponent(docToken) + '/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...(promptText ? { prompt: promptText } : {}) }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (quickMsg) quickMsg.textContent = data.error || ('派发失败（HTTP ' + res.status + '）');
+      if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+      return;
+    }
+    if (quickMsg) quickMsg.textContent = data.message || '已派发，处理结果将自动发回微信！';
+    if (btn) {
+      btn.textContent = '已派发 ✓';
+      setTimeout(() => { btn.disabled = false; btn.textContent = origLabel; }, 3500);
+    }
+    if (action === 'followup' && followupInput) followupInput.value = '';
+  } catch {
+    if (quickMsg) quickMsg.textContent = '网络请求失败，请稍后重试。';
+    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+  }
+}
+if (actInote) actInote.addEventListener('click', () => triggerAction('save_inote', actInote, '沉淀到 iNote', ''));
+if (actExcel) actExcel.addEventListener('click', () => triggerAction('export_excel', actExcel, '生成 Excel 发微信', ''));
+if (actFollowup) {
+  const sendFollowup = () => {
+    const q = (followupInput?.value || '').trim();
+    if (!q) { if (quickMsg) quickMsg.textContent = '请先输入要追问的内容。'; return; }
+    triggerAction('followup', actFollowup, '发送', q);
+  };
+  actFollowup.addEventListener('click', sendFollowup);
+  if (followupInput) {
+    followupInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); sendFollowup(); }
+    });
+  }
+}
 </script>
 </body>
 </html>`;
@@ -412,7 +487,7 @@ if (tabCurrent && tabTimeline && viewCurrent && viewTimeline) {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'private, no-store',
-      'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+      'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'X-Robots-Tag': 'noindex, nofollow',

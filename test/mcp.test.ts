@@ -229,3 +229,45 @@ test('Context MCP tools (ctx_get, ctx_append, ctx_search, ctx_compact, ctx_renam
   assert.equal((await invoke(call('ctx_rename', { name: '   ' }))).error.code, -32602);
   assert.equal((await invoke(call('ctx_rename', { name: 'a'.repeat(65) }))).error.code, -32602);
 });
+
+test('Approval MCP tools (wechat_request_approval, wechat_check_approval) advertise when wired and validate params', async () => {
+  const { implementation } = backend();
+  const approvalCalls: Array<{ name: string; params: unknown }> = [];
+  const approvalBackend: McpBackend = {
+    ...implementation,
+    requestApproval: async (p) => {
+      approvalCalls.push({ name: 'requestApproval', params: p });
+      return { token: 'a'.repeat(43), url: 'https://bridge.example/a/' + 'a'.repeat(43), status: 'pending', expiresAt: Date.now() + 60_000 };
+    },
+    checkApproval: async (p) => {
+      approvalCalls.push({ name: 'checkApproval', params: p });
+      return { token: p.token, status: 'approved', decisionNote: 'go ahead', decidedAt: Date.now() };
+    },
+  };
+  const invoke = async (payload: unknown) => JSON.parse(await (await handleMcp(req(payload), approvalBackend)).text());
+
+  const listBody = await invoke({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const names = listBody.result.tools.map((t: { name: string }) => t.name);
+  assert.ok(names.includes('wechat_request_approval'));
+  assert.ok(names.includes('wechat_check_approval'));
+
+  const okReq = await invoke(call('wechat_request_approval', {
+    title: '修改生产配置',
+    summary: '调整超时参数并重启服务',
+    diff: 'diff --git a/a.ts b/a.ts\n-old\n+new',
+    command: 'npm run deploy',
+    timeout_seconds: 600,
+    auto_resume: true,
+  }));
+  assert.equal(okReq.result.isError, false);
+
+  const okChk = await invoke(call('wechat_check_approval', { token: 'a'.repeat(43), wait_seconds: 0 }));
+  assert.equal(okChk.result.isError, false);
+  assert.equal(approvalCalls.length, 2);
+
+  // Invalid params rejected with -32602
+  assert.equal((await invoke(call('wechat_request_approval', { title: '', summary: 'x' }))).error.code, -32602);
+  assert.equal((await invoke(call('wechat_request_approval', { title: 'ok', summary: 'ok', timeout_seconds: 10 }))).error.code, -32602);
+  assert.equal((await invoke(call('wechat_check_approval', { token: 'short' }))).error.code, -32602);
+  assert.equal((await invoke(call('wechat_check_approval', { token: 'a'.repeat(43), wait_seconds: 99 }))).error.code, -32602);
+});

@@ -11,6 +11,7 @@ export type ParsedGatewayCommand =
   | { type: 'model'; model?: string }
   | { type: 'workspace'; workspace?: string }
   | { type: 'view'; mode?: string }
+  | { type: 'console'; revoke?: boolean }
   | { type: 'progress' }
   | { type: 'cancel' }
   | { type: 'nodes' }
@@ -73,6 +74,7 @@ export interface CommandContext {
   availableWorkspaces?: readonly WorkspaceOption[];
   activeTask?: ActiveTaskInfo | null;
   onCancel?: (sessionId: string) => string[];
+  onConsole?: (revoke: boolean) => string;
   now?: number;
 }
 
@@ -163,6 +165,14 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
   const bareViewNum = /^view\s+([1-9]\d*)$/i.exec(trimmed);
   if (bareViewNum) {
     return { type: 'view', mode: bareViewNum[1]! };
+  }
+
+  // /console [revoke] | /panel | /ui | 控制台 | 面板
+  const consoleMatch = /^(?:\/console|\/panel|\/ui|控制台|面板)(?:\s+([\s\S]+))?$/i.exec(trimmed);
+  if (consoleMatch) {
+    const arg = (consoleMatch[1] ?? '').trim().toLowerCase();
+    const revoke = arg === 'revoke' || arg === 'reset' || arg === '注销' || arg === '作废';
+    return { type: 'console', ...(revoke ? { revoke: true } : {}) };
   }
 
   // /ps | /progress | /task | 进度 | 查看进度
@@ -318,7 +328,7 @@ function resolveRuntimeProfile(
  * followed by all remaining dynamically reported models (9..N), keeping numbering 100% consistent
  * between `model` and `model all`.
  */
-function resolveEffectiveModelAndWorkspace(
+export function resolveEffectiveModelAndWorkspace(
   active: SessionRecord,
   onlineWorkers: readonly CommandWorkerInfo[] | undefined,
   availableModels: readonly ModelOption[] | undefined,
@@ -346,7 +356,7 @@ function resolveEffectiveModelAndWorkspace(
   };
 }
 
-function buildOrderedModels(reported: readonly ModelOption[] | undefined): {
+export function buildOrderedModels(reported: readonly ModelOption[] | undefined): {
   topModels: ModelOption[];
   allModels: ModelOption[];
 } {
@@ -387,7 +397,12 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
 
   switch (cmd.type) {
     case 'new': {
-      const { previous, current } = store.createNewSession(cmd.name, '', now);
+      const prevActive = store.getActiveSession(now);
+      const { previous, current } = store.createNewSession(cmd.name, prevActive.target, now, {
+        model: prevActive.model,
+        workspace: prevActive.workspace,
+        viewMode: prevActive.viewMode,
+      });
       const lines = [
         `已开启新会话：${current.name}`,
         `会话 ID：${current.id}`,
@@ -687,6 +702,13 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       return `已将会话「${active.name}」显示模式切换为：${modeDesc[picked]}。下一条回复即生效。`;
     }
 
+    case 'console': {
+      if (!ctx.onConsole) {
+        return '控制台功能未启用。';
+      }
+      return ctx.onConsole(Boolean(cmd.revoke));
+    }
+
     case 'progress': {
       const active = store.getActiveSession(now);
       const task = ctx.activeTask;
@@ -810,6 +832,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '注：云端 Grok 不支持切换模型与工作区',
         '',
         '【控制与帮助】',
+        '/console — 打开个人移动控制台（免背指令可视化操作）',
         '/ps — 查看当前任务实时步骤与耗时（零打扰）',
         '/stop — 立即中断正在运行的本地任务',
         '/help — 查看本说明',

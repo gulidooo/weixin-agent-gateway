@@ -685,6 +685,23 @@ export class WsWorkerPool {
     return notified;
   }
 
+  /** Broadcasts an approval decision frame to all online workers. */
+  broadcastApprovalDecision(token: string, decision: 'approved' | 'rejected', note: string, now = Date.now()): string[] {
+    const notified: string[] = [];
+    const frame = JSON.stringify({ type: 'approval_decision', token, decision, note, ts: now });
+    for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+      const meta = readAttachment(ws);
+      if (!meta || ws.readyState !== 1) continue;
+      try {
+        ws.send(frame);
+        notified.push(meta.workerId);
+      } catch {
+        // Ignore broken sockets.
+      }
+    }
+    return notified;
+  }
+
   /**
    * Dispatches an event to the highest-priority healthy worker matching targetName
    * (either exact workerId or runtime such as 'agy' / 'orca').
