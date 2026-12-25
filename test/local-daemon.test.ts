@@ -6,8 +6,12 @@ import { rmSync } from 'node:fs';
 import {
   LocalStateStore,
   buildAgentPrompt,
+  formatCrossDeviceContext,
   isMessageStillPending,
+  maybeFetchCrossDeviceContext,
   parseAgyJsonOutput,
+  parseAgyModelsOutput,
+  probeAgyReadiness,
   runAgyTurn,
   sendFallbackWeChatReply,
   splitWeChatText,
@@ -157,4 +161,78 @@ test('isMessageStillPending and sendFallbackWeChatReply call /mcp JSON-RPC prope
   assert.equal(replyCall.headers.Authorization, 'Bearer tok-123');
   assert.equal(replyCall.body.params.arguments.messageId, 'm-pending');
   assert.equal(replyCall.body.params.arguments.text, '兜底回复内容');
+});
+
+test('parseAgyModelsOutput and probeAgyReadiness detect ready models vs unsigned-in CLI', async () => {
+  const sample =
+    '\r⠋ Fetching available models...\rgemini-4-neon-high            Gemini Neon (High)\nclaude-opus-5-5-high          Claude Opus 5.5 (High)\n';
+  const models = parseAgyModelsOutput(sample);
+  assert.deepEqual(models, [
+    { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+  ]);
+
+  const readyRes = await probeAgyReadiness({ agyBin: 'agy', workdir: '.' }, async () => ({
+    exitCode: 0,
+    stdout: sample,
+    stderr: '',
+    timedOut: false,
+  }));
+  assert.equal(readyRes.ready, true);
+  assert.equal(readyRes.models.length, 2);
+
+  const unauthRes = await probeAgyReadiness({ agyBin: 'agy', workdir: '.' }, async () => ({
+    exitCode: 1,
+    stdout: 'Fetching available models...\nError: Please sign in to view available models.\n',
+    stderr: '',
+    timedOut: false,
+  }));
+  assert.equal(unauthRes.ready, false);
+  assert.equal(unauthRes.reason, '未登录 agy');
+});
+
+test('cross-device context auto-injection triggers on first local turn or external turns and skips redundant sync', async () => {
+  const ctxPayload = {
+    session: { id: 'default', summary: '五粮液持仓 2000 股', messageCount: 10 },
+    entries: [
+      { role: 'user', content: '昨天问过五粮液', message_id: 'm-old-1' },
+      { role: 'assistant', content: '建议 78-85 分批换腾讯', message_id: null },
+      { role: 'user', content: '今天怎么样', message_id: 'm-cur' },
+    ],
+  };
+  const mockFetch = async () =>
+    Response.json({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { content: [{ type: 'text', text: JSON.stringify(ctxPayload) }] },
+    });
+
+  // 1. First turn on this Mac (no local agyConversationId) -> injects summary + prior turns (excluding current m-cur)
+  const first = await maybeFetchCrossDeviceContext('https://gw.test', 'tok', 'default', 'm-cur', {}, mockFetch as any);
+  assert.match(first.contextBlock, /五粮液持仓 2000 股/);
+  assert.match(first.contextBlock, /昨天问过五粮液/);
+  assert.doesNotMatch(first.contextBlock, /今天怎么样/);
+
+  // 2. Same Mac already up to date -> skips injection to save tokens
+  const upToDate = await maybeFetchCrossDeviceContext(
+    'https://gw.test',
+    'tok',
+    'default',
+    'm-cur',
+    { agyConversationId: 'conv-1', lastGatewayMessageCount: 9 },
+    mockFetch as any,
+  );
+  assert.equal(upToDate.contextBlock, '');
+
+  // 3. Grok Bot or another Mac ran extra turns -> re-injects snapshot!
+  const diverged = await maybeFetchCrossDeviceContext(
+    'https://gw.test',
+    'tok',
+    'default',
+    'm-cur',
+    { agyConversationId: 'conv-1', lastGatewayMessageCount: 5 },
+    mockFetch as any,
+  );
+  assert.match(diverged.contextBlock, /Cross-Device Context Snapshot/);
+  assert.match(formatCrossDeviceContext(ctxPayload, 'm-cur'), /建议 78-85 分批换腾讯/);
 });
