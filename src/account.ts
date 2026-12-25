@@ -7,10 +7,11 @@ import type { EventSubscribeParams, EventUnsubscribeParams } from './events';
 import { DurableObject } from 'cloudflare:workers';
 import { WeixinClient, WeixinError, validateWeixinBaseUrl } from './weixin';
 import {CREATE_GROK_OUTBOX,GROK_MAX_ATTEMPTS,GROK_RETENTION_MS,backoffMs} from './grok-webhook';
-import {buildNormalizedBurstEvent,buildNormalizedTestEvent,postWebhook,resolveWebhookTargets} from './webhook-adapter';
+import {buildNormalizedBurstEvent,buildNormalizedTestEvent,getWebhookStrategy,postWebhook,resolveWebhookTargets,type NormalizedWeixinEvent} from './webhook-adapter';
 import {SessionStore} from './session-store';
 import {ContextStore,type ContextRole} from './context-store';
 import {executeGatewayCommand,parseGatewayCommand} from './command-router';
+import {BUILTIN_WS_RUNTIMES,DEFAULT_WORKER_STALE_MS,DEFAULT_WS_ACK_TIMEOUT_MS,WsWorkerPool,resolveWsOfflineFallback} from './ws-pool';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
 type Login = { id:string; qrcode?:string; expires:number };
@@ -25,6 +26,7 @@ export const DEBOUNCE_MS = 3000;
 export const MAX_DEBOUNCE_MS = 10000;
 const CREATE_GROK_BURST = 'CREATE TABLE IF NOT EXISTS grok_burst (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL, attachments TEXT NOT NULL, created INTEGER NOT NULL)';
 const CREATE_INSTANT_ACKS = 'CREATE TABLE IF NOT EXISTS instant_acks (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
+const CREATE_OFFLINE_NOTICES = 'CREATE TABLE IF NOT EXISTS offline_notices (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 export const INSTANT_ACK_TEXT = '收到，正在处理。';
 const INSTANT_ACK_TIMEOUT_MS = 8000;
 const CREATE_PUSHES = 'CREATE TABLE IF NOT EXISTS pushes (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL, client_id TEXT NOT NULL, created INTEGER NOT NULL)';
@@ -37,16 +39,67 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_ATTACHMENTS);
   ctx.storage.sql.exec(CREATE_GROK_OUTBOX);
   ctx.storage.sql.exec(CREATE_INSTANT_ACKS);
+  ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
   ctx.storage.sql.exec(CREATE_GROK_BURST);
-  this.ensureOutboxTargetColumn();
+  this.ensureOutboxColumns();
   this.sessions().init();
   this.context().init();
  }
  private _context?: ContextStore;
+ private _wsPool?: WsWorkerPool;
  private sessions() { return new SessionStore(this.ctx.storage.sql); }
  private context() { return (this._context ??= new ContextStore(this.ctx.storage.sql)); }
- private ensureOutboxTargetColumn() {
+ private wsPool() {
+  if(!this._wsPool){
+   const readMs=(raw:string|undefined,fallback:number,min:number,max:number)=>{const n=raw===undefined||raw.trim()===''?NaN:Number(raw);return Number.isFinite(n)&&n>=min&&n<=max?n:fallback;};
+   this._wsPool=new WsWorkerPool(this.ctx,{
+    staleTimeoutMs:readMs(this.env.WS_WORKER_STALE_MS,DEFAULT_WORKER_STALE_MS,1000,600_000),
+    ackTimeoutMs:readMs(this.env.WS_ACK_TIMEOUT_MS,DEFAULT_WS_ACK_TIMEOUT_MS,100,30_000),
+   });
+  }
+  return this._wsPool;
+ }
+ private ensureOutboxColumns() {
   try{this.ctx.storage.sql.exec("ALTER TABLE grok_outbox ADD COLUMN target TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
+  try{this.ctx.storage.sql.exec('ALTER TABLE grok_outbox ADD COLUMN normalized TEXT');}catch{/* Column already exists. */}
+ }
+ async fetch(request:Request):Promise<Response> {
+  const url=new URL(request.url);
+  if(url.pathname==='/ws/agent' && (request.headers.get('Upgrade')??'').toLowerCase()==='websocket'){
+   const {response,meta}=this.wsPool().accept(request);
+   this.ctx.waitUntil(this.flushOnWorkerConnect(meta.workerId,meta.runtime));
+   return response;
+  }
+  return new Response('Not found',{status:404});
+ }
+ webSocketMessage(ws:WebSocket,message:string|ArrayBuffer) {
+  const res=this.wsPool().handleMessage(ws,message);
+  if(res.kind==='result'){
+   this.ctx.waitUntil(this.ctx.storage.put('lastWsResult',{at:new Date().toISOString(),workerId:res.workerId??null,messageId:res.messageId??null,ok:res.ok??false,repliedViaMcp:res.repliedViaMcp??false,error:res.error??null}).catch(()=>{}));
+  }
+ }
+ webSocketClose(ws:WebSocket) { this.wsPool().handleClose(ws); }
+ webSocketError(ws:WebSocket) { this.wsPool().handleError(ws); }
+ private async flushOnWorkerConnect(workerId:string,runtime:string) {
+  try{
+   const b=await this.ctx.storage.get<Binding>('binding');
+   if(!b)return;
+   const now=Date.now();
+   this.ctx.storage.sql.exec(
+    'UPDATE grok_outbox SET next=?,attempts=0 WHERE (lower(target)=? OR lower(target)=?) AND attempts<=?',
+    now,runtime.toLowerCase(),workerId.toLowerCase(),GROK_MAX_ATTEMPTS,
+   );
+   await this.flushGrok(b.generation);
+  }catch{/* Never break WebSocket connect on background flush failure. */}
+ }
+ private availableRouteTargets(now=Date.now()) {
+  const {targets,defaultTarget}=resolveWebhookTargets(this.env);
+  const workers=this.wsPool().listWorkers(now);
+  const names=new Set<string>(targets.keys());
+  for(const rt of BUILTIN_WS_RUNTIMES)names.add(rt);
+  for(const w of workers){names.add(w.runtime);names.add(w.workerId);}
+  const fallback=resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,'agy');
+  return {targets,defaultTarget,workers,availableTargets:Array.from(names),offlineFallbackTarget:fallback?.name??null};
  }
  private events() { return new EventStore(this.ctx,(this.env.CALLBACK_HOSTS ?? '').split(',').map(x=>x.trim()).filter(Boolean)); }
  async subscribe(params:EventSubscribeParams,oauthGrant?:string) { return this.events().subscribe(params,oauthGrant); }
@@ -132,8 +185,8 @@ export class WeixinAccount extends DurableObject<Env> {
  async status(includeDiagnostics=false) {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession();
-  const {targets}=resolveWebhookTargets(this.env);
-  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null},webhookTargets:Array.from(targets.keys()),imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
+  const {targets,workers,offlineFallbackTarget}=this.availableRouteTargets();
+  return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
  }
  /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS (plain vars) override the defaults, e.g. in tests. */
  private debounceConfig() {
@@ -162,15 +215,18 @@ export class WeixinAccount extends DurableObject<Env> {
   // message_count is synced from context_entries by ContextStore (append/init reconciliation);
   // incrementing here as well would double-count inbound messages.
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
-  const resolved=(session.target?targets.get(session.target):null)??defaultTarget;
-  if(resolved){
+  const onlineWorkers=this.wsPool().listWorkers(now);
+  const requestedTarget=session.target||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
+  if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
     rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
     {id:session.id,name:session.name},
    );
-   const body=resolved.strategy.formatBody(normalized);
+   const httpTarget=targets.get(requestedTarget);
+   const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
+   const body=strategy.formatBody(normalized);
    const latest=rows[rows.length-1]!;
-   this.ctx.storage.sql.exec('INSERT OR IGNORE INTO grok_outbox (id,body,attempts,next,created,target) VALUES(?,?,0,?,?,?)',latest.message_id,body,now,now,resolved.name);
+   this.ctx.storage.sql.exec('INSERT OR IGNORE INTO grok_outbox (id,body,attempts,next,created,target,normalized) VALUES(?,?,0,?,?,?,?)',latest.message_id,body,now,now,requestedTarget,JSON.stringify(normalized));
   }
   this.ctx.storage.sql.exec('DELETE FROM grok_burst');
   return true;
@@ -228,8 +284,8 @@ export class WeixinAccount extends DurableObject<Env> {
        const insertedCmd=this.ctx.storage.sql.exec("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,'sent',NULL,NULL,?) RETURNING id",msg.message_id,msg.from_user_id,visible,msg.context_token??'',now).toArray();
        if(insertedCmd.length){
         batch.inserted++;
-        const {targets,defaultTarget}=resolveWebhookTargets(this.env);
-        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets:Array.from(targets.keys()),defaultTargetName:defaultTarget?.name??null,now});
+        const {availableTargets,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
+        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,now});
         this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
         if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
        }else batch.duplicates++;
@@ -256,6 +312,7 @@ export class WeixinAccount extends DurableObject<Env> {
      this.ctx.storage.sql.exec('DELETE FROM attachments WHERE expires <= ?',Date.now());
      this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE created < ?',Date.now()-GROK_RETENTION_MS);
      this.ctx.storage.sql.exec('DELETE FROM instant_acks WHERE created < ?',Date.now()-GROK_RETENTION_MS);
+     this.ctx.storage.sql.exec('DELETE FROM offline_notices WHERE created < ?',Date.now()-GROK_RETENTION_MS);
     });
     if(batch.total>0)await this.ctx.storage.put('lastNonEmptyBatch',batch);
     // Instant ack goes out right after the message is durably stored and before the Grok webhook is
@@ -309,30 +366,93 @@ export class WeixinAccount extends DurableObject<Env> {
   await new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS})
    .sendText({toUserId:target.sender,text:target.text,contextToken:target.context,clientId:'cmd-'+crypto.randomUUID()});
  }
+ private async sendOfflineNotice(b:Binding,messageId:string,text:string) {
+  try{
+   const claimed=this.ctx.storage.sql.exec('INSERT OR IGNORE INTO offline_notices VALUES(?,?) RETURNING message_id',messageId,Date.now()).toArray();
+   if(!claimed.length)return;
+   const row=this.ctx.storage.sql.exec<{sender:string;context:string}>('SELECT sender,context FROM messages WHERE id=?',messageId).toArray()[0];
+   if(!row||row.sender!==b.owner||!row.context)return;
+   await new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS})
+    .sendText({toUserId:row.sender,text,contextToken:row.context,clientId:'off-'+crypto.randomUUID()});
+  }catch{/* Best-effort notice must never block failover or polling. */}
+ }
  private grokSummary() {
   const sql=this.ctx.storage.sql;
   const n=(where:string)=>sql.exec<{n:number}>('SELECT COUNT(*) AS n FROM grok_outbox WHERE '+where,GROK_MAX_ATTEMPTS).one().n;
   const {defaultTarget}=resolveWebhookTargets(this.env);
-  return {grokWebhookConfigured:defaultTarget!==null,grokWebhookPending:n('attempts<?'),grokWebhookFailed:n('attempts>=?')};
+  return {grokWebhookConfigured:defaultTarget!==null||this.wsPool().listWorkers().length>0,grokWebhookPending:n('attempts<?'),grokWebhookFailed:n('attempts>=?')};
  }
- /** At-least-once delivery, bounded exponential backoff; the receiver must dedupe on messageId. */
+ /** At-least-once delivery across reverse WS workers and HTTP webhooks, with multi-Mac failover & cloud fallback. */
  private async flushGrok(generation:string) {
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
-  if(!defaultTarget&&targets.size===0)return;
   for(let count=0;count<3;count++){
-   const row=this.ctx.storage.sql.exec<{id:string;body:string;attempts:number;target:string}>(
-    'SELECT id,body,attempts,target FROM grok_outbox WHERE next<=? AND attempts<? ORDER BY created LIMIT 1',Date.now(),GROK_MAX_ATTEMPTS).toArray()[0];
+   const row=this.ctx.storage.sql.exec<{id:string;body:string;attempts:number;target:string;normalized:string|null}>(
+    'SELECT id,body,attempts,target,normalized FROM grok_outbox WHERE next<=? AND attempts<? ORDER BY created LIMIT 1',Date.now(),GROK_MAX_ATTEMPTS).toArray()[0];
    if(!row)return;
-   const resolved=(row.target?targets.get(row.target):null)??defaultTarget;
-   if(!resolved)return;
-   // Count the attempt before any I/O so a crash cannot create an unbounded retry loop.
-   this.ctx.storage.sql.exec('UPDATE grok_outbox SET attempts=attempts+1,next=? WHERE id=?',Date.now()+60_000,row.id);
-   const result=await postWebhook(resolved,row.id,row.body);
-   if((await this.ctx.storage.get<Binding>('binding'))?.generation!==generation)return;
-   if(result.ok)this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
-   else{
-    await this.ctx.storage.put('lastGrokWebhookError',{at:new Date().toISOString(),status:result.status,error:result.error??null});
-    this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
+   const targetName=row.target||defaultTarget?.name||'';
+   let normalizedEvent:NormalizedWeixinEvent|null=null;
+   if(row.normalized){try{normalizedEvent=JSON.parse(row.normalized) as NormalizedWeixinEvent;}catch{normalizedEvent=null;}}
+   let attemptRecorded=false;
+   const recordAttempt=()=>{
+    if(attemptRecorded)return;
+    // Count the attempt before any I/O so a crash cannot create an unbounded retry loop.
+    this.ctx.storage.sql.exec('UPDATE grok_outbox SET attempts=attempts+1,next=? WHERE id=?',Date.now()+60_000,row.id);
+    attemptRecorded=true;
+   };
+
+   // 1. Prefer online reverse-WS worker matching targetName (workerId or runtime, e.g. 'agy' / 'orca').
+   if(targetName && normalizedEvent && this.wsPool().hasHealthyWorkers(targetName)){
+    recordAttempt();
+    const wsRes=await this.wsPool().dispatch(targetName,normalizedEvent);
+    if((await this.ctx.storage.get<Binding>('binding'))?.generation!==generation)return;
+    if(wsRes.ok){
+     this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
+     await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.id,target:targetName,workerId:wsRes.workerId??null,label:wsRes.label??null,runtime:wsRes.runtime??null,tried:wsRes.tried,fallback:false});
+     continue;
+    }
+   }
+
+   // 2. Explicit HTTP webhook target (e.g. 'grok' or HTTP-configured 'agy'/'orca').
+   const httpTarget=(targetName?targets.get(targetName):null)??(!targetName?defaultTarget:null);
+   if(httpTarget){
+    recordAttempt();
+    const result=await postWebhook(httpTarget,row.id,row.body);
+    if((await this.ctx.storage.get<Binding>('binding'))?.generation!==generation)return;
+    if(result.ok)this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
+    else{
+     await this.ctx.storage.put('lastGrokWebhookError',{at:new Date().toISOString(),status:result.status,error:result.error??null});
+     this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
+    }
+    continue;
+   }
+
+   // 3. Local WS target with 0 online/responding workers: fall back to cloud HTTP target or queue until reconnect.
+   const fallback=targetName?resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,targetName):null;
+   if(fallback && normalizedEvent){
+    recordAttempt();
+    const fallbackBody=fallback.strategy.formatBody(normalizedEvent);
+    const result=await postWebhook(fallback,row.id,fallbackBody);
+    const active=await this.ctx.storage.get<Binding>('binding');
+    if(active?.generation!==generation)return;
+    if(result.ok){
+     this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',row.id);
+     await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.id,target:targetName,workerId:null,label:null,runtime:fallback.name,tried:[],fallback:true});
+     await this.sendOfflineNotice(active,row.id,`本地 ${targetName} 节点当前均离线，已自动转由 ${fallback.name} 处理。`);
+    }else{
+     await this.ctx.storage.put('lastGrokWebhookError',{at:new Date().toISOString(),status:result.status,error:result.error??null});
+     this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
+    }
+    continue;
+   }
+
+   // No online WS worker and no fallback target (or WS_OFFLINE_FALLBACK=queue): hold with backoff until a node connects.
+   recordAttempt();
+   this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
+   if(row.attempts===0 && targetName){
+    const active=await this.ctx.storage.get<Binding>('binding');
+    if(active?.generation===generation){
+     await this.sendOfflineNotice(active,row.id,`当前没有在线的 ${targetName} 本地节点，消息已暂存，节点上线后将自动处理（或发 /route grok 切云端）。`);
+    }
    }
   }
  }
@@ -533,8 +653,9 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_ATTACHMENTS);
    this.ctx.storage.sql.exec(CREATE_GROK_OUTBOX);
    this.ctx.storage.sql.exec(CREATE_INSTANT_ACKS);
+   this.ctx.storage.sql.exec(CREATE_OFFLINE_NOTICES);
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
-   this.ensureOutboxTargetColumn();
+   this.ensureOutboxColumns();
    this.sessions().init();
    this._context=new ContextStore(this.ctx.storage.sql);
    this._context.init();

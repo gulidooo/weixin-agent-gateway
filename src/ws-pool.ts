@@ -1,0 +1,470 @@
+// Reverse WebSocket Worker Pool inside the WeixinAccount Durable Object.
+// Local Macs / hosts connect outbound to GET /ws/agent with Bearer BRIDGE_TOKEN,
+// eliminating public tunnels while providing sub-second liveness detection,
+// priority-based multi-Mac failover, and graceful cloud fallback.
+import {
+  getWebhookStrategy,
+  type NormalizedWeixinEvent,
+  type WebhookTarget,
+} from './webhook-adapter';
+
+export const WS_WORKER_TAG = 'agent-worker';
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
+export const DEFAULT_WORKER_STALE_MS = 90_000;
+export const DEFAULT_WS_ACK_TIMEOUT_MS = 4_000;
+export const BUILTIN_WS_RUNTIMES = ['agy', 'orca'] as const;
+
+export interface WorkerMeta {
+  workerId: string;
+  runtime: string;
+  priority: number;
+  label: string;
+  connectedAt: number;
+  lastSeenAt: number;
+}
+
+export interface WorkerSummary extends WorkerMeta {
+  healthy: boolean;
+  lastSeenAgoMs: number;
+}
+
+export interface WsDispatchResult {
+  ok: boolean;
+  workerId?: string;
+  label?: string;
+  runtime?: string;
+  tried: string[];
+  reason?: 'no_online_workers' | 'all_workers_failed';
+}
+
+export interface WsPoolOptions {
+  heartbeatIntervalMs?: number;
+  staleTimeoutMs?: number;
+  ackTimeoutMs?: number;
+}
+
+export interface WsInboundResult {
+  kind: 'ping' | 'ack' | 'nack' | 'result' | 'ignored';
+  workerId?: string;
+  deliveryId?: string;
+  messageId?: string;
+  ok?: boolean;
+  repliedViaMcp?: boolean;
+  error?: string;
+}
+
+interface PendingAck {
+  socket: WebSocket;
+  workerId: string;
+  resolve: (outcome: { ok: boolean; reason?: string }) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const WORKER_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const RUNTIME_RE = /^[a-z0-9_-]{1,32}$/;
+
+function sanitizeWorkerId(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? '';
+  if (WORKER_ID_RE.test(trimmed)) return trimmed;
+  const cleaned = trimmed.replace(/[^a-zA-Z0-9._-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+  return cleaned || `worker-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+function sanitizeRuntime(raw: string | null | undefined): string {
+  const trimmed = raw?.trim().toLowerCase() ?? '';
+  if (RUNTIME_RE.test(trimmed)) return trimmed;
+  return 'agy';
+}
+
+function sanitizePriority(raw: string | null | undefined): number {
+  if (!raw || !raw.trim()) return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-1000, Math.min(1000, Math.trunc(n)));
+}
+
+function sanitizeLabel(raw: string | null | undefined, fallback: string): string {
+  const cleaned = (raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 64);
+  return cleaned || fallback;
+}
+
+export function parseWorkerParams(request: Request): Omit<WorkerMeta, 'connectedAt' | 'lastSeenAt'> {
+  const url = new URL(request.url);
+  const workerId = sanitizeWorkerId(request.headers.get('X-Worker-Id') ?? url.searchParams.get('workerId'));
+  const runtime = sanitizeRuntime(request.headers.get('X-Worker-Runtime') ?? url.searchParams.get('runtime'));
+  const priority = sanitizePriority(request.headers.get('X-Worker-Priority') ?? url.searchParams.get('priority'));
+  const label = sanitizeLabel(request.headers.get('X-Worker-Label') ?? url.searchParams.get('label'), workerId);
+  return { workerId, runtime, priority, label };
+}
+
+/**
+ * Resolves the HTTP webhook fallback target when no healthy WS worker is online
+ * for a requested local runtime (e.g. 'agy' or 'orca').
+ *
+ * - WS_OFFLINE_FALLBACK = 'none' | 'queue' | 'off' -> null (hold in outbox until a Mac reconnects)
+ * - WS_OFFLINE_FALLBACK = '<targetName>' -> that specific configured HTTP webhook target
+ * - unset or 'auto' -> 'grok' target if configured, otherwise defaultTarget (if distinct)
+ */
+export function resolveWsOfflineFallback(
+  rawPolicy: string | undefined,
+  targets: ReadonlyMap<string, WebhookTarget>,
+  defaultTarget: WebhookTarget | null,
+  requestedTarget: string,
+): WebhookTarget | null {
+  const policy = rawPolicy?.trim().toLowerCase() ?? '';
+  if (policy === 'none' || policy === 'queue' || policy === 'off') return null;
+
+  const normalizedReq = requestedTarget.trim().toLowerCase();
+  if (policy && policy !== 'auto') {
+    if (policy === normalizedReq) return null;
+    return targets.get(policy) ?? null;
+  }
+
+  const grok = targets.get('grok');
+  if (grok && grok.name !== normalizedReq) return grok;
+  if (defaultTarget && defaultTarget.name !== normalizedReq) return defaultTarget;
+  return null;
+}
+
+function readAttachment(ws: WebSocket): WorkerMeta | null {
+  try {
+    const raw = ws.deserializeAttachment();
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Partial<WorkerMeta>;
+    if (typeof obj.workerId !== 'string' || typeof obj.runtime !== 'string') return null;
+    return {
+      workerId: obj.workerId,
+      runtime: obj.runtime,
+      priority: typeof obj.priority === 'number' ? obj.priority : 0,
+      label: typeof obj.label === 'string' && obj.label ? obj.label : obj.workerId,
+      connectedAt: typeof obj.connectedAt === 'number' ? obj.connectedAt : Date.now(),
+      lastSeenAt: typeof obj.lastSeenAt === 'number' ? obj.lastSeenAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function safeClose(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // Socket may already be closed.
+  }
+}
+
+export class WsWorkerPool {
+  private readonly pending = new Map<string, PendingAck>();
+  private readonly heartbeatIntervalMs: number;
+  private readonly staleTimeoutMs: number;
+  private readonly ackTimeoutMs: number;
+
+  constructor(
+    private readonly ctx: DurableObjectState,
+    options: WsPoolOptions = {},
+  ) {
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    this.staleTimeoutMs = options.staleTimeoutMs ?? DEFAULT_WORKER_STALE_MS;
+    this.ackTimeoutMs = options.ackTimeoutMs ?? DEFAULT_WS_ACK_TIMEOUT_MS;
+  }
+
+  /** Accepts an authenticated WebSocket upgrade and registers the worker node. */
+  accept(request: Request, now = Date.now()): { response: Response; meta: WorkerMeta } {
+    const params = parseWorkerParams(request);
+    const meta: WorkerMeta = {
+      ...params,
+      connectedAt: now,
+      lastSeenAt: now,
+    };
+
+    // Replace any stale/duplicate socket carrying the same workerId.
+    for (const existing of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+      const existingMeta = readAttachment(existing);
+      if (existingMeta?.workerId === meta.workerId) {
+        this.failPendingForSocket(existing, 'replaced_by_reconnect');
+        safeClose(existing, 4000, 'replaced_by_reconnect');
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.ctx.acceptWebSocket(server, [WS_WORKER_TAG]);
+    server.serializeAttachment(meta);
+
+    try {
+      server.send(
+        JSON.stringify({
+          type: 'welcome',
+          workerId: meta.workerId,
+          runtime: meta.runtime,
+          priority: meta.priority,
+          label: meta.label,
+          heartbeatIntervalMs: this.heartbeatIntervalMs,
+          staleTimeoutMs: this.staleTimeoutMs,
+          serverTime: now,
+        }),
+      );
+    } catch {
+      safeClose(server, 1011, 'welcome_send_failed');
+    }
+
+    return {
+      response: new Response(null, { status: 101, webSocket: client }),
+      meta,
+    };
+  }
+
+  /** Handles an incoming WebSocket frame from a connected worker daemon. */
+  handleMessage(ws: WebSocket, raw: string | ArrayBuffer, now = Date.now()): WsInboundResult {
+    const meta = readAttachment(ws);
+    if (!meta) return { kind: 'ignored' };
+
+    // Any valid frame refreshes liveness.
+    meta.lastSeenAt = now;
+    try {
+      ws.serializeAttachment(meta);
+    } catch {
+      // Best-effort attachment refresh.
+    }
+
+    const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
+    let parsed: Record<string, unknown>;
+    try {
+      const obj = JSON.parse(text);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { kind: 'ignored', workerId: meta.workerId };
+      parsed = obj as Record<string, unknown>;
+    } catch {
+      return { kind: 'ignored', workerId: meta.workerId };
+    }
+
+    const type = typeof parsed.type === 'string' ? parsed.type : '';
+    switch (type) {
+      case 'ping': {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'pong',
+              ts: now,
+              workerId: meta.workerId,
+            }),
+          );
+        } catch {
+          this.failPendingForSocket(ws, 'pong_send_failed');
+          safeClose(ws, 1011, 'pong_send_failed');
+        }
+        return { kind: 'ping', workerId: meta.workerId };
+      }
+
+      case 'ack': {
+        const deliveryId = typeof parsed.deliveryId === 'string' ? parsed.deliveryId : '';
+        const messageId = typeof parsed.messageId === 'string' ? parsed.messageId : '';
+        if (deliveryId) {
+          this.resolvePending(deliveryId, ws, { ok: true });
+        }
+        return { kind: 'ack', workerId: meta.workerId, deliveryId, messageId };
+      }
+
+      case 'nack': {
+        const deliveryId = typeof parsed.deliveryId === 'string' ? parsed.deliveryId : '';
+        const messageId = typeof parsed.messageId === 'string' ? parsed.messageId : '';
+        const reason = typeof parsed.reason === 'string' ? parsed.reason : 'nack';
+        if (deliveryId) {
+          this.resolvePending(deliveryId, ws, { ok: false, reason });
+        }
+        return { kind: 'nack', workerId: meta.workerId, deliveryId, messageId, error: reason };
+      }
+
+      case 'result': {
+        const deliveryId = typeof parsed.deliveryId === 'string' ? parsed.deliveryId : '';
+        const messageId = typeof parsed.messageId === 'string' ? parsed.messageId : '';
+        const ok = parsed.ok === true;
+        const repliedViaMcp = parsed.repliedViaMcp === true;
+        const error = typeof parsed.error === 'string' ? parsed.error.slice(0, 300) : undefined;
+        return { kind: 'result', workerId: meta.workerId, deliveryId, messageId, ok, repliedViaMcp, error };
+      }
+
+      default:
+        return { kind: 'ignored', workerId: meta.workerId };
+    }
+  }
+
+  handleClose(ws: WebSocket): void {
+    this.failPendingForSocket(ws, 'disconnected');
+  }
+
+  handleError(ws: WebSocket): void {
+    this.failPendingForSocket(ws, 'socket_error');
+  }
+
+  /** Lists healthy workers (evicting stale sockets past staleTimeoutMs), sorted by priority DESC. */
+  listWorkers(now = Date.now()): WorkerSummary[] {
+    const active: WorkerSummary[] = [];
+    for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+      const meta = readAttachment(ws);
+      if (!meta) continue;
+      const age = Math.max(0, now - meta.lastSeenAt);
+      if (ws.readyState !== 1 || age > this.staleTimeoutMs) {
+        this.failPendingForSocket(ws, 'heartbeat_timeout');
+        safeClose(ws, 4001, 'heartbeat_timeout');
+        continue;
+      }
+      active.push({
+        ...meta,
+        healthy: true,
+        lastSeenAgoMs: age,
+      });
+    }
+    active.sort((a, b) => {
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      if (b.lastSeenAt !== a.lastSeenAt) return b.lastSeenAt - a.lastSeenAt;
+      return a.connectedAt - b.connectedAt;
+    });
+    return active;
+  }
+
+  /** Returns healthy sockets matching either an exact workerId or runtime name, ordered by priority. */
+  private matchCandidates(targetName: string, now = Date.now()): Array<{ ws: WebSocket; meta: WorkerMeta }> {
+    const normalized = targetName.trim().toLowerCase();
+    if (!normalized) return [];
+
+    const exactWorkerMatches: Array<{ ws: WebSocket; meta: WorkerMeta }> = [];
+    const runtimeMatches: Array<{ ws: WebSocket; meta: WorkerMeta }> = [];
+
+    for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+      const meta = readAttachment(ws);
+      if (!meta) continue;
+      const age = Math.max(0, now - meta.lastSeenAt);
+      if (ws.readyState !== 1 || age > this.staleTimeoutMs) {
+        this.failPendingForSocket(ws, 'heartbeat_timeout');
+        safeClose(ws, 4001, 'heartbeat_timeout');
+        continue;
+      }
+      if (meta.workerId.toLowerCase() === normalized) {
+        exactWorkerMatches.push({ ws, meta });
+      } else if (meta.runtime.toLowerCase() === normalized) {
+        runtimeMatches.push({ ws, meta });
+      }
+    }
+
+    const candidates = exactWorkerMatches.length > 0 ? exactWorkerMatches : runtimeMatches;
+    candidates.sort((a, b) => {
+      if (b.meta.priority !== a.meta.priority) return b.meta.priority - a.meta.priority;
+      if (b.meta.lastSeenAt !== a.meta.lastSeenAt) return b.meta.lastSeenAt - a.meta.lastSeenAt;
+      return a.meta.connectedAt - b.meta.connectedAt;
+    });
+    return candidates;
+  }
+
+  hasHealthyWorkers(targetName: string, now = Date.now()): boolean {
+    return this.matchCandidates(targetName, now).length > 0;
+  }
+
+  /**
+   * Dispatches an event to the highest-priority healthy worker matching targetName
+   * (either exact workerId or runtime such as 'agy' / 'orca').
+   * If the primary node times out, nacks, or disconnects, fails over immediately to the next online node.
+   */
+  async dispatch(targetName: string, event: NormalizedWeixinEvent, now = Date.now()): Promise<WsDispatchResult> {
+    const candidates = this.matchCandidates(targetName, now);
+    if (!candidates.length) {
+      return { ok: false, tried: [], reason: 'no_online_workers' };
+    }
+
+    const tried: string[] = [];
+    for (const { ws, meta } of candidates) {
+      tried.push(meta.workerId);
+      const deliveryId = crypto.randomUUID();
+      const strategy = getWebhookStrategy(meta.runtime) ?? getWebhookStrategy('generic');
+      const payload = strategy ? JSON.parse(strategy.formatBody(event)) : event;
+
+      const outcome = await this.sendAndAwaitAck(ws, meta, {
+        type: 'dispatch',
+        deliveryId,
+        target: targetName,
+        runtime: meta.runtime,
+        event,
+        payload,
+        dispatchedAt: new Date(now).toISOString(),
+      });
+
+      if (outcome.ok) {
+        return {
+          ok: true,
+          workerId: meta.workerId,
+          label: meta.label,
+          runtime: meta.runtime,
+          tried,
+        };
+      }
+
+      if (outcome.reason === 'ack_timeout' || outcome.reason === 'send_error') {
+        safeClose(ws, 4002, outcome.reason);
+      }
+    }
+
+    return { ok: false, tried, reason: 'all_workers_failed' };
+  }
+
+  private sendAndAwaitAck(
+    ws: WebSocket,
+    meta: WorkerMeta,
+    frame: {
+      type: 'dispatch';
+      deliveryId: string;
+      target: string;
+      runtime: string;
+      event: NormalizedWeixinEvent;
+      payload: unknown;
+      dispatchedAt: string;
+    },
+  ): Promise<{ ok: boolean; reason?: string }> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const entry = this.pending.get(frame.deliveryId);
+        if (entry) {
+          this.pending.delete(frame.deliveryId);
+          entry.resolve({ ok: false, reason: 'ack_timeout' });
+        }
+      }, this.ackTimeoutMs);
+
+      this.pending.set(frame.deliveryId, {
+        socket: ws,
+        workerId: meta.workerId,
+        resolve,
+        timer,
+      });
+
+      try {
+        ws.send(JSON.stringify(frame));
+      } catch {
+        const entry = this.pending.get(frame.deliveryId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          this.pending.delete(frame.deliveryId);
+          entry.resolve({ ok: false, reason: 'send_error' });
+        }
+      }
+    });
+  }
+
+  private resolvePending(deliveryId: string, ws: WebSocket, outcome: { ok: boolean; reason?: string }): void {
+    const entry = this.pending.get(deliveryId);
+    if (!entry || entry.socket !== ws) return;
+    clearTimeout(entry.timer);
+    this.pending.delete(deliveryId);
+    entry.resolve(outcome);
+  }
+
+  private failPendingForSocket(ws: WebSocket, reason: string): void {
+    for (const [deliveryId, entry] of this.pending.entries()) {
+      if (entry.socket === ws) {
+        clearTimeout(entry.timer);
+        this.pending.delete(deliveryId);
+        entry.resolve({ ok: false, reason });
+      }
+    }
+  }
+}

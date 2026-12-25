@@ -20,6 +20,9 @@ export default {
  async fetch(request:Request,env:{ACCOUNTS:DurableObjectNamespace<TestAccount>}) {
   const stub=env.ACCOUNTS.getByName('test');
   const path=new URL(request.url).pathname;
+  if(path==='/ws/agent'){
+   return stub.fetch(request);
+  }
   const data=request.method==='POST'?await request.json() as any:{};
   try{
    let value:unknown;

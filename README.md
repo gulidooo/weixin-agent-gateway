@@ -75,7 +75,8 @@ Pure text commands (without attachments) are executed directly in the Durable Ob
 | `/new [name]` | `新对话`, `新会话`, `开启新对话` | Archives the active session and creates + activates a new session |
 | `/list` | `会话列表`, `查看会话` | Lists active and recent sessions with status, bound target, and message count |
 | `/use <name-or-id>` | `/switch <target>`, `切换 <target>` | Switches active session by exact ID, case-insensitive name, or unique prefix |
-| `/route [target]` | `/adapter [target]`, `路由 [target]` | Shows configured targets or binds current session to `grok` / `agy` / `orca` / `default` |
+| `/route [target]` | `/adapter [target]`, `路由 [target]` | Shows configured targets & online local nodes, or binds current session to `grok` / `agy` / `orca` / `<workerId>` / `default` |
+| `/nodes` | `/workers`, `/status`, `节点`, `在线状态` | Lists online local Mac nodes (priority & heartbeat freshness) and offline fallback policy |
 | `/help` | `/commands`, `帮助` | Prints gateway command help in plain text |
 
 ---
@@ -142,6 +143,14 @@ Configure multiple upstream runtimes at once and switch per session with `/route
 - `APP_ORIGIN`: Your deployed Worker HTTPS origin (e.g. `https://your-worker.your-subdomain.workers.dev`, no trailing slash or `/mcp`).
 - `GROK_DEBOUNCE_MS`: Quiet window in ms before flushing a burst (default `3000`).
 - `GROK_MAX_DEBOUNCE_MS`: Maximum burst window cap in ms (default `10000`).
+- `WS_OFFLINE_FALLBACK`: Behavior when all reverse-WebSocket local nodes (`agy` / `orca`) are offline: `auto` (default, falls back to `grok` / default HTTP webhook), `<targetName>`, or `queue` / `none` (holds in outbox and flushes immediately when a Mac reconnects).
+
+### 4. Reverse WebSocket Local Mac Nodes (`agy` / `orca`, Zero Tunnel)
+Connect one or more intermittently online Macs directly to `wss://<your-worker>/ws/agent` (owner `Authorization: Bearer <BRIDGE_TOKEN>`):
+- Sub-second liveness detection via 25s heartbeats + sleep/wake recovery.
+- Priority-based multi-Mac routing & automatic failover if the primary Mac sleeps or fails to ack.
+- Zero public ports, zero Tailscale Funnel / Cloudflare Tunnel required.
+- Ready-to-run zero-dependency daemon & macOS `launchd` installer in [clients/local-daemon/README.md](clients/local-daemon/README.md).
 
 ---
 

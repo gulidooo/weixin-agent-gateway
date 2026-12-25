@@ -1,0 +1,442 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { parseWorkerParams, resolveWsOfflineFallback } from '../src/ws-pool';
+import { executeGatewayCommand, parseGatewayCommand } from '../src/command-router';
+import { resolveWebhookTargets } from '../src/webhook-adapter';
+import { DatabaseSync } from 'node:sqlite';
+import { SessionStore, type SqlExecutor } from '../src/session-store';
+
+const TOKEN = 'ws-fixture-token-with-at-least-32-characters';
+const ORIGIN = 'https://bridge.example.test';
+const GROK_HOOK = 'https://grok.example.test/webhooks/wechat-fallback';
+const GROK_SECRET = 'grok-fallback-secret-0123456789';
+
+const fixtureBundle = build({
+  entryPoints: ['test/fixtures/worker.ts'],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'browser',
+  external: ['cloudflare:workers', 'node:crypto', 'node:buffer'],
+}).then((r) => r.outputFiles[0]!.text);
+
+const prodBundle = build({
+  entryPoints: ['src/index.ts'],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'browser',
+  external: ['cloudflare:workers', 'node:crypto', 'node:buffer'],
+}).then((r) => r.outputFiles[0]!.text);
+
+const textMsg = (id: string, body: string) => ({
+  message_id: id,
+  from_user_id: 'owner',
+  message_type: 1,
+  context_token: 'ctx-' + id,
+  item_list: [{ type: 1, text_item: { text: body } }],
+});
+
+function createMemorySql(): SqlExecutor {
+  const db = new DatabaseSync(':memory:');
+  return {
+    exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(
+      query: string,
+      ...bindings: unknown[]
+    ) {
+      const stmt = db.prepare(query);
+      if (/^\s*SELECT\b/i.test(query)) {
+        return { toArray: () => stmt.all(...(bindings as any[])) as unknown as T[] };
+      }
+      stmt.run(...(bindings as any[]));
+      return { toArray: () => [] as T[] };
+    },
+  };
+}
+
+interface MockWorkerClient {
+  ws: any;
+  welcome: any;
+  received: any[];
+  close: () => void;
+  send: (obj: unknown) => void;
+  waitFor: (predicate: (msg: any) => boolean, timeoutMs?: number) => Promise<any>;
+}
+
+async function connectWorker(
+  mf: Miniflare,
+  opts: {
+    baseUrl?: string;
+    headers?: Record<string, string>;
+    autoAck?: boolean;
+    nack?: boolean;
+  } = {},
+): Promise<MockWorkerClient> {
+  const res = await mf.dispatchFetch((opts.baseUrl ?? 'https://fixture.test') + '/ws/agent', {
+    headers: {
+      Upgrade: 'websocket',
+      ...(opts.headers ?? {}),
+    },
+  });
+  assert.equal(res.status, 101, `expected 101 WebSocket upgrade, got ${res.status}`);
+  const ws = (res as any).webSocket;
+  assert.ok(ws, 'response must carry webSocket');
+  ws.accept();
+
+  const received: any[] = [];
+  const waiters: Array<{ predicate: (m: any) => boolean; resolve: (m: any) => void }> = [];
+
+  ws.addEventListener('message', (ev: any) => {
+    const parsed = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data));
+    received.push(parsed);
+    if (parsed.type === 'dispatch') {
+      if (opts.nack) {
+        ws.send(JSON.stringify({ type: 'nack', deliveryId: parsed.deliveryId, messageId: parsed.event?.messageId, reason: 'busy' }));
+      } else if (opts.autoAck !== false) {
+        ws.send(JSON.stringify({ type: 'ack', deliveryId: parsed.deliveryId, messageId: parsed.event?.messageId }));
+      }
+    }
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (waiters[i]!.predicate(parsed)) {
+        const w = waiters.splice(i, 1)[0]!;
+        w.resolve(parsed);
+      }
+    }
+  });
+
+  const waitFor = (predicate: (msg: any) => boolean, timeoutMs = 4000) => {
+    const existing = received.find(predicate);
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for WS frame')), timeoutMs);
+      waiters.push({
+        predicate,
+        resolve: (m) => {
+          clearTimeout(timer);
+          resolve(m);
+        },
+      });
+    });
+  };
+
+  const welcome = await waitFor((m) => m.type === 'welcome');
+  return {
+    ws,
+    welcome,
+    received,
+    close: () => {
+      try {
+        ws.close(1000, 'test_close');
+      } catch {
+        // ignore
+      }
+    },
+    send: (obj: unknown) => ws.send(JSON.stringify(obj)),
+    waitFor,
+  };
+}
+
+test('parseWorkerParams sanitizes worker headers and query parameters', () => {
+  const req = new Request('https://example.test/ws/agent?workerId=fallback&runtime=orca&priority=9999', {
+    headers: {
+      'X-Worker-Id': 'mac-pro_01',
+      'X-Worker-Runtime': 'AGY',
+      'X-Worker-Priority': '120',
+      'X-Worker-Label': 'Daniel MacBook Pro\n\r',
+    },
+  });
+  const parsed = parseWorkerParams(req);
+  assert.equal(parsed.workerId, 'mac-pro_01');
+  assert.equal(parsed.runtime, 'agy');
+  assert.equal(parsed.priority, 120);
+  assert.equal(parsed.label, 'Daniel MacBook Pro');
+
+  const queryOnly = parseWorkerParams(new Request('https://example.test/ws/agent?workerId=mac-b&runtime=orca&priority=-5000'));
+  assert.equal(queryOnly.workerId, 'mac-b');
+  assert.equal(queryOnly.runtime, 'orca');
+  assert.equal(queryOnly.priority, -1000);
+  assert.equal(queryOnly.label, 'mac-b');
+});
+
+test('resolveWsOfflineFallback handles auto, explicit target, and queue/none modes', () => {
+  const { targets, defaultTarget } = resolveWebhookTargets({
+    GROK_WEBHOOK_URL: GROK_HOOK,
+    GROK_WEBHOOK_SECRET: GROK_SECRET,
+  });
+  assert.equal(resolveWsOfflineFallback(undefined, targets, defaultTarget, 'agy')?.name, 'grok');
+  assert.equal(resolveWsOfflineFallback('auto', targets, defaultTarget, 'agy')?.name, 'grok');
+  assert.equal(resolveWsOfflineFallback('grok', targets, defaultTarget, 'agy')?.name, 'grok');
+  assert.equal(resolveWsOfflineFallback('queue', targets, defaultTarget, 'agy'), null);
+  assert.equal(resolveWsOfflineFallback('none', targets, defaultTarget, 'agy'), null);
+  assert.equal(resolveWsOfflineFallback('grok', targets, defaultTarget, 'grok'), null);
+});
+
+test('command-router supports /nodes and displays online Mac workers', () => {
+  assert.deepEqual(parseGatewayCommand('/nodes', false), { type: 'nodes' });
+  assert.deepEqual(parseGatewayCommand('/status', false), { type: 'nodes' });
+  assert.deepEqual(parseGatewayCommand('节点', false), { type: 'nodes' });
+
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  const reply = executeGatewayCommand(
+    { type: 'nodes' },
+    {
+      store,
+      availableTargets: ['grok', 'agy', 'orca', 'mac-pro'],
+      defaultTargetName: 'grok',
+      onlineWorkers: [
+        { workerId: 'mac-pro', runtime: 'agy', priority: 100, label: 'MacBook-Pro', lastSeenAgoMs: 2000 },
+      ],
+      offlineFallbackTarget: 'grok',
+      now: 1000,
+    },
+  );
+  assert.match(reply, /在线本地节点（1 台）/);
+  assert.match(reply, /MacBook-Pro \(mac-pro\) \| agy \| 优先级 100 \| 刚刚活跃/);
+  assert.match(reply, /全离线自动降级：grok/);
+});
+
+test('production router enforces owner Bearer auth and Upgrade header on GET /ws/agent', { timeout: 15000 }, async () => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await prodBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: { BRIDGE_TOKEN: TOKEN, APP_ORIGIN: ORIGIN },
+      durableObjects: { ACCOUNTS: { className: 'WeixinAccount', useSQLite: true } },
+    }),
+  );
+  try {
+    // Missing auth -> 401
+    assert.equal((await mf.dispatchFetch(ORIGIN + '/ws/agent', { headers: { Upgrade: 'websocket' } })).status, 401);
+    // Wrong method -> 405
+    assert.equal(
+      (await mf.dispatchFetch(ORIGIN + '/ws/agent', { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN } })).status,
+      405,
+    );
+    // Missing Upgrade header -> 426
+    assert.equal(
+      (await mf.dispatchFetch(ORIGIN + '/ws/agent', { headers: { Authorization: 'Bearer ' + TOKEN } })).status,
+      426,
+    );
+    // Valid owner Bearer + Upgrade -> 101 + welcome + ping/pong + /api/status lists worker
+    const worker = await connectWorker(mf, {
+      baseUrl: ORIGIN,
+      headers: {
+        Authorization: 'Bearer ' + TOKEN,
+        'X-Worker-Id': 'mac-pro',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Priority': '100',
+        'X-Worker-Label': 'MacBook-Pro',
+      },
+    });
+    assert.equal(worker.welcome.workerId, 'mac-pro');
+    assert.equal(worker.welcome.priority, 100);
+
+    worker.send({ type: 'ping', ts: Date.now() });
+    const pong = await worker.waitFor((m) => m.type === 'pong');
+    assert.equal(pong.workerId, 'mac-pro');
+
+    const statusRes = await mf.dispatchFetch(ORIGIN + '/api/status', { headers: { Authorization: 'Bearer ' + TOKEN } });
+    assert.equal(statusRes.status, 200);
+    const status = (await statusRes.json()) as any;
+    assert.equal(status.wsWorkers.length, 1);
+    assert.equal(status.wsWorkers[0].workerId, 'mac-pro');
+    assert.equal(status.wsWorkers[0].priority, 100);
+    worker.close();
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('multi-Mac WS pool dispatches by priority, fails over on timeout/nack, and falls back to Grok when all offline', { timeout: 25000 }, async () => {
+  let nextMsgs: unknown[] = [];
+  const grokHooks: any[] = [];
+  const wechatSent: string[] = [];
+
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await fixtureBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: {
+        GROK_DEBOUNCE_MS: '0',
+        GROK_WEBHOOK_URL: GROK_HOOK,
+        GROK_WEBHOOK_SECRET: GROK_SECRET,
+        WS_ACK_TIMEOUT_MS: '350',
+      },
+      durableObjects: { ACCOUNTS: { className: 'TestAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const url = new URL(request.url);
+        if (url.hostname === 'grok.example.test') {
+          grokHooks.push(JSON.parse(await request.text()));
+          return new Response('ok');
+        }
+        if (url.pathname.endsWith('/getupdates')) {
+          const msgs = nextMsgs;
+          nextMsgs = [];
+          return Response.json({ msgs, get_updates_buf: 'cursor-next' });
+        }
+        if (url.pathname.endsWith('/sendmessage')) {
+          const body = (await request.json()) as any;
+          const t = body?.msg?.item_list?.[0]?.text_item?.text ?? '';
+          wechatSent.push(t);
+          return Response.json({ ret: 0 });
+        }
+        throw new Error('Unexpected outbound: ' + request.url);
+      },
+    }),
+  );
+
+  const call = async (path: string, body?: unknown) => {
+    const r = await mf.dispatchFetch('https://fixture.test' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: r.status, data: (await r.json()) as any };
+  };
+
+  try {
+    await call('/seed');
+
+    // Connect two Macs: mac-pro (priority 100) and mac-air (priority 50)
+    const macPro = await connectWorker(mf, {
+      headers: {
+        'X-Worker-Id': 'mac-pro',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Priority': '100',
+        'X-Worker-Label': 'MacBook-Pro',
+      },
+    });
+    const macAir = await connectWorker(mf, {
+      headers: {
+        'X-Worker-Id': 'mac-air',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Priority': '50',
+        'X-Worker-Label': 'MacBook-Air',
+      },
+    });
+
+    // Switch session to /route agy and query /nodes
+    nextMsgs = [textMsg('cmd-route', '/route agy'), textMsg('cmd-nodes', '/nodes')];
+    await call('/poll');
+    assert.ok(wechatSent.some((t) => t.includes('绑定到路由：agy')));
+    assert.ok(wechatSent.some((t) => t.includes('MacBook-Pro (mac-pro)') && t.includes('MacBook-Air (mac-air)')));
+
+    // 1. Both online -> dispatched strictly to mac-pro (priority 100)
+    nextMsgs = [textMsg('m-pro-1', '帮我查一下本地仓库状态')];
+    await call('/poll');
+    const proDispatch = await macPro.waitFor((m) => m.type === 'dispatch');
+    assert.equal(proDispatch.event.messageId, 'm-pro-1');
+    assert.equal(proDispatch.runtime, 'agy');
+    assert.equal(macAir.received.filter((m) => m.type === 'dispatch').length, 0);
+    assert.equal(grokHooks.length, 0);
+
+    // 2. Replace mac-pro with a non-acking (hung/asleep) socket -> fails over to mac-air automatically!
+    const hungPro = await connectWorker(mf, {
+      headers: {
+        'X-Worker-Id': 'mac-pro',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Priority': '100',
+        'X-Worker-Label': 'MacBook-Pro',
+      },
+      autoAck: false,
+    });
+    nextMsgs = [textMsg('m-failover-2', '主力机卡死时自动切备用机')];
+    await call('/poll');
+    const airDispatch = await macAir.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-failover-2');
+    assert.equal(airDispatch.event.text, '主力机卡死时自动切备用机');
+    assert.equal(grokHooks.length, 0);
+    hungPro.close();
+
+    // 3. Disconnect remaining Mac -> both offline -> auto fallback to Grok Bot HTTP webhook + offline notice!
+    macAir.close();
+    await new Promise((r) => setTimeout(r, 80));
+    nextMsgs = [textMsg('m-offline-3', '两台电脑都合盖了')];
+    await call('/poll');
+    assert.equal(grokHooks.length, 1);
+    assert.equal(grokHooks[0].messageId, 'm-offline-3');
+    assert.equal(grokHooks[0].text, '两台电脑都合盖了');
+    assert.ok(wechatSent.some((t) => t.includes('本地 agy 节点当前均离线') && t.includes('grok')));
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('WS_OFFLINE_FALLBACK=queue holds messages offline and flushes immediately when a Mac connects', { timeout: 20000 }, async () => {
+  let nextMsgs: unknown[] = [];
+  const grokHooks: any[] = [];
+  const wechatSent: string[] = [];
+
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await fixtureBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: {
+        GROK_DEBOUNCE_MS: '0',
+        GROK_WEBHOOK_URL: GROK_HOOK,
+        GROK_WEBHOOK_SECRET: GROK_SECRET,
+        WS_OFFLINE_FALLBACK: 'queue',
+      },
+      durableObjects: { ACCOUNTS: { className: 'TestAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const url = new URL(request.url);
+        if (url.hostname === 'grok.example.test') {
+          grokHooks.push(await request.text());
+          return new Response('ok');
+        }
+        if (url.pathname.endsWith('/getupdates')) {
+          const msgs = nextMsgs;
+          nextMsgs = [];
+          return Response.json({ msgs, get_updates_buf: 'cursor-q' });
+        }
+        if (url.pathname.endsWith('/sendmessage')) {
+          const body = (await request.json()) as any;
+          wechatSent.push(body?.msg?.item_list?.[0]?.text_item?.text ?? '');
+          return Response.json({ ret: 0 });
+        }
+        throw new Error('Unexpected outbound: ' + request.url);
+      },
+    }),
+  );
+
+  const call = async (path: string) => {
+    const r = await mf.dispatchFetch('https://fixture.test' + path);
+    return { status: r.status, data: (await r.json()) as any };
+  };
+
+  try {
+    await call('/seed');
+    nextMsgs = [textMsg('cmd-q-route', '/route agy')];
+    await call('/poll');
+
+    // Message arrives while no Mac is online -> held in outbox, Grok NOT called, offline queue notice sent
+    nextMsgs = [textMsg('m-queued-1', '等我开电脑再执行')];
+    await call('/poll');
+    assert.equal(grokHooks.length, 0);
+    assert.equal((await call('/status')).data.grokWebhookPending, 1);
+    assert.ok(wechatSent.some((t) => t.includes('消息已暂存')));
+
+    // Mac comes online -> DO immediately flushes queued message over WebSocket!
+    const mac = await connectWorker(mf, {
+      headers: {
+        'X-Worker-Id': 'mac-home',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Priority': '80',
+      },
+    });
+    const delivered = await mac.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-queued-1');
+    assert.equal(delivered.event.text, '等我开电脑再执行');
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal((await call('/status')).data.grokWebhookPending, 0);
+    mac.close();
+  } finally {
+    await mf.dispose();
+  }
+});
