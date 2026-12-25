@@ -535,6 +535,35 @@ export class WsWorkerPool {
     return task;
   }
 
+  /** Returns all live tasks currently active across all sessions. */
+  listAllActiveTasks(now = Date.now()): LiveTaskProgress[] {
+    const out: LiveTaskProgress[] = [];
+    for (const [sid, task] of this.activeTasks.entries()) {
+      if (now - task.updatedAt > 60_000) {
+        this.activeTasks.delete(sid);
+        continue;
+      }
+      out.push(task);
+    }
+    return out;
+  }
+
+  /** Force-disconnects a specific worker node by workerId (operator intervention). */
+  kickWorker(workerId: string): boolean {
+    const lower = workerId.trim().toLowerCase();
+    if (!lower) return false;
+    let kicked = false;
+    for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+      const meta = readAttachment(ws);
+      if (!meta || meta.workerId.toLowerCase() !== lower) continue;
+      this.clearActiveTask({ workerId: meta.workerId });
+      this.failPendingForSocket(ws, 'kicked_by_operator');
+      safeClose(ws, 4008, 'kicked_by_operator');
+      kicked = true;
+    }
+    return kicked;
+  }
+
   clearActiveTask(filter: { workerId?: string; sessionId?: string; messageId?: string }): void {
     for (const [sid, task] of this.activeTasks.entries()) {
       if (filter.sessionId && sid === filter.sessionId) {
