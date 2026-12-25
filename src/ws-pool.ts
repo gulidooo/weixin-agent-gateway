@@ -35,6 +35,8 @@ export interface WorkerMeta {
   readyReason?: string;
   supportsModel: boolean;
   supportsWorkspace: boolean;
+  defaultModel?: string;
+  defaultWorkspace?: string;
   models?: WorkerModelInfo[];
   workspaces?: WorkerWorkspaceInfo[];
 }
@@ -208,6 +210,8 @@ function readAttachment(ws: WebSocket): WorkerMeta | null {
       ready: obj.ready !== false,
       supportsModel: obj.supportsModel !== false,
       supportsWorkspace: obj.supportsWorkspace !== false,
+      ...(typeof obj.defaultModel === 'string' && obj.defaultModel ? { defaultModel: obj.defaultModel } : {}),
+      ...(typeof obj.defaultWorkspace === 'string' && obj.defaultWorkspace ? { defaultWorkspace: obj.defaultWorkspace } : {}),
       ...(typeof obj.readyReason === 'string' && obj.readyReason ? { readyReason: obj.readyReason } : {}),
       ...(Array.isArray(obj.models) ? { models: sanitizeModels(obj.models) } : {}),
       ...(Array.isArray(obj.workspaces) ? { workspaces: sanitizeWorkspaces(obj.workspaces) } : {}),
@@ -358,9 +362,21 @@ export class WsWorkerPool {
             : '';
         const models = sanitizeModels(parsed.models);
         const workspaces = sanitizeWorkspaces(parsed.workspaces);
+        const defaultModel =
+          typeof parsed.defaultModel === 'string'
+            ? parsed.defaultModel.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+            : '';
+        const defaultWorkspace =
+          typeof parsed.defaultWorkspace === 'string'
+            ? parsed.defaultWorkspace.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+            : '';
         meta.ready = ready;
         if (typeof parsed.supportsModel === 'boolean') meta.supportsModel = parsed.supportsModel;
         if (typeof parsed.supportsWorkspace === 'boolean') meta.supportsWorkspace = parsed.supportsWorkspace;
+        if (defaultModel) meta.defaultModel = defaultModel;
+        else delete meta.defaultModel;
+        if (defaultWorkspace) meta.defaultWorkspace = defaultWorkspace;
+        else delete meta.defaultWorkspace;
         if (readyReason) meta.readyReason = readyReason;
         else delete meta.readyReason;
         if (models !== undefined) meta.models = models;

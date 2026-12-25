@@ -106,11 +106,12 @@ test('executeGatewayCommand executes full session lifecycle and /route binding',
 });
 
 test('numbered quick-select: bare route/use commands, /list -> use 2, and /route -> route 1/4', () => {
-  // Bare shortcuts match single-token commands, never normal English sentences
+  // Bare shortcuts only match <cmd> <number> (e.g. "use 2", "route 3"); bare words like "route"/"nodes"/"help"/"stop" pass through!
   assert.deepEqual(parseGatewayCommand('use 2', false), { type: 'use', target: '2' });
-  assert.deepEqual(parseGatewayCommand('route', false), { type: 'route' });
+  assert.equal(parseGatewayCommand('route', false), null);
   assert.deepEqual(parseGatewayCommand('route 3', false), { type: 'route', target: '3' });
-  assert.deepEqual(parseGatewayCommand('nodes', false), { type: 'nodes' });
+  assert.equal(parseGatewayCommand('nodes', false), null);
+  assert.deepEqual(parseGatewayCommand('/nodes', false), { type: 'nodes' });
   assert.equal(parseGatewayCommand('use python to parse this file', false), null);
   assert.equal(parseGatewayCommand('route this request to nginx', false), null);
 
@@ -165,8 +166,9 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   const route99 = executeGatewayCommand({ type: 'route', target: '99' }, { ...ctx, now: 4800 });
   assert.match(route99, /序号 99 超出范围/);
 
-  // model selector: model / model 7 / model default
-  assert.deepEqual(parseGatewayCommand('model', false), { type: 'model' });
+  // model selector: /model / model 7 / /model default (bare "model" passes through)
+  assert.equal(parseGatewayCommand('model', false), null);
+  assert.deepEqual(parseGatewayCommand('/model', false), { type: 'model' });
   assert.deepEqual(parseGatewayCommand('model 7', false), { type: 'model', model: '7' });
   assert.deepEqual(parseGatewayCommand('/model default', false), { type: 'model', model: 'default' });
   assert.deepEqual(parseGatewayCommand('模型 1', false), { type: 'model', model: '1' });
@@ -191,8 +193,9 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   const grokModelSet = executeGatewayCommand({ type: 'model', model: '1' }, { ...ctx, now: 5450 });
   assert.match(grokModelSet, /当前路由为 grok（不支持改模型）/);
 
-  // stop / cancel command
-  assert.deepEqual(parseGatewayCommand('stop', false), { type: 'cancel' });
+  // /stop / /cancel command (bare "stop" passes through)
+  assert.equal(parseGatewayCommand('stop', false), null);
+  assert.deepEqual(parseGatewayCommand('/stop', false), { type: 'cancel' });
   assert.deepEqual(parseGatewayCommand('/cancel', false), { type: 'cancel' });
   assert.deepEqual(parseGatewayCommand('停止', false), { type: 'cancel' });
   const cancelled: string[] = [];
@@ -210,8 +213,9 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   assert.equal(cancelled.length, 1);
   assert.match(cancelOut, /已向本地节点.*发送中断信号/);
 
-  // Two-mode workspace selector + model Top 8 vs model all
-  assert.deepEqual(parseGatewayCommand('ws', false), { type: 'workspace' });
+  // Two-mode workspace selector + model Top 8 vs model all (bare "ws" passes through)
+  assert.equal(parseGatewayCommand('ws', false), null);
+  assert.deepEqual(parseGatewayCommand('/ws', false), { type: 'workspace' });
   assert.deepEqual(parseGatewayCommand('ws 2', false), { type: 'workspace', workspace: '2' });
   assert.deepEqual(parseGatewayCommand('工作区 default', false), { type: 'workspace', workspace: 'default' });
   assert.equal(parseGatewayCommand('ws is running on port 8080', false), null);
@@ -246,10 +250,10 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   assert.match(wsBind, /工作区切换为：\[2\] weixin-agent-gateway/);
   assert.equal(store.getActiveSession(5750).workspace, 'weixin-agent-gateway');
 
-  // model shows Top 8 + hint for model all; model all shows all 10
+  // model shows Top 8 + hint for /model all; /model all shows all 10
   const modelTop = executeGatewayCommand({ type: 'model' }, { ...wsCtx, now: 5800 });
   assert.match(modelTop, /常用模型 Top 8/);
-  assert.match(modelTop, /发送「model all」查看全部 10 个模型/);
+  assert.match(modelTop, /发送「\/model all」查看全部 10 个模型/);
   const modelAll = executeGatewayCommand({ type: 'model', model: 'all' }, { ...wsCtx, now: 5850 });
   assert.match(modelAll, /全部可用模型（共 10 个/);
   assert.match(modelAll, /10\. Extra 7/);
