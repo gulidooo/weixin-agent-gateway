@@ -66,7 +66,23 @@ test('POST /api/render-doc requires auth and GET /r/:token serves strict-CSP HTM
     });
     assert.equal(unauth.status, 401);
 
-    // AGENT_TOKEN creates encrypted reader doc
+    // Seed one context entry so session timeline tab renders alongside current reply
+    await mf.dispatchFetch(ORIGIN + '/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + AGENT_TOK,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'ctx_append', arguments: { role: 'user', content: '帮我对比五粮液和腾讯' } },
+      }),
+    });
+
+    // AGENT_TOKEN creates encrypted reader doc with sessionId
     const createRes = await mf.dispatchFetch(ORIGIN + '/api/render-doc', {
       method: 'POST',
       headers: {
@@ -75,8 +91,8 @@ test('POST /api/render-doc requires auth and GET /r/:token serves strict-CSP HTM
       },
       body: JSON.stringify({
         title: '收盘分析报告',
-        markdown: '## 持仓概览\n\n| 标的 | 建议 |\n| --- | --- |\n| 五粮液 | 持有 |\n\n```js\nconsole.log(1)\n```',
-        meta: { sessionName: '收盘持仓', workerLabel: 'MacBook-Pro', model: 'neon-high', workspace: 'workspace' },
+        markdown: '## 持仓概览\n\n| 标的 | 建议 |\n| --- | --- |\n| 五粮液 | 持有 |\n\n## 代码参考\n\n```js\nconsole.log(1)\n```',
+        meta: { sessionId: 'default', sessionName: '收盘持仓', workerLabel: 'MacBook-Pro', model: 'neon-high', workspace: 'workspace' },
       }),
     });
     assert.equal(createRes.status, 200);
@@ -85,7 +101,7 @@ test('POST /api/render-doc requires auth and GET /r/:token serves strict-CSP HTM
     assert.equal(created.url, `${ORIGIN}/r/${created.token}`);
     assert.ok(created.expiresAt > Date.now());
 
-    // Public GET /r/<token> serves rendered HTML with strict CSP and noindex
+    // Public GET /r/<token> serves interactive HTML with strict CSP, A-/A+, CSV export, TOC, and session timeline
     const pageRes = await mf.dispatchFetch(created.url);
     assert.equal(pageRes.status, 200);
     assert.match(pageRes.headers.get('Content-Type') ?? '', /text\/html/);
@@ -95,6 +111,10 @@ test('POST /api/render-doc requires auth and GET /r/:token serves strict-CSP HTM
     assert.match(html, /收盘分析报告/);
     assert.match(html, /五粮液/);
     assert.match(html, /复制代码/);
+    assert.match(html, /导出 CSV/);
+    assert.match(html, /id="fontInc"/);
+    assert.match(html, /会话记录 \(1\)/);
+    assert.match(html, /帮我对比五粮液和腾讯/);
 
     // Nonexistent token returns 404
     const missing = await mf.dispatchFetch(`${ORIGIN}/r/${'a'.repeat(43)}`);

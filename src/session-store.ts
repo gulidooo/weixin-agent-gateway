@@ -9,7 +9,7 @@ export const CREATE_SESSION_META =
 
 export type SessionStatus = 'active' | 'paused' | 'archived';
 
-export type SessionViewMode = '' | 'auto' | 'card' | 'text';
+export type SessionViewMode = '' | 'auto' | 'reader' | 'text';
 
 export interface SessionRecord {
   id: string;
@@ -69,7 +69,8 @@ function parseWorkerSessions(raw: string | undefined): Record<string, string> {
 
 function toViewMode(raw: string | undefined): SessionViewMode {
   const v = (raw ?? '').trim().toLowerCase();
-  if (v === 'auto' || v === 'card' || v === 'text') return v;
+  if (v === 'auto' || v === 'reader' || v === 'text') return v;
+  if (v === 'card') return 'reader';
   return '';
 }
 

@@ -1,12 +1,20 @@
-// Token-gated encrypted Markdown reader page served at GET /r/<token>.
-// Zero external scripts/fonts, strict CSP nonce, dark/light theme, code copy & horizontal-scroll tables.
+// Token-gated interactive Markdown reader page served at GET /r/<token>.
+// Zero external scripts/fonts, strict CSP nonce, dark/light theme, A-/A+ font sizing,
+// collapsible TOC, sortable tables with one-click UTF-8 CSV export, code copy, and session timeline.
 import { escapeHtml, renderMarkdownToHtml } from './markdown-render';
 
 export interface ReaderDocMeta {
+  sessionId?: string;
   sessionName?: string;
   workerLabel?: string;
   model?: string;
   workspace?: string;
+}
+
+export interface ReaderTimelineItem {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  createdAt: number;
 }
 
 export interface ReaderDocRecord {
@@ -16,6 +24,7 @@ export interface ReaderDocRecord {
   meta: ReaderDocMeta;
   createdAt: number;
   expiresAt: number;
+  timeline?: ReaderTimelineItem[];
 }
 
 export const CREATE_READER_DOCS =
@@ -57,6 +66,23 @@ export function renderReaderNotFoundPage(): Response {
   });
 }
 
+function renderTimelineHtml(items: readonly ReaderTimelineItem[] | undefined): string {
+  if (!items || items.length === 0) {
+    return '<p class="empty-tip">当前会话暂无更多历史记录。</p>';
+  }
+  return items
+    .map((item) => {
+      const isUser = item.role === 'user';
+      const roleLabel = isUser ? '我' : item.role === 'assistant' ? 'AI' : '系统';
+      const roleCls = isUser ? 'tl-user' : 'tl-assistant';
+      const rendered = isUser
+        ? `<p>${escapeHtml(item.content).replace(/\n/g, '<br>')}</p>`
+        : renderMarkdownToHtml(item.content);
+      return `<section class="tl-item ${roleCls}"><div class="tl-head"><span class="tl-role">${roleLabel}</span><span class="tl-time">${escapeHtml(formatBeijingTime(item.createdAt))}</span></div><div class="tl-body content">${rendered}</div></section>`;
+    })
+    .join('\n');
+}
+
 export function renderReaderHtmlPage(doc: ReaderDocRecord): Response {
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
   const bodyHtml = renderMarkdownToHtml(doc.markdown);
@@ -72,6 +98,10 @@ export function renderReaderHtmlPage(doc: ReaderDocRecord): Response {
     .map((v) => `<span class="pill">${escapeHtml(v)}</span>`)
     .join('');
 
+  const timelineItems = (doc.timeline ?? []).filter((t) => t.role === 'user' || t.role === 'assistant');
+  const hasTimeline = timelineItems.length > 0;
+  const timelineHtml = hasTimeline ? renderTimelineHtml(timelineItems) : '';
+
   // Safely embed raw Markdown in a non-executable JSON script tag for one-click "复制全文".
   const safeRawJson = JSON.stringify(doc.markdown).replace(/</g, '\\u003c');
 
@@ -85,77 +115,107 @@ export function renderReaderHtmlPage(doc: ReaderDocRecord): Response {
 <style nonce="${nonce}">
 :root{
   color-scheme:light dark;
+  --font-size:16.5px;
   --bg:#f4f6f9;--card:#ffffff;--text:#1e293b;--muted:#64748b;--border:#e2e8f0;
   --accent:#2563eb;--accent-soft:#eff6ff;--code-bg:#0f172a;--code-text:#e2e8f0;
   --inline-code-bg:#f1f5f9;--inline-code-text:#0f172a;--table-head:#f8fafc;--table-zebra:#fafcff;
+  --user-bg:#ecfdf5;--user-border:#a7f3d0;
 }
 html[data-theme="dark"]{
   --bg:#0b1120;--card:#111827;--text:#e5e7eb;--muted:#94a3b8;--border:#1f2937;
   --accent:#60a5fa;--accent-soft:#172554;--code-bg:#020617;--code-text:#e2e8f0;
   --inline-code-bg:#1e293b;--inline-code-text:#f8fafc;--table-head:#1e293b;--table-zebra:#0f172a;
+  --user-bg:#064e3b;--user-border:#065f46;
 }
 @media(prefers-color-scheme:dark){
   html:not([data-theme="light"]){
     --bg:#0b1120;--card:#111827;--text:#e5e7eb;--muted:#94a3b8;--border:#1f2937;
     --accent:#60a5fa;--accent-soft:#172554;--code-bg:#020617;--code-text:#e2e8f0;
     --inline-code-bg:#1e293b;--inline-code-text:#f8fafc;--table-head:#1e293b;--table-zebra:#0f172a;
+    --user-bg:#064e3b;--user-border:#065f46;
   }
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;line-height:1.75;font-size:16px;-webkit-font-smoothing:antialiased}
-.wrap{max-width:780px;margin:0 auto;padding:16px 14px 48px}
-.topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
-.brand{font-size:13px;color:var(--muted);font-weight:600;letter-spacing:.2px}
-.actions{display:flex;gap:8px}
-.btn{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:10px;padding:6px 12px;font-size:13px;font-weight:500;cursor:pointer}
-.btn:active{opacity:.75}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;line-height:1.8;font-size:var(--font-size);-webkit-font-smoothing:antialiased}
+.wrap{max-width:780px;margin:0 auto;padding:12px 14px 56px}
+.topbar{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;margin-bottom:10px;background:var(--bg);backdrop-filter:blur(8px)}
+.tabs{display:flex;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:11px;padding:3px}
+.tab{border:none;background:transparent;color:var(--muted);border-radius:8px;padding:5px 11px;font-size:13px;font-weight:600;cursor:pointer}
+.tab.active{background:var(--accent);color:#ffffff}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.btn{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:9px;padding:5px 10px;font-size:12.5px;font-weight:500;cursor:pointer}
+.btn:active{opacity:.72}
 article{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:24px 20px;box-shadow:0 4px 20px rgba(15,23,42,.05)}
 header{border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:20px}
-header h1{margin:0 0 10px;font-size:21px;line-height:1.38;letter-spacing:-.2px}
+header h1{margin:0 0 10px;font-size:1.32em;line-height:1.38;letter-spacing:-.2px}
 .meta{display:flex;flex-wrap:wrap;gap:6px}
 .pill{font-size:12px;color:var(--muted);background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:2px 10px}
-.content h1,.content h2{font-size:18px;line-height:1.4;margin:24px 0 10px;padding-left:11px;border-left:4px solid var(--accent)}
-.content h3{font-size:16.5px;margin:18px 0 8px}
-.content h4{font-size:15.5px;margin:14px 0 6px;color:var(--muted)}
-.content p{margin:10px 0}
+.toc{margin:0 0 18px;padding:10px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg)}
+.toc summary{font-size:13.5px;font-weight:600;color:var(--muted);cursor:pointer;user-select:none}
+.toc ul{margin:8px 0 2px;padding-left:18px}
+.toc li{margin:4px 0;font-size:14px}
+.toc a{color:var(--accent);text-decoration:none}
+.content h1,.content h2{font-size:1.15em;line-height:1.4;margin:26px 0 10px;padding-left:11px;border-left:4px solid var(--accent);scroll-margin-top:64px}
+.content h3{font-size:1.05em;margin:20px 0 8px;scroll-margin-top:64px}
+.content h4{font-size:.98em;margin:14px 0 6px;color:var(--muted)}
+.content p{margin:11px 0}
 .content strong{font-weight:700}
 .content a{color:var(--accent);text-decoration:none;word-break:break-all}
 .content ul,.content ol{margin:10px 0;padding-left:22px}
-.content li{margin:5px 0}
-.content blockquote{margin:14px 0;padding:10px 14px;background:var(--accent-soft);border-left:4px solid var(--accent);border-radius:0 10px 10px 0;font-size:15px}
-.content hr{border:none;border-top:1px solid var(--border);margin:20px 0}
-.content code{font-family:"SF Mono",Menlo,Consolas,monospace;font-size:13.5px;background:var(--inline-code-bg);color:var(--inline-code-text);padding:2px 6px;border-radius:6px;word-break:break-word}
+.content li{margin:6px 0}
+.content blockquote{margin:14px 0;padding:11px 14px;background:var(--accent-soft);border-left:4px solid var(--accent);border-radius:0 10px 10px 0;font-size:.95em}
+.content hr{border:none;border-top:1px solid var(--border);margin:22px 0}
+.content code{font-family:"SF Mono",Menlo,Consolas,monospace;font-size:.84em;background:var(--inline-code-bg);color:var(--inline-code-text);padding:2px 6px;border-radius:6px;word-break:break-word}
 .code-block{margin:14px 0;border-radius:12px;overflow:hidden;background:var(--code-bg);border:1px solid var(--border)}
 .code-head{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:rgba(255,255,255,.05);border-bottom:1px solid rgba(255,255,255,.08)}
 .code-lang{font-size:12px;color:#94a3b8;font-family:"SF Mono",Menlo,monospace}
 .copy-code-btn{border:1px solid rgba(255,255,255,.18);background:transparent;color:#e2e8f0;border-radius:7px;padding:3px 10px;font-size:12px;cursor:pointer}
 .code-block pre{margin:0;padding:14px;overflow-x:auto;-webkit-overflow-scrolling:touch}
-.code-block code{background:transparent;color:var(--code-text);padding:0;font-size:13px;line-height:1.6;white-space:pre}
+.code-block code{background:transparent;color:var(--code-text);padding:0;font-size:13.5px;line-height:1.6;white-space:pre}
+.table-tools{display:flex;justify-content:space-between;align-items:center;padding:7px 12px;background:var(--table-head);border-bottom:1px solid var(--border);font-size:12px;color:var(--muted)}
+.csv-btn{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:7px;padding:2px 9px;font-size:12px;cursor:pointer}
 .table-wrap{margin:14px 0;overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--border);border-radius:12px}
-table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;min-width:360px}
+table{width:100%;border-collapse:collapse;font-size:14.5px;font-variant-numeric:tabular-nums;min-width:360px}
 th,td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top}
-th{background:var(--table-head);font-weight:600;white-space:nowrap}
+th{background:var(--table-head);font-weight:600;white-space:nowrap;cursor:pointer;user-select:none}
+th .sort-ind{margin-left:4px;opacity:.55;font-size:11px}
 tbody tr:nth-child(even){background:var(--table-zebra)}
 tbody tr:last-child td{border-bottom:none}
+.tl-item{border:1px solid var(--border);border-radius:14px;padding:14px 16px;margin-bottom:14px;background:var(--card)}
+.tl-user{background:var(--user-bg);border-color:var(--user-border)}
+.tl-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12.5px;color:var(--muted)}
+.tl-role{font-weight:700;color:var(--text)}
+.tl-body>*:first-child{margin-top:0}
+.tl-body>*:last-child{margin-bottom:0}
+.empty-tip{text-align:center;color:var(--muted);padding:24px 0}
 footer{margin-top:18px;text-align:center;font-size:12px;color:var(--muted)}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="topbar">
-    <span class="brand">Weixin Agent Gateway · 加密阅览</span>
+    ${
+      hasTimeline
+        ? `<div class="tabs" role="tablist"><button type="button" class="tab active" id="tabCurrent">本次回复</button><button type="button" class="tab" id="tabTimeline">会话记录 (${timelineItems.length})</button></div>`
+        : `<span class="pill">加密阅览</span>`
+    }
     <div class="actions">
+      <button type="button" class="btn" id="fontDec" aria-label="缩小字号">A-</button>
+      <button type="button" class="btn" id="fontInc" aria-label="放大字号">A+</button>
       <button type="button" class="btn" id="copyAll">复制全文</button>
-      <button type="button" class="btn" id="toggleTheme">切换主题</button>
+      <button type="button" class="btn" id="toggleTheme">主题</button>
     </div>
   </div>
-  <article>
+  <article id="viewCurrent">
     <header>
       <h1>${safeTitle}</h1>
       <div class="meta">${pills}</div>
     </header>
-    <div class="content">${bodyHtml}</div>
+    <details class="toc" id="tocBox" hidden><summary>目录导航</summary><ul id="tocList"></ul></details>
+    <div class="content" id="docContent">${bodyHtml}</div>
   </article>
+  ${hasTimeline ? `<div id="viewTimeline" hidden>${timelineHtml}</div>` : ''}
   <footer>有效期至 ${escapeHtml(formatBeijingTime(doc.expiresAt))}（北京时间）· 256-bit 随机令牌保护</footer>
 </div>
 <script id="raw-md" type="application/json" nonce="${nonce}">${safeRawJson}</script>
@@ -167,10 +227,12 @@ async function copyText(str, btn, origLabel) {
     btn.textContent = '已复制 ✓';
     setTimeout(() => { btn.textContent = origLabel; }, 1600);
   } catch {
-    btn.textContent = '长按手动复制';
+    btn.textContent = '长按复制';
     setTimeout(() => { btn.textContent = origLabel; }, 1800);
   }
 }
+
+// 1. Copy full markdown & code blocks
 const rawMd = JSON.parse(document.getElementById('raw-md').textContent || '""');
 const copyAllBtn = document.getElementById('copyAll');
 copyAllBtn.addEventListener('click', () => copyText(rawMd, copyAllBtn, '复制全文'));
@@ -180,11 +242,129 @@ for (const btn of document.querySelectorAll('.copy-code-btn')) {
     copyText(code, btn, '复制代码');
   });
 }
+
+// 2. Font size A- / A+
+let fontSize = 16.5;
+try {
+  const saved = Number(localStorage.getItem('wx_reader_fs'));
+  if (Number.isFinite(saved) && saved >= 14 && saved <= 22) fontSize = saved;
+} catch {}
+const applyFont = () => {
+  document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+  try { localStorage.setItem('wx_reader_fs', String(fontSize)); } catch {}
+};
+applyFont();
+document.getElementById('fontDec').addEventListener('click', () => { fontSize = Math.max(14, fontSize - 1.5); applyFont(); });
+document.getElementById('fontInc').addEventListener('click', () => { fontSize = Math.min(22, fontSize + 1.5); applyFont(); });
+
+// 3. Theme toggle
 document.getElementById('toggleTheme').addEventListener('click', () => {
   const cur = document.documentElement.getAttribute('data-theme');
   const dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
 });
+
+// 4. Collapsible Table of Contents
+const headings = Array.from(document.querySelectorAll('#docContent h1, #docContent h2, #docContent h3'));
+if (headings.length >= 2) {
+  const tocBox = document.getElementById('tocBox');
+  const tocList = document.getElementById('tocList');
+  headings.forEach((h, idx) => {
+    const id = 'sec-' + (idx + 1);
+    h.id = id;
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.href = '#' + id;
+    a.textContent = h.textContent || '';
+    li.appendChild(a);
+    tocList.appendChild(li);
+  });
+  tocBox.hidden = false;
+}
+
+// 5. Interactive tables: click header to sort + one-click UTF-8 BOM CSV export
+function parseSortKey(raw) {
+  const s = (raw || '').trim();
+  const num = Number(s.replace(/[¥$€£,%+,\s]/g, '').replace(/元|股|万|亿/g, ''));
+  if (s && Number.isFinite(num) && /[0-9]/.test(s) && !/^[^0-9.-]*[a-zA-Z\u4e00-\u9fff]{3,}/.test(s)) {
+    return { isNum: true, val: num, str: s };
+  }
+  return { isNum: false, val: 0, str: s };
+}
+for (const wrap of document.querySelectorAll('.table-wrap')) {
+  const table = wrap.querySelector('table');
+  if (!table) continue;
+  const bar = document.createElement('div');
+  bar.className = 'table-tools';
+  const hint = document.createElement('span');
+  hint.textContent = '点击表头可排序 · 可左右滑动';
+  const csvBtn = document.createElement('button');
+  csvBtn.type = 'button';
+  csvBtn.className = 'csv-btn';
+  csvBtn.textContent = '导出 CSV';
+  csvBtn.addEventListener('click', () => {
+    const rows = Array.from(table.querySelectorAll('tr')).map((tr) =>
+      Array.from(tr.querySelectorAll('th,td'))
+        .map((cell) => '"' + (cell.textContent || '').replace(/[↑↓]/g, '').trim().replace(/"/g, '""') + '"')
+        .join(','),
+    );
+    const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'table.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  bar.append(hint, csvBtn);
+  wrap.insertBefore(bar, table);
+
+  const ths = Array.from(table.querySelectorAll('thead th'));
+  let sortCol = -1;
+  let sortAsc = true;
+  ths.forEach((th, colIdx) => {
+    const ind = document.createElement('span');
+    ind.className = 'sort-ind';
+    th.appendChild(ind);
+    th.addEventListener('click', () => {
+      const tbody = table.querySelector('tbody');
+      if (!tbody) return;
+      sortAsc = sortCol === colIdx ? !sortAsc : true;
+      sortCol = colIdx;
+      ths.forEach((other, i) => {
+        const span = other.querySelector('.sort-ind');
+        if (span) span.textContent = i === colIdx ? (sortAsc ? '↑' : '↓') : '';
+      });
+      const rows = Array.from(tbody.querySelectorAll('tr'));
+      rows.sort((ra, rb) => {
+        const ka = parseSortKey(ra.children[colIdx]?.textContent || '');
+        const kb = parseSortKey(rb.children[colIdx]?.textContent || '');
+        const cmp = ka.isNum && kb.isNum ? ka.val - kb.val : ka.str.localeCompare(kb.str, 'zh-CN');
+        return sortAsc ? cmp : -cmp;
+      });
+      for (const r of rows) tbody.appendChild(r);
+    });
+  });
+}
+
+// 6. Session timeline tab switcher
+const tabCurrent = document.getElementById('tabCurrent');
+const tabTimeline = document.getElementById('tabTimeline');
+const viewCurrent = document.getElementById('viewCurrent');
+const viewTimeline = document.getElementById('viewTimeline');
+if (tabCurrent && tabTimeline && viewCurrent && viewTimeline) {
+  tabCurrent.addEventListener('click', () => {
+    tabCurrent.classList.add('active');
+    tabTimeline.classList.remove('active');
+    viewCurrent.hidden = false;
+    viewTimeline.hidden = true;
+  });
+  tabTimeline.addEventListener('click', () => {
+    tabTimeline.classList.add('active');
+    tabCurrent.classList.remove('active');
+    viewTimeline.hidden = false;
+    viewCurrent.hidden = true;
+  });
+}
 </script>
 </body>
 </html>`;

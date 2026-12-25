@@ -753,7 +753,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const title=(params.title??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,120)||'阅读视图';
   const cleanMeta:ReaderDocMeta={};
   if(params.meta&&typeof params.meta==='object'){
-   for(const key of ['sessionName','workerLabel','model','workspace'] as const){
+   for(const key of ['sessionId','sessionName','workerLabel','model','workspace'] as const){
     const val=params.meta[key];
     if(typeof val==='string'&&val.trim())cleanMeta[key]=val.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,80);
    }
@@ -773,7 +773,14 @@ export class WeixinAccount extends DurableObject<Env> {
   if(!row)return null;
   let meta:ReaderDocMeta={};
   try{const parsed=JSON.parse(row.meta);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))meta=parsed as ReaderDocMeta;}catch{/* ignore */}
-  return {token:row.token,title:row.title,markdown:row.markdown,meta,createdAt:row.created_at,expiresAt:row.expires_at};
+  let timeline:ReaderDocRecord['timeline'];
+  if(meta.sessionId){
+   try{
+    const ctx=this.context().get({sessionId:meta.sessionId,limit:12});
+    timeline=ctx.entries.map(e=>({role:e.role,content:e.content,createdAt:e.created_at}));
+   }catch{/* Best-effort timeline hydration. */}
+  }
+  return {token:row.token,title:row.title,markdown:row.markdown,meta,createdAt:row.created_at,expiresAt:row.expires_at,...(timeline?{timeline}:{})};
  }
  async disconnect() {
   return this.ctx.blockConcurrencyWhile(async()=>{

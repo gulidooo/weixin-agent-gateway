@@ -647,30 +647,33 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       const active = store.getActiveSession(now);
       const currentMode = active.viewMode || 'auto';
       const rawArg = (cmd.mode ?? '').trim().toLowerCase();
-      const modeDesc: Record<'auto' | 'card' | 'text', string> = {
-        auto: 'auto（智能：≤200字清爽文本，>200字或含表格出高清卡片图+摘要，长文/代码附阅览页）',
-        card: 'card（强制高清卡片图 + 3行速览摘要）',
-        text: 'text（纯卡片化文本，不发图）',
+      const modeDesc: Record<'auto' | 'reader' | 'text', string> = {
+        auto: 'auto（默认：≤200字清爽文本，>200字或含表格/代码发「结论摘要 + 交互式 HTML 阅览页」）',
+        reader: 'reader（始终附带交互式 HTML 阅览页 + 结论摘要）',
+        text: 'text（纯卡片化文本，不附阅览链接）',
       };
       if (!rawArg) {
         return [
           `当前会话「${active.name}」显示模式：${currentMode}`,
           '可选模式（发「/view 序号」秒切，仅本地 agy 生效）：',
           `1. ${modeDesc.auto}`,
-          `2. ${modeDesc.card}`,
+          `2. ${modeDesc.reader}`,
           `3. ${modeDesc.text}`,
         ].join('\n');
       }
-      const map: Record<string, 'auto' | 'card' | 'text'> = {
+      const map: Record<string, 'auto' | 'reader' | 'text'> = {
         '1': 'auto',
         auto: 'auto',
         default: 'auto',
         智能: 'auto',
         默认: 'auto',
-        '2': 'card',
-        card: 'card',
-        卡片: 'card',
-        图片: 'card',
+        '2': 'reader',
+        reader: 'reader',
+        html: 'reader',
+        web: 'reader',
+        card: 'reader',
+        阅览: 'reader',
+        网页: 'reader',
         '3': 'text',
         text: 'text',
         纯文本: 'text',
@@ -678,7 +681,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       };
       const picked = map[rawArg];
       if (!picked) {
-        return `无效的显示模式「${cmd.mode}」。请发送 /view 1（auto）、/view 2（card）或 /view 3（text）。`;
+        return `无效的显示模式「${cmd.mode}」。请发送 /view 1（auto）、/view 2（reader）或 /view 3（text）。`;
       }
       store.setSessionViewMode(active.id, picked === 'auto' ? '' : picked, now);
       return `已将会话「${active.name}」显示模式切换为：${modeDesc[picked]}。下一条回复即生效。`;
@@ -803,7 +806,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '【本地 agy 专属】',
         '/model [序号|all|default] — 查看 Top 8 / 全部模型并切换',
         '/ws [序号|default] — 切换本地工作区（如 /ws 2）',
-        '/view [1|2|3] — 切换显示模式（智能卡片图 / 强制卡片 / 纯文本）',
+        '/view [1|2|3] — 切换显示模式（智能阅览页 / 强制阅览页 / 纯文本）',
         '注：云端 Grok 不支持切换模型与工作区',
         '',
         '【控制与帮助】',
