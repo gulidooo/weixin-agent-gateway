@@ -103,3 +103,64 @@ test('executeGatewayCommand executes full session lifecycle and /route binding',
   assert.match(resetOut, /恢复为默认路由：grok/);
   assert.equal(store.getActiveSession(4400).target, '');
 });
+
+test('numbered quick-select: bare route/use commands, /list -> use 2, and /route -> route 1/4', () => {
+  // Bare shortcuts match single-token commands, never normal English sentences
+  assert.deepEqual(parseGatewayCommand('use 2', false), { type: 'use', target: '2' });
+  assert.deepEqual(parseGatewayCommand('route', false), { type: 'route' });
+  assert.deepEqual(parseGatewayCommand('route 3', false), { type: 'route', target: '3' });
+  assert.deepEqual(parseGatewayCommand('nodes', false), { type: 'nodes' });
+  assert.equal(parseGatewayCommand('use python to parse this file', false), null);
+  assert.equal(parseGatewayCommand('route this request to nginx', false), null);
+
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  store.createNewSession('投资复盘', '', 2000);
+  store.createNewSession('研发调试', '', 3000);
+
+  const ctx = {
+    store,
+    availableTargets: ['grok', 'agy', 'orca', 'daniels-macbook-pro-14-agy', 'daniels-macbook-pro-14-m5-agy'],
+    defaultTargetName: 'grok',
+    onlineWorkers: [
+      { workerId: 'daniels-macbook-pro-14-agy', runtime: 'agy', priority: 100, label: 'MacBook-Pro', lastSeenAgoMs: 1000 },
+      { workerId: 'daniels-macbook-pro-14-m5-agy', runtime: 'agy', priority: 50, label: 'MacBook-Pro-M5', lastSeenAgoMs: 8000 },
+    ],
+    offlineFallbackTarget: 'grok',
+  };
+
+  // /list displays 1-based numbering: 1=研发调试(active), 2=投资复盘, 3=default
+  const listOut = executeGatewayCommand({ type: 'list' }, { ...ctx, now: 4000 });
+  assert.match(listOut, /1\. \[当前\] 研发调试/);
+  assert.match(listOut, /2\. \[归档\] 投资复盘/);
+  assert.match(listOut, /3\. \[归档\] default/);
+
+  // use 2 -> switches directly to 投资复盘
+  const use2 = executeGatewayCommand({ type: 'use', target: '2' }, { ...ctx, now: 4100 });
+  assert.match(use2, /已切换至会话：投资复盘/);
+  assert.equal(store.getActiveSession(4200).name, '投资复盘');
+
+  // out-of-range index returns clear hint
+  const use99 = executeGatewayCommand({ type: 'use', target: '99' }, { ...ctx, now: 4250 });
+  assert.match(use99, /序号 99 超出范围/);
+
+  // route / nodes display identical 1..5 numbered list
+  const routeList = executeGatewayCommand({ type: 'route' }, { ...ctx, now: 4300 });
+  assert.match(routeList, /1\. grok/);
+  assert.match(routeList, /2\. agy/);
+  assert.match(routeList, /5\. MacBook-Pro-M5 \(daniels-macbook-pro-14-m5-agy\)/);
+
+  // route 5 -> binds directly to M5 Mac without typing the long workerId!
+  const route5 = executeGatewayCommand({ type: 'route', target: '5' }, { ...ctx, now: 4400 });
+  assert.match(route5, /绑定到路由：\[5\] daniels-macbook-pro-14-m5-agy/);
+  assert.equal(store.getActiveSession(4500).target, 'daniels-macbook-pro-14-m5-agy');
+
+  // route 1 -> switches back to grok
+  const route1 = executeGatewayCommand({ type: 'route', target: '1' }, { ...ctx, now: 4600 });
+  assert.match(route1, /绑定到路由：\[1\] grok/);
+  assert.equal(store.getActiveSession(4700).target, 'grok');
+
+  // out-of-range route index
+  const route99 = executeGatewayCommand({ type: 'route', target: '99' }, { ...ctx, now: 4800 });
+  assert.match(route99, /序号 99 超出范围/);
+});
