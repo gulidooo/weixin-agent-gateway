@@ -655,8 +655,15 @@ export class WeixinAccount extends DurableObject<Env> {
  async ctxSearch(params:{query:string;session_id?:string;limit?:number}) {
   return this.context().search({query:params.query,sessionId:params.session_id,limit:params.limit});
  }
- async ctxCompact(params:{summary:string;session_id?:string;keep_recent?:number}) {
-  return this.context().compact({summary:params.summary,sessionId:params.session_id,keepRecent:params.keep_recent});
+ async ctxCompact(params:{summary:string;title?:string;session_id?:string;keep_recent?:number}) {
+  return this.context().compact({summary:params.summary,title:params.title,sessionId:params.session_id,keepRecent:params.keep_recent});
+ }
+ async ctxRename(params:{name:string;session_id?:string}) {
+  const now=Date.now();
+  const targetId=params.session_id?.trim()||this.sessions().getActiveSession(now).id;
+  const updated=this.sessions().renameSession(targetId,params.name,now);
+  if(!updated)throw new Error('Session not found or invalid name');
+  return {session_id:updated.id,name:updated.name,status:updated.status};
  }
  async disconnect() {
   return this.ctx.blockConcurrencyWhile(async()=>{

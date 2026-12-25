@@ -195,14 +195,22 @@ test('Durable Object SQLite integration: auto-capture inbound/reply/push + real 
     const sDzd = (await call('/ctx-search', { query: '对账单' })).data;
     assert.equal(sDzd.matches.length, 1);
 
-    // 7. Compact archived default session and verify summary persists while search still matches
-    const comp = (await call('/ctx-compact', { session_id: 'default', summary: '五粮液 2000 股、腾讯 200 股', keep_recent: 1 })).data;
+    // 7. Compact archived default session with optional title and verify summary + rename persist
+    const comp = (await call('/ctx-compact', { session_id: 'default', summary: '五粮液 2000 股、腾讯 200 股', title: '白酒与腾讯持仓', keep_recent: 1 })).data;
     assert.equal(comp.compacted_now, 2);
     assert.equal(comp.remaining_uncompacted, 1);
+    assert.equal(comp.session_name, '白酒与腾讯持仓');
 
     const afterComp = (await call('/ctx-get', { session_id: 'default' })).data;
     assert.equal(afterComp.session.summary, '五粮液 2000 股、腾讯 200 股');
+    assert.equal(afterComp.session.name, '白酒与腾讯持仓');
     assert.equal(afterComp.entries.length, 1);
+
+    // 8. Explicit ctx_rename on active session
+    const renamed = (await call('/ctx-rename', { name: 'Agent 论文精读' })).data;
+    assert.equal(renamed.name, 'Agent 论文精读');
+    const activeGot = (await call('/ctx-get', {})).data;
+    assert.equal(activeGot.session.name, 'Agent 论文精读');
 
     const searchAfterComp = (await call('/ctx-search', { query: '五粮液' })).data;
     assert.equal(searchAfterComp.matches.length, 2);

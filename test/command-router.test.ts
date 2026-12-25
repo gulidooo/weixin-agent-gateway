@@ -258,3 +258,50 @@ test('numbered quick-select: bare route/use commands, /list -> use 2, and /route
   assert.match(modelAll, /全部可用模型（共 10 个/);
   assert.match(modelAll, /10\. Extra 7/);
 });
+
+test('/rename command supports active and indexed sessions, and /list omits 默认(grok)', () => {
+  assert.deepEqual(parseGatewayCommand('/rename 微信网关优化', false), { type: 'rename', name: '微信网关优化' });
+  assert.deepEqual(parseGatewayCommand('/rename 2 历史会话归档', false), { type: 'rename', index: 2, name: '历史会话归档' });
+  assert.deepEqual(parseGatewayCommand('/rename 2026 Q1 复盘', false), { type: 'rename', name: '2026 Q1 复盘' });
+  assert.deepEqual(parseGatewayCommand('改名 股票研究', false), { type: 'rename', name: '股票研究' });
+  assert.deepEqual(parseGatewayCommand('/rename', false), { type: 'rename', name: '' });
+  assert.equal(parseGatewayCommand('rename this variable', false), null);
+
+  const store = new SessionStore(createMemorySql());
+  store.init();
+  store.createNewSession(undefined, '', 2000); // auto session-19700101-0000
+
+  const ctx = {
+    store,
+    availableTargets: ['grok', 'daniels-macbook-pro-14-agy'],
+    defaultTargetName: 'grok',
+  };
+
+  // /list shows concrete 'grok' without '默认(grok)'
+  const listBefore = executeGatewayCommand({ type: 'list' }, { ...ctx, now: 2100 });
+  assert.doesNotMatch(listBefore, /默认\(grok\)/);
+  assert.match(listBefore, /路由：grok/);
+
+  // Empty /rename returns usage hint
+  const usage = executeGatewayCommand({ type: 'rename', name: '' }, { ...ctx, now: 2200 });
+  assert.match(usage, /请提供新名称/);
+
+  // Rename active session
+  const r1 = executeGatewayCommand({ type: 'rename', name: '微信网关架构' }, { ...ctx, now: 2300 });
+  assert.match(r1, /重命名为「微信网关架构」/);
+  assert.equal(store.getActiveSession(2400).name, '微信网关架构');
+
+  // Rename session #2 ('default') by index without switching active session
+  const r2 = executeGatewayCommand({ type: 'rename', index: 2, name: '主会话' }, { ...ctx, now: 2500 });
+  assert.match(r2, /「default」重命名为「主会话」/);
+  assert.equal(store.getActiveSession(2600).name, '微信网关架构');
+  assert.equal(store.listSessions(10).find((s) => s.id === 'default')?.name, '主会话');
+
+  // Out-of-range index
+  const r99 = executeGatewayCommand({ type: 'rename', index: 99, name: '不存在' }, { ...ctx, now: 2700 });
+  assert.match(r99, /序号 99 超出范围/);
+
+  // /help documents /rename
+  const helpOut = executeGatewayCommand({ type: 'help' }, { ...ctx, now: 2800 });
+  assert.match(helpOut, /\/rename \[序号\] <新名>/);
+});

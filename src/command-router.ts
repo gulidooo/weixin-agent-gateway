@@ -6,6 +6,7 @@ export type ParsedGatewayCommand =
   | { type: 'new'; name?: string }
   | { type: 'list' }
   | { type: 'use'; target: string }
+  | { type: 'rename'; index?: number; name: string }
   | { type: 'route'; target?: string }
   | { type: 'model'; model?: string }
   | { type: 'workspace'; workspace?: string }
@@ -92,6 +93,21 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
     return { type: 'use', target: bareUseNum[1]! };
   }
 
+  // /rename [index] <name> | 改名 [index] <name> | 重命名 [index] <name>
+  const renameMatch = /^(?:\/rename|改名|重命名)(?:\s+([\s\S]+))?$/i.exec(trimmed);
+  if (renameMatch) {
+    const rest = (renameMatch[1] ?? '').trim();
+    if (!rest) return { type: 'rename', name: '' };
+    const indexed = /^([1-9]\d*)\s+([\s\S]+)$/.exec(rest);
+    if (indexed) {
+      const idx = parsePositiveIndex(indexed[1]!);
+      if (idx !== null) {
+        return { type: 'rename', index: idx, name: indexed[2]!.trim() };
+      }
+    }
+    return { type: 'rename', name: rest };
+  }
+
   // /route [target] | /adapter [target] | 路由 [target] | numeric quick shortcut: "route 1"
   const routeMatch = /^(?:\/route|\/adapter|路由)(?:\s+([\s\S]+))?$/i.exec(trimmed);
   if (routeMatch) {
@@ -151,7 +167,7 @@ function formatStatusLabel(status: SessionRecord['status']): string {
 
 function formatTargetLabel(target: string, defaultTargetName: string | null): string {
   if (target) return target;
-  return defaultTargetName ? `默认(${defaultTargetName})` : '未配置';
+  return defaultTargetName || '未配置';
 }
 
 function formatAgeLabel(ms: number): string {
@@ -390,6 +406,34 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       return `未找到会话「${cmd.target}」。发送 /list 查看可用会话。`;
     }
 
+    case 'rename': {
+      const cleanName = cmd.name
+        .replace(/[\u0000-\u001f\u007f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 64);
+      if (!cleanName) {
+        return '请提供新名称，例如：/rename 投资复盘 或 /rename 2 网关优化（序号见 /list）。';
+      }
+      let targetSession: SessionRecord;
+      if (cmd.index !== undefined) {
+        const sessions = store.listSessions(50);
+        const picked = sessions[cmd.index - 1];
+        if (!picked) {
+          return `序号 ${cmd.index} 超出范围（当前共 ${sessions.length} 个会话）。发送 /list 查看编号。`;
+        }
+        targetSession = picked;
+      } else {
+        targetSession = store.getActiveSession(now);
+      }
+      const oldName = targetSession.name;
+      const updated = store.renameSession(targetSession.id, cleanName, now);
+      if (!updated) {
+        return '重命名失败，请检查会话是否存在或名称是否有效。';
+      }
+      return `已将会话「${oldName}」重命名为「${updated.name}」。`;
+    }
+
     case 'route': {
       const active = store.getActiveSession(now);
       const targetList = availableTargets.length ? availableTargets.join('、') : '无';
@@ -619,6 +663,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '/new [名称] — 开启新会话并归档当前会话',
         '/list — 查看编号会话列表',
         '/use <序号> — 切换会话（如 /use 2）',
+        '/rename [序号] <新名> — 重命名当前或指定会话',
         '',
         '【节点与路由】',
         '/nodes — 查看在线 Mac、就绪态与编号列表',
@@ -634,6 +679,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '/help — 查看本说明',
         '',
         '【内置能力】',
+        '· 自动命名：新会话聊出主题后自动概括标题，也支持 /rename 手动改名',
         '· 跨端记忆：切换 Mac 或云端 Grok 自动同步上下文',
         '· 自动容灾：首选 Mac 离线/未登录自动切备机，全离线降级 Grok',
         '· 进度与角标：长任务 30s 进度提醒，回复末尾带「节点·模型·工作区」',
