@@ -14,6 +14,7 @@ import {
   extractAndStripTitle,
   formatCrossDeviceContext,
   formatForWeChat,
+  getHarnessAdapter,
   isAutoSessionName,
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
@@ -519,7 +520,7 @@ test('codex executor: parses JSONL, probes login status, runs fresh/resume turns
   const calls: string[][] = [];
   const statuses: string[] = [];
   const res = await runCodexTurn(
-    { messageId: 'm-c1', sessionId: 's1', sessionName: '代码审查', text: '检查一下 git diff', model: 'gpt-6.3-astra' },
+    { messageId: 'm-c1', sessionId: 's1', sessionName: '代码审查', text: '检查一下 git diff', model: 'gpt-6.3-astra', effort: 'high' },
     { codexThreadId: 'thr-prev' },
     { codexBin: 'codex', codexSandbox: 'workspace-write', workdir: '/tmp', workerLabel: 'Mac-A', timeoutMs: 30_000 },
     async (_bin, args, opts) => {
@@ -532,10 +533,12 @@ test('codex executor: parses JSONL, probes login status, runs fresh/resume turns
   );
   assert.equal(res.ok, true);
   assert.equal(res.conversationId, 'thr-123');
+  assert.equal(res.effortUsed, 'high');
   assert.equal(calls[0]![0], 'exec');
   assert.equal(calls[0]![1], 'resume');
   assert.ok(calls[0]!.includes('thr-prev'));
   assert.ok(calls[0]!.includes('gpt-6.3-astra'));
+  assert.ok(calls[0]!.includes('model_reasoning_effort="high"'));
   assert.ok(statuses.includes('执行终端命令'));
 });
 
@@ -572,7 +575,7 @@ test('pi executor: parses --list-models table, JSONL output, and runs persistent
 
   const calls: string[][] = [];
   const res = await runPiTurn(
-    { messageId: 'm-p1', sessionId: 's-pi', sessionName: 'Pi 调试', text: '看看目录结构', model: 'deepseek/deepseek-flash' },
+    { messageId: 'm-p1', sessionId: 's-pi', sessionName: 'Pi 调试', text: '看看目录结构', model: 'deepseek/deepseek-flash', effort: 'xhigh' },
     {},
     { piBin: 'pi', workdir: '/tmp', workerLabel: 'Mac-A (pi)', timeoutMs: 30_000 },
     async (_bin, args) => {
@@ -582,7 +585,17 @@ test('pi executor: parses --list-models table, JSONL output, and runs persistent
   );
   assert.equal(res.ok, true);
   assert.equal(res.conversationId, 'pi-sess-99');
+  assert.equal(res.effortUsed, 'xhigh');
   assert.ok(calls[0]!.includes('--mode') && calls[0]!.includes('json'));
   assert.ok(calls[0]!.includes('--model') && calls[0]!.includes('deepseek/deepseek-flash'));
+  assert.ok(calls[0]!.includes('--thinking') && calls[0]!.includes('xhigh'));
   assert.ok(calls[0]!.includes('--session-id'));
+
+  // HarnessAdapter registry declares per-harness capabilities cleanly (IoC)
+  assert.equal(getHarnessAdapter('agy').capabilities.supportsEffort, false);
+  assert.equal(getHarnessAdapter('codex').capabilities.supportsEffort, true);
+  assert.equal(getHarnessAdapter('pi').capabilities.supportsEffort, true);
+  assert.equal(getHarnessAdapter('codex').sessionField, 'codexThreadId');
+  assert.equal(getHarnessAdapter('pi').sessionField, 'piSessionId');
+  assert.match(appendSourceFooter('ok', { workerLabel: 'Mac (codex)', model: 'gpt-6.3-astra', effort: 'high', workspace: 'workspace' }), /gpt-6\.3-astra \(high\)/);
 });

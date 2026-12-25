@@ -485,4 +485,44 @@ test('multi-runtime codex & pi: /route resets incompatible model across runtimes
   );
   assert.match(piModelOut, /deepseek\/deepseek-flash/);
   assert.equal(store.getActiveSession(1310).model, 'deepseek/deepseek-flash');
+
+  // /effort command: works on codex/pi (supportsEffort: true), rejects cleanly on cloud/agy, and resets on runtime switch
+  assert.deepEqual(parseGatewayCommand('/effort', false), { type: 'effort' });
+  assert.deepEqual(parseGatewayCommand('/effort high', false), { type: 'effort', effort: 'high' });
+  assert.deepEqual(parseGatewayCommand('effort 2', false), { type: 'effort', effort: '2' });
+  assert.deepEqual(parseGatewayCommand('思考 xhigh', false), { type: 'effort', effort: 'xhigh' });
+
+  const workersWithCaps = [
+    { workerId: 'mac-a-agy', runtime: 'agy', priority: 100, label: 'Mac-A', lastSeenAgoMs: 1000, supportsModel: true, supportsEffort: false, supportsWorkspace: true, defaultModel: 'gemini-4-neon-high' },
+    { workerId: 'mac-a-codex', runtime: 'codex', priority: 100, label: 'Mac-A (codex)', lastSeenAgoMs: 1000, supportsModel: true, supportsEffort: true, supportsWorkspace: true, defaultModel: 'gpt-6.3-astra', defaultEffort: 'medium' },
+  ];
+  const efforts = [
+    { id: 'low', label: 'Low · 快速' },
+    { id: 'medium', label: 'Medium · 均衡' },
+    { id: 'high', label: 'High · 深度' },
+  ];
+  executeGatewayCommand(
+    { type: 'route', target: 'codex' },
+    { store, availableTargets: ['grok', 'agy', 'codex'], defaultTargetName: 'agy', onlineWorkers: workersWithCaps, now: 1400 },
+  );
+  const effortMenu = executeGatewayCommand(
+    { type: 'effort' },
+    { store, availableTargets: ['grok', 'agy', 'codex'], defaultTargetName: 'agy', onlineWorkers: workersWithCaps, availableEfforts: efforts, now: 1410 },
+  );
+  assert.match(effortMenu, /推理强度（codex）：medium/);
+  assert.match(effortMenu, /3\. High · 深度/);
+
+  const effortSet = executeGatewayCommand(
+    { type: 'effort', effort: '3' },
+    { store, availableTargets: ['grok', 'agy', 'codex'], defaultTargetName: 'agy', onlineWorkers: workersWithCaps, availableEfforts: efforts, now: 1420 },
+  );
+  assert.match(effortSet, /\[3\] High · 深度/);
+  assert.equal(store.getActiveSession(1430).effort, 'high');
+
+  // Switching back to agy automatically clears codex effort!
+  executeGatewayCommand(
+    { type: 'route', target: 'agy' },
+    { store, availableTargets: ['grok', 'agy', 'codex'], defaultTargetName: 'agy', onlineWorkers: workersWithCaps, now: 1440 },
+  );
+  assert.equal(store.getActiveSession(1450).effort, '');
 });

@@ -10,7 +10,7 @@ import {CREATE_GROK_OUTBOX,GROK_MAX_ATTEMPTS,GROK_RETENTION_MS,backoffMs} from '
 import {buildNormalizedBurstEvent,buildNormalizedTestEvent,getWebhookStrategy,postWebhook,resolveWebhookTargets,type NormalizedWeixinEvent} from './webhook-adapter';
 import {SessionStore} from './session-store';
 import {ContextStore,type ContextRole} from './context-store';
-import {buildOrderedModels,executeGatewayCommand,parseGatewayCommand,resolveEffectiveModelAndWorkspace} from './command-router';
+import {buildOrderedModels,executeGatewayCommand,parseGatewayCommand,resolveEffectiveModelAndWorkspace,resolveHarnessProfile} from './command-router';
 import {DEFAULT_WORKER_STALE_MS,DEFAULT_WS_ACK_TIMEOUT_MS,WsWorkerPool,resolveWsOfflineFallback} from './ws-pool';
 import {CREATE_READER_DOCS,DEFAULT_READER_TTL_MS,MAX_READER_DOCS,MAX_READER_MARKDOWN_BYTES,generateReaderToken,type ReaderDocMeta,type ReaderDocRecord} from './reader';
 import {CREATE_APPROVALS,DEFAULT_APPROVAL_TTL_MS,MAX_APPROVALS_STORED,MAX_APPROVAL_DIFF_BYTES,type ApprovalRecord,type ApprovalStatus} from './approval';
@@ -371,12 +371,12 @@ export class WeixinAccount extends DurableObject<Env> {
   // incrementing here as well would double-count inbound messages.
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
   const onlineWorkers=this.wsPool().listWorkers(now);
-  const readyRuntime=onlineWorkers.find(w=>w.ready)?.runtime||'';
+  const readyRuntime=onlineWorkers.find(w=>w.ready&&w.runtime.toLowerCase()==='agy')?.runtime||onlineWorkers.find(w=>w.ready)?.runtime||'';
   const requestedTarget=session.target||readyRuntime||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
   if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
     rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
-    {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
+    {id:session.id,name:session.name,model:session.model||undefined,effort:session.effort||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
    );
    const httpTarget=targets.get(requestedTarget);
    const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
@@ -446,11 +446,12 @@ export class WeixinAccount extends DurableObject<Env> {
         }else{
          const {availableTargets,effectiveDefaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
          const activeSession=this.sessions().getActiveSession(now);
-         const activeRuntime=this.inferRuntimeName(activeSession.target||effectiveDefaultTarget||'agy',workers);
-         const availableModels=this.wsPool().getAvailableModels(activeRuntime,now);
+         const harnessProfile=resolveHarnessProfile(activeSession.target,effectiveDefaultTarget,workers);
+         const availableModels=this.wsPool().getAvailableModels(harnessProfile.runtime,now);
+         const availableEfforts=this.wsPool().getAvailableEfforts(harnessProfile.runtime,now);
          const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
          const activeTask=this.wsPool().getActiveTask(activeSession.id,now);
-         const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:effectiveDefaultTarget,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},now});
+         const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:effectiveDefaultTarget,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableEfforts,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},now});
          this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
          if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
         }
@@ -1121,7 +1122,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const session=this.sessions().getActiveSession(now);
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
   const onlineWorkers=this.wsPool().listWorkers(now);
-  const readyRuntime=onlineWorkers.find(w=>w.ready)?.runtime||'';
+  const readyRuntime=onlineWorkers.find(w=>w.ready&&w.runtime.toLowerCase()==='agy')?.runtime||onlineWorkers.find(w=>w.ready)?.runtime||'';
   const requestedTarget=params.preferredTarget?.trim().toLowerCase()||session.target||readyRuntime||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
   if(!requestedTarget)throw new Error('没有可用的 Agent 路由目标');
 
@@ -1130,7 +1131,7 @@ export class WeixinAccount extends DurableObject<Env> {
   try{this.context().append({sessionId:session.id,role:'user',content:prompt,messageId,now});}catch{/* ignore */}
   const normalized=buildNormalizedBurstEvent(
    [{messageId,text:prompt,attachments:[],createdAt:now}],
-   {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount+1,workerSessions:session.workerSessions},
+   {id:session.id,name:session.name,model:session.model||undefined,effort:session.effort||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount+1,workerSessions:session.workerSessions},
   );
   const httpTarget=targets.get(requestedTarget);
   const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
@@ -1276,18 +1277,21 @@ export class WeixinAccount extends DurableObject<Env> {
   const session=this.sessions().getActiveSession(now);
   return buildNormalizedBurstEvent(
    [{messageId:msg.id,text:msg.text,attachments:[],createdAt:msg.created||now}],
-   {id:session.id,name:session.name,model:session.model||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
+   {id:session.id,name:session.name,model:session.model||undefined,effort:session.effort||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
   );
  }
  async getConsoleState(now=Date.now()) {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession(now);
   const {availableTargets,effectiveDefaultTarget,workers}=this.availableRouteTargets(now);
-  const activeRuntime=this.inferRuntimeName(active.target||effectiveDefaultTarget||'agy',workers);
-  const reportedModels=this.wsPool().getAvailableModels(activeRuntime,now);
-  const {topModels,allModels}=buildOrderedModels(reportedModels,activeRuntime);
-  const workspaces=this.wsPool().getAvailableWorkspaces(active.target,now);
+  const capabilities=resolveHarnessProfile(active.target,effectiveDefaultTarget,workers);
+  const activeRuntime=capabilities.runtime;
+  const reportedModels=capabilities.supportsModel?this.wsPool().getAvailableModels(activeRuntime,now):[];
+  const {topModels,allModels}=capabilities.supportsModel?buildOrderedModels(reportedModels,activeRuntime):{topModels:[],allModels:[]};
+  const efforts=capabilities.supportsEffort?this.wsPool().getAvailableEfforts(activeRuntime,now):[];
+  const workspaces=capabilities.supportsWorkspace?this.wsPool().getAvailableWorkspaces(active.target,now):[];
   const eff=resolveEffectiveModelAndWorkspace(active,workers,allModels,workspaces);
+  const effectiveEffort=active.effort||capabilities.defaultEffort||efforts[0]?.id||'';
   const activeRoute=(active.target||effectiveDefaultTarget||'grok').toLowerCase();
   const workerById=new Map(workers.map(w=>[w.workerId.toLowerCase(),w]));
   const routes=availableTargets.map(t=>{
@@ -1388,6 +1392,7 @@ export class WeixinAccount extends DurableObject<Env> {
    connected:!!b,
    defaultTargetName:effectiveDefaultTarget,
    activeRuntime,
+   capabilities,
    activeSession:active,
    activeTask:this.wsPool().getActiveTask(active.id,now),
    allActiveTasks,
@@ -1396,6 +1401,8 @@ export class WeixinAccount extends DurableObject<Env> {
    topModels,
    allModels,
    effectiveModel:eff.modelLabel,
+   efforts,
+   effectiveEffort,
    workspaces,
    effectiveWorkspace:eff.workspaceLabel,
    sessions:this.sessions().listSessions(20),
@@ -1414,11 +1421,12 @@ export class WeixinAccount extends DurableObject<Env> {
     const {availableTargets,effectiveDefaultTarget,workers}=this.availableRouteTargets(now);
     const matched=availableTargets.find(t=>t.toLowerCase()===target.toLowerCase());
     if(!matched)throw new Error('目标不可用');
-    const prevRt=this.inferRuntimeName(active.target||effectiveDefaultTarget||'agy',workers);
-    const nextRt=this.inferRuntimeName(matched,workers);
+    const prevProfile=resolveHarnessProfile(active.target,effectiveDefaultTarget,workers);
+    const nextProfile=resolveHarnessProfile(matched,effectiveDefaultTarget,workers);
     this.sessions().setSessionTarget(active.id,matched,now);
-    if(active.model&&prevRt!==nextRt){
-     this.sessions().setSessionModel(active.id,'',now);
+    if(prevProfile.runtime!==nextProfile.runtime){
+     if(active.model)this.sessions().setSessionModel(active.id,'',now);
+     if(active.effort)this.sessions().setSessionEffort(active.id,'',now);
     }
     this.recordGatewayEvent('info','operator',`控制台切换路由至 ${matched}`,{target:matched});
     message=`已切换路由至 ${matched}`;
@@ -1428,6 +1436,12 @@ export class WeixinAccount extends DurableObject<Env> {
     const model=typeof body.model==='string'?body.model.trim():'';
     this.sessions().setSessionModel(active.id,model,now);
     message=model?`已切换模型至 ${model}`:'已恢复默认模型';
+    break;
+   }
+   case 'effort':{
+    const effort=typeof body.effort==='string'?body.effort.trim().toLowerCase():'';
+    this.sessions().setSessionEffort(active.id,effort,now);
+    message=effort?`已切换推理强度至 ${effort}`:'已恢复默认推理强度';
     break;
    }
    case 'workspace':{
@@ -1444,7 +1458,7 @@ export class WeixinAccount extends DurableObject<Env> {
    }
    case 'new':{
     const name=typeof body.name==='string'?body.name.trim():undefined;
-    const {current}=this.sessions().createNewSession(name,active.target,now,{model:active.model,workspace:active.workspace,viewMode:active.viewMode});
+    const {current}=this.sessions().createNewSession(name,active.target,now,{model:active.model,effort:active.effort,workspace:active.workspace,viewMode:active.viewMode});
     message=`已开启新会话「${current.name}」`;
     break;
    }

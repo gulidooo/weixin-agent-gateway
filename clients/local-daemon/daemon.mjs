@@ -17,18 +17,12 @@ import {
   createGatewayReaderDoc,
   discoverLocalWorkspaces,
   extractAndStripTitle,
+  getHarnessAdapter,
   isAutoSessionName,
   isMessageStillPending,
   maybeFetchCrossDeviceContext,
-  probeAgyReadiness,
-  probeCodexReadiness,
-  probePiReadiness,
   redactSecrets,
   resolveWorkspaceDir,
-  runAgyTurn,
-  runCodexTurn,
-  runOrcaTurn,
-  runPiTurn,
   sendFallbackWeChatReply,
   shortModelTag,
 } from './executors.mjs';
@@ -82,9 +76,11 @@ function loadConfig() {
     agySkipPermissions: parseBool(process.env.AGY_SKIP_PERMISSIONS, false),
     codexBin: process.env.CODEX_BIN || 'codex',
     codexModel: (process.env.CODEX_MODEL || '').trim(),
+    codexEffort: (process.env.CODEX_EFFORT || '').trim().toLowerCase(),
     codexSandbox: (process.env.CODEX_SANDBOX || 'workspace-write').trim(),
     piBin: process.env.PI_BIN || 'pi',
     piModel: (process.env.PI_MODEL || '').trim(),
+    piEffort: (process.env.PI_EFFORT || '').trim().toLowerCase(),
     orcaBin: process.env.ORCA_BIN || 'orca',
     orcaAgent: (process.env.ORCA_AGENT || 'claude').trim(),
     orcaWorktree: (process.env.ORCA_WORKTREE || '').trim(),
@@ -126,15 +122,18 @@ async function main() {
   let reconnectTimer = null;
   let lastWatchdogTick = Date.now();
 
+  const harness = getHarnessAdapter(config.runtime);
   let workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
-  const probesReadiness = config.runtime === 'agy' || config.runtime === 'codex' || config.runtime === 'pi';
   let capabilities = {
-    ready: !probesReadiness,
-    reason: probesReadiness ? '启动探活中...' : '',
-    supportsModel: config.runtime === 'agy' || config.runtime === 'codex' || config.runtime === 'pi' || config.runtime === 'orca',
-    supportsWorkspace: config.runtime === 'agy' || config.runtime === 'codex' || config.runtime === 'pi' || config.runtime === 'orca',
+    ready: !harness.probesReadiness,
+    reason: harness.probesReadiness ? '启动探活中...' : '',
+    supportsModel: harness.capabilities.supportsModel,
+    supportsEffort: harness.capabilities.supportsEffort,
+    supportsWorkspace: harness.capabilities.supportsWorkspace,
     defaultModel: '',
+    defaultEffort: '',
     models: [],
+    efforts: [],
     workspaces: workspaceCatalog.map((w) => ({ name: w.name, label: w.label })),
   };
 
@@ -150,12 +149,11 @@ async function main() {
     return false;
   };
 
-  const configuredDefaultModel = () => {
-    if (config.runtime === 'codex') return config.codexModel || capabilities.defaultModel || capabilities.models[0]?.id || '';
-    if (config.runtime === 'pi') return config.piModel || capabilities.defaultModel || capabilities.models[0]?.id || '';
-    if (config.runtime === 'orca') return config.orcaModel || config.orcaAgent || '';
-    return config.agyModel || capabilities.defaultModel || capabilities.models[0]?.id || '';
-  };
+  const configuredDefaultModel = () =>
+    harness.configuredModel(config) || capabilities.defaultModel || capabilities.models[0]?.id || '';
+
+  const configuredDefaultEffort = () =>
+    harness.configuredEffort(config) || capabilities.defaultEffort || capabilities.efforts[0]?.id || '';
 
   const publishCapabilities = () => {
     sendFrame({
@@ -163,10 +161,13 @@ async function main() {
       ready: capabilities.ready,
       reason: capabilities.reason,
       supportsModel: capabilities.supportsModel,
+      supportsEffort: capabilities.supportsEffort,
       supportsWorkspace: capabilities.supportsWorkspace,
       defaultModel: configuredDefaultModel(),
+      defaultEffort: configuredDefaultEffort(),
       defaultWorkspace: workspaceCatalog[0]?.name || path.basename(path.resolve(config.workdir)) || 'workspace',
       models: capabilities.models,
+      efforts: capabilities.efforts,
       workspaces: capabilities.workspaces,
     });
   };
@@ -175,34 +176,37 @@ async function main() {
     workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
     const wsSummaries = workspaceCatalog.map((w) => ({ name: w.name, label: w.label }));
 
-    if (!probesReadiness) {
+    if (!harness.probesReadiness) {
       capabilities = { ...capabilities, ready: true, reason: '', workspaces: wsSummaries };
       publishCapabilities();
       return;
     }
 
     try {
-      const next =
-        config.runtime === 'codex'
-          ? await probeCodexReadiness(config)
-          : config.runtime === 'pi'
-            ? await probePiReadiness(config)
-            : await probeAgyReadiness(config);
+      const next = await harness.probe(config);
       capabilities = {
         ...capabilities,
         ready: next.ready,
         reason: next.reason,
         defaultModel: next.defaultModel || '',
-        models: next.models,
+        defaultEffort: next.defaultEffort || '',
+        models: next.models || [],
+        efforts: next.efforts || [],
         workspaces: wsSummaries,
       };
-      if (config.runtime === 'codex' && next.defaultModel) config.codexDefaultModel = next.defaultModel;
-      if (config.runtime === 'pi' && next.defaultModel) config.piDefaultModel = next.defaultModel;
+      if (config.runtime === 'codex') {
+        if (next.defaultModel) config.codexDefaultModel = next.defaultModel;
+        if (next.defaultEffort) config.codexDefaultEffort = next.defaultEffort;
+      } else if (config.runtime === 'pi') {
+        if (next.defaultModel) config.piDefaultModel = next.defaultModel;
+        if (next.defaultEffort) config.piDefaultEffort = next.defaultEffort;
+      }
       log(next.ready ? 'INFO' : 'WARN', 'Readiness probe completed', {
         runtime: config.runtime,
         ready: next.ready,
         reason: next.reason || undefined,
-        modelCount: next.models.length,
+        modelCount: capabilities.models.length,
+        effortCount: capabilities.efforts.length,
         workspaceCount: wsSummaries.length,
       });
       publishCapabilities();
@@ -413,21 +417,8 @@ async function main() {
             ? event.workerSessions[`${config.workerId}::${resolvedWs.name}`]
             : '';
         const sessionState =
-          !localSession.agyConversationId &&
-          !localSession.codexThreadId &&
-          !localSession.piSessionId &&
-          !localSession.orcaSessionId &&
-          cloudConvId
-            ? {
-                ...localSession,
-                ...(config.runtime === 'orca'
-                  ? { orcaSessionId: cloudConvId }
-                  : config.runtime === 'codex'
-                    ? { codexThreadId: cloudConvId }
-                    : config.runtime === 'pi'
-                      ? { piSessionId: cloudConvId }
-                      : { agyConversationId: cloudConvId }),
-              }
+          !localSession[harness.sessionField] && cloudConvId
+            ? { ...localSession, [harness.sessionField]: cloudConvId }
             : localSession;
         const { contextBlock, gatewayCount, fetched } = await maybeFetchCrossDeviceContext(
           config.gatewayUrl,
@@ -497,70 +488,21 @@ async function main() {
 
         let outcome;
         try {
-          if (config.runtime === 'orca') {
-            outcome = await runOrcaTurn(event, sessionState, config, undefined, {
-              crossDeviceContext: contextBlock,
-              signal: controller.signal,
-              cwd: resolvedWs.path,
-              workspaceName: resolvedWs.name,
+          outcome = await harness.runTurn(event, sessionState, config, undefined, {
+            crossDeviceContext: contextBlock,
+            signal: controller.signal,
+            cwd: resolvedWs.path,
+            workspaceName: resolvedWs.name,
+            onStatus: (snapshot) => {
+              liveStatus = snapshot;
+              pushLiveStatus();
+            },
+          });
+          if (outcome.conversationId) {
+            state.updateSession(stateKey, {
+              [harness.sessionField]: outcome.conversationId,
+              lastGatewayMessageCount: gatewayCount + 1,
             });
-            if (outcome.orcaSessionId) {
-              state.updateSession(stateKey, {
-                orcaSessionId: outcome.orcaSessionId,
-                lastGatewayMessageCount: gatewayCount + 1,
-              });
-            }
-          } else if (config.runtime === 'codex') {
-            outcome = await runCodexTurn(event, sessionState, config, undefined, {
-              crossDeviceContext: contextBlock,
-              signal: controller.signal,
-              cwd: resolvedWs.path,
-              workspaceName: resolvedWs.name,
-              onStatus: (snapshot) => {
-                liveStatus = snapshot;
-                pushLiveStatus();
-              },
-            });
-            if (outcome.conversationId) {
-              state.updateSession(stateKey, {
-                codexThreadId: outcome.conversationId,
-                lastGatewayMessageCount: gatewayCount + 1,
-              });
-            }
-          } else if (config.runtime === 'pi') {
-            outcome = await runPiTurn(event, sessionState, config, undefined, {
-              crossDeviceContext: contextBlock,
-              signal: controller.signal,
-              cwd: resolvedWs.path,
-              workspaceName: resolvedWs.name,
-              onStatus: (snapshot) => {
-                liveStatus = snapshot;
-                pushLiveStatus();
-              },
-            });
-            if (outcome.conversationId) {
-              state.updateSession(stateKey, {
-                piSessionId: outcome.conversationId,
-                lastGatewayMessageCount: gatewayCount + 1,
-              });
-            }
-          } else {
-            outcome = await runAgyTurn(event, sessionState, config, undefined, {
-              crossDeviceContext: contextBlock,
-              signal: controller.signal,
-              cwd: resolvedWs.path,
-              workspaceName: resolvedWs.name,
-              onStatus: (snapshot) => {
-                liveStatus = snapshot;
-                pushLiveStatus();
-              },
-            });
-            if (outcome.conversationId) {
-              state.updateSession(stateKey, {
-                agyConversationId: outcome.conversationId,
-                lastGatewayMessageCount: gatewayCount + 1,
-              });
-            }
           }
         } finally {
           clearInterval(typingTimer);
@@ -639,6 +581,7 @@ async function main() {
               const withFooter = appendSourceFooter(textPayload, {
                 workerLabel: config.workerLabel,
                 model: modelUsed,
+                effort: outcome.effortUsed || '',
                 workspace: workspaceUsed,
                 enabled: config.showNodeFooter,
               });

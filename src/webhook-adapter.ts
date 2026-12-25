@@ -27,6 +27,7 @@ export interface NormalizedWeixinEvent {
   sessionName?: string;
   sessionMessageCount?: number;
   model?: string;
+  effort?: string;
   workspace?: string;
   viewMode?: 'auto' | 'reader' | 'text';
   workerSessions?: Record<string, string>;
@@ -369,6 +370,7 @@ export function buildNormalizedBurstEvent(
     id: string;
     name: string;
     model?: string;
+    effort?: string;
     workspace?: string;
     viewMode?: '' | 'auto' | 'reader' | 'text';
     messageCount?: number;
@@ -380,6 +382,7 @@ export function buildNormalizedBurstEvent(
         sessionId: session.id,
         sessionName: session.name,
         ...(session.model ? { model: session.model } : {}),
+        ...(session.effort ? { effort: session.effort } : {}),
         ...(session.workspace ? { workspace: session.workspace } : {}),
         ...(session.viewMode ? { viewMode: session.viewMode } : {}),
         ...(typeof session.messageCount === 'number' ? { sessionMessageCount: session.messageCount } : {}),

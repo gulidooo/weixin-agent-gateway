@@ -19,6 +19,11 @@ export interface WorkerModelInfo {
   label: string;
 }
 
+export interface WorkerEffortInfo {
+  id: string;
+  label: string;
+}
+
 export interface WorkerWorkspaceInfo {
   name: string;
   label: string;
@@ -34,10 +39,13 @@ export interface WorkerMeta {
   ready: boolean;
   readyReason?: string;
   supportsModel: boolean;
+  supportsEffort: boolean;
   supportsWorkspace: boolean;
   defaultModel?: string;
+  defaultEffort?: string;
   defaultWorkspace?: string;
   models?: WorkerModelInfo[];
+  efforts?: WorkerEffortInfo[];
   workspaces?: WorkerWorkspaceInfo[];
 }
 
@@ -153,6 +161,27 @@ function sanitizeModels(raw: unknown): WorkerModelInfo[] | undefined {
   return out;
 }
 
+function sanitizeEfforts(raw: unknown): WorkerEffortInfo[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: WorkerEffortInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().toLowerCase().slice(0, 32) : '';
+    if (!id || !/^[a-z0-9._-]{1,32}$/.test(id)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label =
+      typeof obj.label === 'string' && obj.label.trim()
+        ? obj.label.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64)
+        : id;
+    out.push({ id, label });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
 function sanitizeWorkspaces(raw: unknown): WorkerWorkspaceInfo[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: WorkerWorkspaceInfo[] = [];
@@ -175,7 +204,7 @@ function sanitizeWorkspaces(raw: unknown): WorkerWorkspaceInfo[] | undefined {
   return out;
 }
 
-export function parseWorkerParams(request: Request): Omit<WorkerMeta, 'connectedAt' | 'lastSeenAt' | 'ready' | 'readyReason' | 'supportsModel' | 'supportsWorkspace' | 'models' | 'workspaces'> {
+export function parseWorkerParams(request: Request): Omit<WorkerMeta, 'connectedAt' | 'lastSeenAt' | 'ready' | 'readyReason' | 'supportsModel' | 'supportsEffort' | 'supportsWorkspace' | 'models' | 'efforts' | 'workspaces'> {
   const url = new URL(request.url);
   const workerId = sanitizeWorkerId(request.headers.get('X-Worker-Id') ?? url.searchParams.get('workerId'));
   const runtime = sanitizeRuntime(request.headers.get('X-Worker-Runtime') ?? url.searchParams.get('runtime'));
@@ -228,11 +257,14 @@ function readAttachment(ws: WebSocket): WorkerMeta | null {
       lastSeenAt: typeof obj.lastSeenAt === 'number' ? obj.lastSeenAt : Date.now(),
       ready: obj.ready !== false,
       supportsModel: obj.supportsModel !== false,
+      supportsEffort: obj.supportsEffort === true,
       supportsWorkspace: obj.supportsWorkspace !== false,
       ...(typeof obj.defaultModel === 'string' && obj.defaultModel ? { defaultModel: obj.defaultModel } : {}),
+      ...(typeof obj.defaultEffort === 'string' && obj.defaultEffort ? { defaultEffort: obj.defaultEffort } : {}),
       ...(typeof obj.defaultWorkspace === 'string' && obj.defaultWorkspace ? { defaultWorkspace: obj.defaultWorkspace } : {}),
       ...(typeof obj.readyReason === 'string' && obj.readyReason ? { readyReason: obj.readyReason } : {}),
       ...(Array.isArray(obj.models) ? { models: sanitizeModels(obj.models) } : {}),
+      ...(Array.isArray(obj.efforts) ? { efforts: sanitizeEfforts(obj.efforts) } : {}),
       ...(Array.isArray(obj.workspaces) ? { workspaces: sanitizeWorkspaces(obj.workspaces) } : {}),
     };
   } catch {
@@ -275,6 +307,7 @@ export class WsWorkerPool {
       lastSeenAt: now,
       ready: readyHeader ? readyHeader.toLowerCase() !== 'false' : true,
       supportsModel: supportsLocalCaps,
+      supportsEffort: false,
       supportsWorkspace: supportsLocalCaps,
     };
 
@@ -382,10 +415,15 @@ export class WsWorkerPool {
             ? parsed.reason.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120)
             : '';
         const models = sanitizeModels(parsed.models);
+        const efforts = sanitizeEfforts(parsed.efforts);
         const workspaces = sanitizeWorkspaces(parsed.workspaces);
         const defaultModel =
           typeof parsed.defaultModel === 'string'
             ? parsed.defaultModel.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+            : '';
+        const defaultEffort =
+          typeof parsed.defaultEffort === 'string'
+            ? parsed.defaultEffort.replace(/[\u0000-\u001f\u007f]/g, '').trim().toLowerCase().slice(0, 32)
             : '';
         const defaultWorkspace =
           typeof parsed.defaultWorkspace === 'string'
@@ -393,14 +431,18 @@ export class WsWorkerPool {
             : '';
         meta.ready = ready;
         if (typeof parsed.supportsModel === 'boolean') meta.supportsModel = parsed.supportsModel;
+        if (typeof parsed.supportsEffort === 'boolean') meta.supportsEffort = parsed.supportsEffort;
         if (typeof parsed.supportsWorkspace === 'boolean') meta.supportsWorkspace = parsed.supportsWorkspace;
         if (defaultModel) meta.defaultModel = defaultModel;
         else delete meta.defaultModel;
+        if (defaultEffort) meta.defaultEffort = defaultEffort;
+        else delete meta.defaultEffort;
         if (defaultWorkspace) meta.defaultWorkspace = defaultWorkspace;
         else delete meta.defaultWorkspace;
         if (readyReason) meta.readyReason = readyReason;
         else delete meta.readyReason;
         if (models !== undefined) meta.models = models;
+        if (efforts !== undefined) meta.efforts = efforts;
         if (workspaces !== undefined) meta.workspaces = workspaces;
         try {
           ws.serializeAttachment(meta);
@@ -674,6 +716,24 @@ export class WsWorkerPool {
         if (seen.has(key)) continue;
         seen.add(key);
         merged.push(m);
+      }
+    }
+    return merged;
+  }
+
+  /** Aggregates dynamically reported reasoning effort / thinking levels from online workers for a runtime. */
+  getAvailableEfforts(runtime: string, now = Date.now()): WorkerEffortInfo[] {
+    const workers = this.listWorkers(now).filter(
+      (w) => w.ready && w.supportsEffort && w.runtime.toLowerCase() === runtime.toLowerCase() && w.efforts && w.efforts.length > 0,
+    );
+    const merged: WorkerEffortInfo[] = [];
+    const seen = new Set<string>();
+    for (const w of workers) {
+      for (const e of w.efforts ?? []) {
+        const key = e.id.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(e);
       }
     }
     return merged;
