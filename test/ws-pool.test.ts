@@ -368,11 +368,12 @@ test('multi-Mac WS pool dispatches by priority, fails over on timeout/nack, and 
       },
     });
 
-    // Switch session to /route agy and query /nodes
-    nextMsgs = [textMsg('cmd-route', '/route agy'), textMsg('cmd-nodes', '/nodes')];
+    // Switch session to /route agy, verify /route orca is rejected (no hidden unconfigured aliases), and query /nodes
+    nextMsgs = [textMsg('cmd-bad-orca', '/route orca'), textMsg('cmd-route', '/route agy'), textMsg('cmd-nodes', '/nodes')];
     await call('/poll');
+    assert.ok(wechatSent.some((t) => t.includes('未配置目标「orca」')));
     assert.ok(wechatSent.some((t) => t.includes('绑定到路由：agy')));
-    assert.ok(wechatSent.some((t) => t.includes('MacBook-Pro (mac-pro)') && t.includes('MacBook-Air (mac-air)')));
+    assert.ok(wechatSent.some((t) => t.includes('2. agy（本地自动热备') && t.includes('MacBook-Pro (mac-pro)') && t.includes('MacBook-Air (mac-air)')));
 
     // 1. Both online -> dispatched strictly to mac-pro (priority 100)
     nextMsgs = [textMsg('m-pro-1', '帮我查一下本地仓库状态')];
@@ -460,8 +461,18 @@ test('WS_OFFLINE_FALLBACK=queue holds messages offline and flushes immediately w
 
   try {
     await call('/seed');
+    // Bind to agy while Mac is online, then Mac goes offline (sleep)
+    const initialMac = await connectWorker(mf, {
+      headers: {
+        'X-Worker-Id': 'mac-home',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Priority': '80',
+      },
+    });
     nextMsgs = [textMsg('cmd-q-route', '/route agy')];
     await call('/poll');
+    initialMac.close();
+    await new Promise((r) => setTimeout(r, 80));
 
     // Message arrives while no Mac is online -> held in outbox, Grok NOT called, offline queue notice sent
     nextMsgs = [textMsg('m-queued-1', '等我开电脑再执行')];

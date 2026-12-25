@@ -211,10 +211,22 @@ function formatIndexedRouteLines(
     }
     const matchingRuntimeWorkers = workers.filter((w) => w.runtime.toLowerCase() === lower);
     if (matchingRuntimeWorkers.length > 0) {
-      const top = matchingRuntimeWorkers[0]!;
-      lines.push(
-        `${idx}. ${target}（本地节点池 · ${matchingRuntimeWorkers.length}台在线，优先 ${top.label || top.workerId}）`,
-      );
+      const readyWorkers = matchingRuntimeWorkers.filter((w) => w.ready !== false);
+      const top = readyWorkers[0] ?? matchingRuntimeWorkers[0]!;
+      const topName = top.label || top.workerId;
+      if (readyWorkers.length === 0) {
+        lines.push(
+          `${idx}. ${target}（本地自动热备 · ⚠️ ${matchingRuntimeWorkers.length}台在线均未就绪）`,
+        );
+      } else if (readyWorkers.length === matchingRuntimeWorkers.length) {
+        lines.push(
+          `${idx}. ${target}（本地自动热备 · ${readyWorkers.length}台就绪，优先 ${topName}）`,
+        );
+      } else {
+        lines.push(
+          `${idx}. ${target}（本地自动热备 · ${matchingRuntimeWorkers.length}台在线/${readyWorkers.length}台就绪，优先 ${topName}）`,
+        );
+      }
       return;
     }
     if (lower === 'grok') {

@@ -64,8 +64,10 @@ function toRecord(row: SessionRow): SessionRecord {
   };
 }
 
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
 function formatAutoSessionName(now: number): string {
-  const d = new Date(now);
+  const d = new Date(now + BEIJING_OFFSET_MS);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `session-${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}`;
 }

@@ -11,7 +11,7 @@ import {buildNormalizedBurstEvent,buildNormalizedTestEvent,getWebhookStrategy,po
 import {SessionStore} from './session-store';
 import {ContextStore,type ContextRole} from './context-store';
 import {executeGatewayCommand,parseGatewayCommand} from './command-router';
-import {BUILTIN_WS_RUNTIMES,DEFAULT_WORKER_STALE_MS,DEFAULT_WS_ACK_TIMEOUT_MS,WsWorkerPool,resolveWsOfflineFallback} from './ws-pool';
+import {DEFAULT_WORKER_STALE_MS,DEFAULT_WS_ACK_TIMEOUT_MS,WsWorkerPool,resolveWsOfflineFallback} from './ws-pool';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
 type Login = { id:string; qrcode?:string; expires:number };
@@ -97,12 +97,12 @@ export class WeixinAccount extends DurableObject<Env> {
  private availableRouteTargets(now=Date.now()) {
   const {targets,defaultTarget}=resolveWebhookTargets(this.env);
   const workers=this.wsPool().listWorkers(now);
-  // Only expose actually configured HTTP targets and currently online Mac nodes in the numbered list.
+  // WYSIWYG: expose configured HTTP targets, online runtime pools (for multi-Mac failover), and individual online Mac nodes.
   const names=new Set<string>(targets.keys());
-  const aliases=new Set<string>(BUILTIN_WS_RUNTIMES);
-  for(const w of workers){names.add(w.workerId);aliases.add(w.runtime);}
+  for(const w of workers){names.add(w.runtime);}
+  for(const w of workers){names.add(w.workerId);}
   const fallback=resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,'agy');
-  return {targets,defaultTarget,workers,availableTargets:Array.from(names),routeAliases:Array.from(aliases),offlineFallbackTarget:fallback?.name??null};
+  return {targets,defaultTarget,workers,availableTargets:Array.from(names),offlineFallbackTarget:fallback?.name??null};
  }
  private events() { return new EventStore(this.ctx,(this.env.CALLBACK_HOSTS ?? '').split(',').map(x=>x.trim()).filter(Boolean)); }
  async subscribe(params:EventSubscribeParams,oauthGrant?:string) { return this.events().subscribe(params,oauthGrant); }
@@ -287,11 +287,11 @@ export class WeixinAccount extends DurableObject<Env> {
        const insertedCmd=this.ctx.storage.sql.exec("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,'sent',NULL,NULL,?) RETURNING id",msg.message_id,msg.from_user_id,visible,msg.context_token??'',now).toArray();
        if(insertedCmd.length){
         batch.inserted++;
-        const {availableTargets,routeAliases,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
+        const {availableTargets,defaultTarget,workers,offlineFallbackTarget}=this.availableRouteTargets(now);
         const activeSession=this.sessions().getActiveSession(now);
         const availableModels=this.wsPool().getAvailableModels('agy',now);
         const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
-        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,routeAliases,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,onCancel:(sid)=>this.wsPool().cancelSession(sid,now),now});
+        const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:defaultTarget?.name??workers[0]?.runtime??null,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableWorkspaces,onCancel:(sid)=>this.wsPool().cancelSession(sid,now),now});
         this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
         if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
        }else batch.duplicates++;
