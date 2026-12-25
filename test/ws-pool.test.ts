@@ -241,6 +241,18 @@ test('production router enforces owner Bearer auth and Upgrade header on GET /ws
       headers: { Authorization: 'Bearer ' + AGENT_TOK, Origin: ORIGIN },
     });
     assert.equal(agentDisconnect.status, 401);
+    const agentMcpDisconnect = await mf.dispatchFetch(ORIGIN + '/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + AGENT_TOK,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'wechat_disconnect', arguments: {} } }),
+    });
+    assert.equal(agentMcpDisconnect.status, 200);
+    const agentMcpDisconnectBody = (await agentMcpDisconnect.json()) as any;
+    assert.equal(agentMcpDisconnectBody.result.isError, true);
     agentWorker.close();
     await new Promise((r) => setTimeout(r, 40));
 

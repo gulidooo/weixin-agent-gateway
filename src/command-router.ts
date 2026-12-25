@@ -47,21 +47,30 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
     return { type: 'list' };
   }
 
-  // /use <target> | /switch <target> | 切换 <target>
+  // /use <target> | /switch <target> | 切换 <target> | use <single-token> (e.g. "use 1", "use default")
   const useMatch = /^(?:\/use|\/switch|切换)(?:\s+([\s\S]+))?$/i.exec(trimmed);
   if (useMatch) {
     return { type: 'use', target: (useMatch[1] ?? '').trim() };
   }
+  const bareUseMatch = /^use\s+(\S+)$/i.exec(trimmed);
+  if (bareUseMatch) {
+    return { type: 'use', target: bareUseMatch[1]!.trim() };
+  }
 
-  // /route [target] | /adapter [target] | 路由 [target]
+  // /route [target] | /adapter [target] | 路由 [target] | route [single-token] (e.g. "route", "route 1", "route agy")
   const routeMatch = /^(?:\/route|\/adapter|路由)(?:\s+([\s\S]+))?$/i.exec(trimmed);
   if (routeMatch) {
     const target = routeMatch[1]?.trim();
     return target ? { type: 'route', target } : { type: 'route' };
   }
+  const bareRouteMatch = /^route(?:\s+(\S+))?$/i.exec(trimmed);
+  if (bareRouteMatch) {
+    const target = bareRouteMatch[1]?.trim();
+    return target ? { type: 'route', target } : { type: 'route' };
+  }
 
-  // /nodes | /workers | /status | 节点 | 在线节点 | 在线状态
-  if (/^(?:\/nodes|\/workers|\/status|节点|在线节点|在线状态)$/i.test(trimmed)) {
+  // /nodes | /workers | /status | nodes | 节点 | 在线节点 | 在线状态
+  if (/^(?:\/nodes|\/workers|\/status|nodes|节点|在线节点|在线状态)$/i.test(trimmed)) {
     return { type: 'nodes' };
   }
 
@@ -89,6 +98,51 @@ function formatAgeLabel(ms: number): string {
   if (sec < 5) return '刚刚活跃';
   if (sec < 60) return `${sec}秒前活跃`;
   return `${Math.round(sec / 60)}分钟前活跃`;
+}
+
+function parsePositiveIndex(raw: string): number | null {
+  if (!/^[1-9]\d*$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 1 && n <= 100 ? n : null;
+}
+
+function formatIndexedRouteLines(
+  availableTargets: readonly string[],
+  onlineWorkers: readonly CommandWorkerInfo[] | undefined,
+): string[] {
+  if (!availableTargets.length) return ['可选路由与节点：无'];
+  const workers = onlineWorkers ?? [];
+  const workerById = new Map(workers.map((w) => [w.workerId.toLowerCase(), w]));
+  const lines = ['编号列表（发「route 序号」秒切）：'];
+  availableTargets.forEach((target, i) => {
+    const idx = i + 1;
+    const lower = target.toLowerCase();
+    const exactWorker = workerById.get(lower);
+    if (exactWorker) {
+      const title =
+        exactWorker.label && exactWorker.label !== exactWorker.workerId
+          ? `${exactWorker.label} (${exactWorker.workerId})`
+          : exactWorker.workerId;
+      lines.push(
+        `${idx}. ${title} | ${exactWorker.runtime} | 优先级 ${exactWorker.priority} | ${formatAgeLabel(exactWorker.lastSeenAgoMs)}`,
+      );
+      return;
+    }
+    const matchingRuntimeWorkers = workers.filter((w) => w.runtime.toLowerCase() === lower);
+    if (matchingRuntimeWorkers.length > 0) {
+      const top = matchingRuntimeWorkers[0]!;
+      lines.push(
+        `${idx}. ${target}（本地节点池 · ${matchingRuntimeWorkers.length}台在线，优先 ${top.label || top.workerId}）`,
+      );
+      return;
+    }
+    if (lower === 'grok') {
+      lines.push(`${idx}. ${target}（云端）`);
+      return;
+    }
+    lines.push(`${idx}. ${target}`);
+  });
+  return lines;
 }
 
 function formatOnlineWorkersLines(workers: readonly CommandWorkerInfo[] | undefined): string[] {
@@ -126,21 +180,31 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
     case 'list': {
       const sessions = store.listSessions(10);
       const lines = ['最近会话列表：'];
-      for (const s of sessions) {
+      sessions.forEach((s, idx) => {
         lines.push(
-          `[${formatStatusLabel(s.status)}] ${s.name} (${s.id}) | 路由：${formatTargetLabel(s.target, defaultTargetName)} | 消息：${s.messageCount} 条`,
+          `${idx + 1}. [${formatStatusLabel(s.status)}] ${s.name} (${s.id}) | 路由：${formatTargetLabel(s.target, defaultTargetName)} | 消息：${s.messageCount} 条`,
         );
-      }
+      });
       lines.push('');
-      lines.push('发送「/use 会话名或ID」可切换会话。');
+      lines.push('发送「use 序号」（如 use 2）或「/use 名称」快速切换会话。');
       return lines.join('\n');
     }
 
     case 'use': {
       if (!cmd.target) {
-        return '请指定要切换的会话名或 ID，例如：/use default 或 切换 投资复盘。发送 /list 查看所有会话。';
+        return '请指定会话序号、名称或 ID，例如：use 2 或 /use default。发送 /list 查看编号。';
       }
-      const res = store.switchSession(cmd.target, now);
+      let query = cmd.target;
+      const idx = parsePositiveIndex(cmd.target);
+      if (idx !== null) {
+        const sessions = store.listSessions(50);
+        const picked = sessions[idx - 1];
+        if (!picked) {
+          return `序号 ${idx} 超出范围（当前共 ${sessions.length} 个会话）。发送 /list 查看编号。`;
+        }
+        query = picked.id;
+      }
+      const res = store.switchSession(query, now);
       if (res.ok) {
         if (res.previous && res.previous.id === res.current.id) {
           return `当前已在会话「${res.current.name}」（${res.current.id}）中。`;
@@ -167,11 +231,9 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         const lines = [
           `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)}`,
           `已配置目标：${targetList}`,
+          ...formatIndexedRouteLines(availableTargets, ctx.onlineWorkers),
+          '发送「route 序号」（如 route 1）或「/route 目标名」绑定，发送「route default」恢复默认。',
         ];
-        if (ctx.onlineWorkers && ctx.onlineWorkers.length > 0) {
-          lines.push(...formatOnlineWorkersLines(ctx.onlineWorkers));
-        }
-        lines.push('发送「/route 目标名」绑定路由，发送「/route default」恢复默认。');
         return lines.join('\n');
       }
 
@@ -181,13 +243,26 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         return `已将会话「${active.name}」恢复为默认路由：${defaultTargetName ?? '未配置'}。`;
       }
 
-      const matched = availableTargets.find((t) => t.toLowerCase() === normalized);
+      let matched: string | undefined;
+      let matchedIndex: number | null = null;
+      const idx = parsePositiveIndex(cmd.target.trim());
+      if (idx !== null) {
+        matched = availableTargets[idx - 1];
+        if (!matched) {
+          return `序号 ${idx} 超出范围（当前共 ${availableTargets.length} 个可选目标）。发送 /route 或 /nodes 查看编号。`;
+        }
+        matchedIndex = idx;
+      } else {
+        matched = availableTargets.find((t) => t.toLowerCase() === normalized);
+      }
+
       if (!matched) {
         return `未配置目标「${cmd.target}」。当前可用目标：${targetList}。`;
       }
 
       store.setSessionTarget(active.id, matched, now);
-      return `已将会话「${active.name}」绑定到路由：${matched}。后续消息将直接转发至该目标。`;
+      const label = matchedIndex !== null ? `[${matchedIndex}] ${matched}` : matched;
+      return `已将会话「${active.name}」绑定到路由：${label}。后续消息将直接转发至该目标。`;
     }
 
     case 'nodes': {
@@ -201,20 +276,21 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       const lines = [
         `当前会话「${active.name}」路由：${formatTargetLabel(active.target, defaultTargetName)}`,
         ...formatOnlineWorkersLines(ctx.onlineWorkers),
+        ...formatIndexedRouteLines(availableTargets, ctx.onlineWorkers),
       ];
       if (fallbackDesc) lines.push(fallbackDesc);
-      lines.push('发送「/route agy」走在线本地节点（按优先级自动切换），或「/route 节点ID」指定某台设备。');
+      lines.push('发送「route 序号」（如 route 2）即可秒切路由或指定 Mac。');
       return lines.join('\n');
     }
 
     case 'help': {
       return [
         'Weixin Agent Gateway 网关指令（零延迟本地执行）：',
-        '1. /new [名称]（别名：新对话 / 新会话 / 开启新对话）— 归档当前会话并开启新会话',
-        '2. /list（别名：会话列表 / 查看会话）— 查看当前与历史会话',
-        '3. /use <名称或ID>（别名：/switch / 切换）— 切换活跃会话',
-        '4. /route [目标]（别名：/adapter / 路由）— 查看或绑定当前会话的转发目标（如 grok / agy / orca）',
-        '5. /nodes（别名：/workers / /status / 节点）— 查看在线 Mac 本地节点与降级策略',
+        '1. /new [名称]（别名：新对话 / 新会话）— 归档当前会话并开启新会话',
+        '2. /list（别名：会话列表 / 查看会话）— 查看带编号的当前与历史会话',
+        '3. use <序号或名称>（别名：/use / /switch / 切换）— 按序号秒切会话（如 use 2）',
+        '4. route [序号或目标]（别名：/route / 路由）— 查看编号列表或秒切路由（如 route 1 / route 2）',
+        '5. /nodes（别名：nodes / /status / 节点）— 查看在线 Mac 节点、编号与降级策略',
         '6. /help（别名：/commands / 帮助）— 查看本帮助',
       ].join('\n');
     }
