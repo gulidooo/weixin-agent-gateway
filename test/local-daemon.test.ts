@@ -13,10 +13,10 @@ import {
   splitWeChatText,
 } from '../clients/local-daemon/executors.mjs';
 
-test('parseAgyJsonOutput parses valid agy JSON even with leading diagnostic lines', () => {
+test('parseAgyJsonOutput parses valid agy JSON (SUCCESS and OK) even with leading diagnostic lines', () => {
   const stdout = [
     'info: attaching to shared server',
-    '{"conversation_id":"conv-123","status":"OK","response":"仓库当前干净，没有未提交修改。","error":"","finished_reason":"stop"}',
+    '{"conversation_id":"conv-123","status":"SUCCESS","response":"仓库当前干净，没有未提交修改。","duration_seconds":8.3,"num_turns":1}',
   ].join('\n');
 
   const parsed = parseAgyJsonOutput(stdout);
@@ -24,6 +24,9 @@ test('parseAgyJsonOutput parses valid agy JSON even with leading diagnostic line
   assert.equal(parsed.conversationId, 'conv-123');
   assert.equal(parsed.response, '仓库当前干净，没有未提交修改。');
   assert.equal(parsed.error, '');
+
+  const okParsed = parseAgyJsonOutput('{"conversation_id":"conv-ok","status":"OK","response":"ok"}');
+  assert.equal(okParsed.ok, true);
 
   const errParsed = parseAgyJsonOutput(
     'error: bad model\n{"conversation_id":"","status":"ERROR","response":"","error":"invalid model"}',
