@@ -784,7 +784,13 @@ test('Console live pipeline observability & operator interventions (retry_other_
     assert.ok(!abortJson.state.pipeline.pendingMessages.some((m: any) => m.messageId === '9202'));
     assert.ok(!abortJson.state.pipeline.inFlight.some((m: any) => m.messageId === '9202'));
 
-    // 7. Console gateway_settings live updates (mediaStaging + debounceMs + mediaStageTtlMs)
+    // 7. Console gateway_settings live updates (mediaStaging + debounceMs + mediaStageTtlMs) & zero inline styles under strict CSP
+    const consoleHtmlRes = await mf.dispatchFetch(ORIGIN + '/console', { method: 'GET' });
+    assert.equal(consoleHtmlRes.status, 200);
+    const consoleHtml = await consoleHtmlRes.text();
+    assert.ok(!/\sstyle="/i.test(consoleHtml), 'Console HTML must contain zero inline style="" attributes so strict CSP style-src nonce never strips spacing');
+    assert.ok(consoleHtml.includes('id="navL1"') && consoleHtml.includes('id="navL2"'), 'Console renders 1st and 2nd level navigation');
+
     const gwSetRes = await mf.dispatchFetch(ORIGIN + '/api/console/action', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Origin: ORIGIN },
