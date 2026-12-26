@@ -1,10 +1,10 @@
 // Fixed Personal Mobile Web Console (GET /console).
-// Real-time Gateway Observability & Intervention Control Plane:
-// - Live pipeline monitor (in-flight local tasks, pending Grok waits, retrying outbox, error alerts)
-// - One-tap operator interventions (force_grok, retry_other_mac, abort_message, kick_worker, flush/clear outbox)
-// - Live gateway event timeline (recent 30 events with Beijing timestamps)
-// - Visual route/Mac/model/workspace/view/session management & quick dispatch
-// Zero external dependencies, strict CSP nonce, HttpOnly cookie auth (never exposes BRIDGE_TOKEN).
+// Real-time Gateway Observability & Intervention Control Plane with 1st/2nd-level navigation:
+// - Tab 1 (监控): 实时队列 (KPIs, staged media basket, live tasks, quick dispatch) | 事件流
+// - Tab 2 (节点): 路由与节点 (route selector + Mac health) | 引擎配置 (model, effort, foldable workspaces)
+// - Tab 3 (策略): 暂存与防抖 (media staging, debounce window, TTL) | 显示与维护 (view mode, outbox ops)
+// - Tab 4 (会话): 新建与会话列表 (switch + inline rename)
+// Zero external dependencies, zero inline style="" attributes (100% strict CSP nonce), HttpOnly cookie auth.
 
 export const CREATE_CONSOLE_KEYS =
   'CREATE TABLE IF NOT EXISTS console_keys (key_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)';
@@ -46,32 +46,47 @@ export function renderConsolePage(options: { authenticated: boolean; setCookieHe
   --bg:#f4f6f9;--card:#ffffff;--text:#0f172a;--muted:#64748b;--border:#e2e8f0;
   --accent:#2563eb;--accent-soft:#eff6ff;--ok:#16a34a;--ok-soft:#dcfce7;
   --warn:#d97706;--warn-soft:#fef3c7;--danger:#dc2626;--danger-soft:#fee2e2;
+  --nav-bg:rgba(244,246,249,.92);
 }
 @media(prefers-color-scheme:dark){
   :root{
     --bg:#0b1120;--card:#111827;--text:#f1f5f9;--muted:#94a3b8;--border:#1f2937;
     --accent:#60a5fa;--accent-soft:#172554;--ok:#4ade80;--ok-soft:#052e16;
     --warn:#fbbf24;--warn-soft:#451a03;--danger:#f87171;--danger-soft:#450a0a;
+    --nav-bg:rgba(11,17,32,.92);
   }
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;font-size:15px;line-height:1.55}
-.wrap{max-width:780px;margin:0 auto;padding:18px 16px 76px}
-.head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap}
-.head h1{margin:0;font-size:18.5px;display:flex;align-items:center;gap:8px}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.wrap{max-width:780px;margin:0 auto;padding:14px 16px 64px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.head h1{margin:0;font-size:17.5px;font-weight:800;display:flex;align-items:center;gap:8px}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);display:inline-block;flex:none}
 .dot.on{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 .dot.warn{background:var(--warn)}
 .dot.err{background:var(--danger)}
 .dot.info{background:var(--accent)}
-.head-btns{display:flex;gap:8px;flex-wrap:wrap}
+.head-btns{display:flex;gap:7px;flex-wrap:wrap}
 .btn{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:10px;padding:7px 11px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
 .btn:active{opacity:.72}
 .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn-warn{background:var(--warn);border-color:var(--warn);color:#fff}
 .btn-danger{background:var(--danger);border-color:var(--danger);color:#fff}
 .btn-sm{padding:6px 10px;font-size:12px;border-radius:9px}
+
+/* Sticky 1st-level & 2nd-level Navigation */
+.nav-sticky{position:sticky;top:0;z-index:20;background:var(--nav-bg);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);margin:0 -16px 14px;padding:8px 16px 10px;border-bottom:1px solid var(--border)}
+.nav-l1{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:4px}
+.nav-l1-btn{border:none;background:transparent;color:var(--muted);border-radius:10px;padding:8px 4px;font-size:13.5px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;transition:background .15s,color .15s}
+.nav-l1-btn.active{background:var(--accent);color:#fff}
+.nav-pill{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:999px;font-size:10.5px;font-weight:800;background:var(--accent-soft);color:var(--accent)}
+.nav-l1-btn.active .nav-pill{background:rgba(255,255,255,.24);color:#fff}
+.nav-pill.warn{background:var(--warn-soft);color:var(--warn)}
+.nav-l2{display:flex;gap:8px;margin-top:9px}
+.nav-l2-btn{flex:1;border:1px solid var(--border);background:var(--card);color:var(--muted);border-radius:10px;padding:7px 10px;font-size:12.5px;font-weight:600;cursor:pointer;text-align:center}
+.nav-l2-btn.active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:700}
+
 .card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:18px 16px;margin-bottom:16px;box-shadow:0 2px 14px rgba(15,23,42,.045)}
 .card-title{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.2px;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .sec-block{margin-top:20px;padding-top:18px;border-top:1px solid var(--border)}
@@ -80,13 +95,17 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"
 .banner-appr{background:var(--warn-soft);border-color:var(--warn)}
 .banner-err{background:var(--danger-soft);border-color:var(--danger)}
 .banner-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.banner-head{margin-bottom:8px}
+.staged-list{margin-bottom:10px;line-height:1.65;font-size:13px;color:var(--text)}
+.staged-input-row{margin-bottom:10px}
+.cloud-hint{margin-bottom:14px;padding:10px 12px;border-radius:11px;background:var(--bg);border:1px solid var(--border)}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
 @media(max-width:520px){.metrics{grid-template-columns:repeat(2,1fr)}}
 .metric{background:var(--bg);border:1px solid var(--border);border-radius:13px;padding:11px 12px}
 .metric .m-val{font-size:18px;font-weight:800;line-height:1.25}
 .metric .m-lbl{font-size:12px;color:var(--muted);margin-top:2px}
-.pipe-list{display:flex;flex-direction:column;gap:10px}
-.pipe-item{border:1px solid var(--border);background:var(--bg);border-radius:14px;padding:13px 14px}
+.pipe-list{display:flex;flex-direction:column;gap:12px}
+.pipe-item{border:1px solid var(--border);background:var(--bg);border-radius:14px;padding:14px}
 .pipe-item.stuck{border-color:var(--warn);background:var(--warn-soft)}
 .pipe-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
 .badge{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:999px;background:var(--card);border:1px solid var(--border)}
@@ -95,162 +114,209 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"
 .badge.err{color:var(--danger);border-color:var(--danger)}
 .badge.info{color:var(--accent);border-color:var(--accent)}
 .pipe-preview{font-size:14.5px;font-weight:600;margin:4px 0 6px;word-break:break-word}
-.pipe-meta{font-size:12px;color:var(--muted);margin-bottom:10px;word-break:break-word}
+.pipe-meta{font-size:12px;color:var(--muted);margin-bottom:12px;word-break:break-word}
 .pipe-ops{display:flex;flex-wrap:wrap;gap:8px}
-.node-list{display:flex;flex-direction:column;gap:9px;margin-top:14px}
-.node-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 13px;border:1px solid var(--border);border-radius:13px;background:var(--bg)}
+.outbox-ops{margin-bottom:12px}
+.node-list{display:flex;flex-direction:column;gap:10px;margin-top:16px}
+.node-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:var(--bg)}
 .node-main{min-width:0;flex:1}
 .node-title{font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.node-sub{font-size:12px;color:var(--muted);margin-top:2px}
-.ev-list{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto}
-.ev-row{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)}
+.node-sub{font-size:12px;color:var(--muted);margin-top:3px}
+.ev-list{display:flex;flex-direction:column;gap:9px;max-height:62vh;overflow-y:auto}
+.ev-row{display:flex;align-items:flex-start;gap:9px;font-size:13px;padding:9px 11px;border-radius:11px;background:var(--bg);border:1px solid var(--border)}
+.ev-dot{margin-top:5px}
 .ev-ts{font-family:"SF Mono",Menlo,monospace;font-size:11.5px;color:var(--muted);white-space:nowrap;flex:none;margin-top:1px}
 .ev-body{flex:1;min-width:0;word-break:break-word}
 .chips{display:flex;flex-wrap:wrap;gap:9px}
-.chips-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
-.chips-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.chips-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.chips-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 @media(max-width:420px){.chips-grid-3{grid-template-columns:repeat(1,minmax(0,1fr))}}
-.chip{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:9px 13px;font-size:13.5px;font-weight:500;cursor:pointer;text-align:left;line-height:1.35}
+.chip{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:10px 13px;font-size:13.5px;font-weight:500;cursor:pointer;text-align:left;line-height:1.35}
 .chip.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
 .chip.unready{opacity:.62}
 .chip small{display:block;font-size:11px;opacity:.82;font-weight:400;margin-top:3px;line-height:1.3}
-.sess-list{display:flex;flex-direction:column;gap:10px}
-.sess-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:var(--bg)}
+.sess-create-bar{margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--border)}
+.sess-list{display:flex;flex-direction:column;gap:12px}
+.sess-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 14px;border:1px solid var(--border);border-radius:14px;background:var(--bg)}
 .sess-item.active{border-color:var(--accent);background:var(--accent-soft)}
 .sess-main{min-width:0;flex:1;cursor:pointer}
 .sess-name{font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sess-sub{font-size:12px;color:var(--muted);margin-top:2px}
-.sess-ops{display:flex;gap:8px;flex:none}
-.row{display:flex;gap:10px}
+.sess-sub{font-size:12px;color:var(--muted);margin-top:3px}
+.sess-ops{display:flex;gap:7px;flex:none;align-items:center}
+.sess-rename-input{width:136px;padding:6px 9px;font-size:13px;border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:9px}
+.row{display:flex;gap:10px;align-items:stretch}
 input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:11px 13px;font:inherit;font-size:14.5px}
-.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:9px 16px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
 .muted{color:var(--muted);font-size:12.5px}
 .link-btn{display:inline-block;text-decoration:none;background:var(--warn);color:#fff;font-weight:700;font-size:13px;padding:6px 12px;border-radius:9px}
 .auth-box{max-width:440px;margin:48px auto}
+.auth-title{margin:0 0 8px;font-size:20px}
 .auth-box p{color:var(--muted);font-size:14px;margin:8px 0 14px}
+.auth-err{color:var(--danger);margin-top:10px}
+.summary-box{padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--muted)}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div id="authView" class="card auth-box" hidden>
-    <h1 style="margin:0 0 8px;font-size:20px">Weixin Agent Gateway 控制台</h1>
+    <h1 class="auth-title">Weixin Agent Gateway 控制台</h1>
     <p>推荐在微信里发送 <strong>/console</strong> 直接点开免密登录（30 天有效）；或在此输入控制台口令 / 令牌解锁：</p>
     <div class="row">
       <input type="password" id="unlockInput" placeholder="输入口令或令牌" autocomplete="off">
       <button type="button" class="btn btn-primary" id="unlockBtn">解锁</button>
     </div>
-    <p id="authErr" style="color:var(--danger);margin-top:10px"></p>
+    <p id="authErr" class="auth-err"></p>
   </div>
 
   <div id="appView" hidden>
     <div class="head">
       <h1><span class="dot" id="connDot"></span>网关实时控制台</h1>
       <div class="head-btns">
-        <button type="button" class="btn" id="liveToggleBtn">实时监控: 开</button>
+        <button type="button" class="btn" id="liveToggleBtn">实时: 开</button>
         <button type="button" class="btn" id="refreshBtn">刷新</button>
         <button type="button" class="btn" id="logoutBtn">退出</button>
       </div>
     </div>
 
+    <div class="nav-sticky">
+      <div class="nav-l1" id="navL1">
+        <button type="button" class="nav-l1-btn active" data-tab="monitor"><span>监控</span><span class="nav-pill" id="badgeMonitor" hidden>0</span></button>
+        <button type="button" class="nav-l1-btn" data-tab="nodes"><span>节点</span><span class="nav-pill" id="badgeNodes" hidden>0</span></button>
+        <button type="button" class="nav-l1-btn" data-tab="policy"><span>策略</span></button>
+        <button type="button" class="nav-l1-btn" data-tab="sessions"><span>会话</span><span class="nav-pill" id="badgeSessions" hidden>0</span></button>
+      </div>
+      <div class="nav-l2" id="navL2"></div>
+    </div>
+
     <div id="approvalsHost"></div>
     <div id="errorHost"></div>
 
-    <div class="card">
-      <div class="card-title">
-        <span>📡 网关实时进度与人工干预</span>
-        <span class="muted" id="pollHint">等待数据…</span>
-      </div>
-      <div class="metrics" id="metricsHost"></div>
-      <div id="outboxOpsRow" class="pipe-ops" style="margin-bottom:10px" hidden>
-        <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 立即重试投递队列</button>
-        <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">🗑 清空待投递队列</button>
-      </div>
-      <div id="stagedBox" class="banner banner-task" style="margin-bottom:10px" hidden>
-        <div class="banner-row" style="margin-bottom:6px">
-          <strong id="stagedTitle">📎 暂存附件篮</strong>
-          <span class="muted" id="stagedMeta"></span>
+    <!-- TAB 1: 监控 -->
+    <section id="panel-monitor-queue" class="tab-panel">
+      <div class="card">
+        <div class="card-title">
+          <span>📡 网关实时进度与人工干预</span>
+          <span class="muted" id="pollHint">等待数据…</span>
         </div>
-        <div id="stagedList" class="muted" style="margin-bottom:8px;line-height:1.6"></div>
-        <div class="row" style="margin-bottom:8px">
-          <input type="text" id="stagedInput" maxlength="2000" placeholder="输入处理指令（留空则直接分析）…">
+        <div class="metrics" id="metricsHost"></div>
+        <div id="outboxOpsRow" class="pipe-ops outbox-ops" hidden>
+          <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 立即重试投递队列</button>
+          <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">🗑 清空待投递队列</button>
         </div>
-        <div class="pipe-ops">
-          <button type="button" class="btn btn-sm btn-primary" id="flushStagedBtn">▶ 打包发给当前 Agent</button>
-          <button type="button" class="btn btn-sm btn-danger" id="clearStagedBtn">🗑 清空暂存</button>
+        <div id="stagedBox" class="banner banner-task" hidden>
+          <div class="banner-row banner-head">
+            <strong id="stagedTitle">📎 暂存附件篮</strong>
+            <span class="muted" id="stagedMeta"></span>
+          </div>
+          <div id="stagedList" class="staged-list"></div>
+          <div class="row staged-input-row">
+            <input type="text" id="stagedInput" maxlength="2000" placeholder="输入处理指令（留空则直接分析）…">
+          </div>
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="flushStagedBtn">▶ 打包发给当前 Agent</button>
+            <button type="button" class="btn btn-sm btn-danger" id="clearStagedBtn">🗑 清空暂存</button>
+          </div>
+        </div>
+        <div class="pipe-list" id="pipelineHost"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>⚡ 快捷派发任务（结果自动发回微信）</span><span class="muted" id="routeHint"></span></div>
+        <div class="row">
+          <input type="text" id="dispatchInput" maxlength="2000" placeholder="直接在这里给当前 Agent 发任务…">
+          <button type="button" class="btn btn-primary" id="dispatchBtn">发送</button>
         </div>
       </div>
-      <div class="pipe-list" id="pipelineHost"></div>
-    </div>
+    </section>
 
-    <div class="card">
-      <div class="card-title">
-        <span>🧾 网关实时事件流</span>
-        <button type="button" class="btn btn-sm" id="toggleEventsBtn">收起</button>
+    <section id="panel-monitor-events" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title">
+          <span>🧾 网关实时事件流</span>
+          <span class="muted" id="eventsCountHint"></span>
+        </div>
+        <div class="ev-list" id="eventsHost"></div>
       </div>
-      <div class="ev-list" id="eventsHost"></div>
-    </div>
+    </section>
 
-    <div class="card">
-      <div class="card-title"><span>快捷派发任务（结果自动发回微信）</span><span class="muted" id="routeHint"></span></div>
-      <div class="row">
-        <input type="text" id="dispatchInput" maxlength="2000" placeholder="直接在这里给当前 Agent 发任务…">
-        <button type="button" class="btn btn-primary" id="dispatchBtn">发送</button>
+    <!-- TAB 2: 节点 -->
+    <section id="panel-nodes-routes" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title"><span>🧭 路由切换与在线节点健康</span><span class="muted" id="workerCount"></span></div>
+        <div class="chips" id="routeChips"></div>
+        <div class="node-list" id="nodeHealthList"></div>
       </div>
-    </div>
+    </section>
 
-    <div class="card">
-      <div class="card-title"><span>路由与在线节点健康</span><span class="muted" id="workerCount"></span></div>
-      <div class="chips" id="routeChips"></div>
-      <div class="node-list" id="nodeHealthList"></div>
-    </div>
+    <section id="panel-nodes-engine" class="tab-panel" hidden>
+      <div class="card" id="localConfigCard">
+        <div id="cloudAgentHint" class="muted cloud-hint" hidden></div>
+        <div id="modelSection">
+          <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
+          <div class="chips" id="modelChips"></div>
+        </div>
+        <div id="effortSection" class="sec-block" hidden>
+          <div class="card-title"><span id="effortCardTitle">推理强度（Effort / Thinking）</span></div>
+          <div class="chips" id="effortChips"></div>
+        </div>
+        <div id="wsSection" class="sec-block">
+          <div class="card-title"><span>本地工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>展开全部</button></div>
+          <div class="chips" id="wsChips"></div>
+        </div>
+      </div>
+    </section>
 
-    <div class="card" id="localConfigCard">
-      <div id="cloudAgentHint" class="muted" style="margin-bottom:14px" hidden></div>
-      <div id="modelSection">
-        <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
-        <div class="chips" id="modelChips"></div>
+    <!-- TAB 3: 策略 -->
+    <section id="panel-policy-staging" class="tab-panel" hidden>
+      <div class="card" id="gwPolicyCard">
+        <div class="card-title">
+          <span>⚙️ 附件暂存与消息防抖策略</span>
+          <span class="muted" id="gwPolicySummary"></span>
+        </div>
+        <div>
+          <div class="card-title"><span>纯图片/文件暂存模式（解决微信不能图文同发）</span></div>
+          <div class="chips-grid-3" id="stagingModeChips"></div>
+        </div>
+        <div class="sec-block">
+          <div class="card-title"><span>消息合并防抖窗口（连发消息 / 大图上传等待合并）</span></div>
+          <div class="chips-grid-2" id="debounceChips"></div>
+        </div>
+        <div id="stageTtlSection" class="sec-block">
+          <div class="card-title"><span>暂存篮有效期</span></div>
+          <div class="chips-grid-3" id="stageTtlChips"></div>
+        </div>
+        <div class="sec-block">
+          <div class="summary-box" id="gwPolicyExplain"></div>
+        </div>
       </div>
-      <div id="effortSection" class="sec-block" hidden>
-        <div class="card-title"><span id="effortCardTitle">推理强度（Effort / Thinking）</span></div>
-        <div class="chips" id="effortChips"></div>
-      </div>
-      <div id="wsSection" class="sec-block">
-        <div class="card-title"><span>本地工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>展开全部</button></div>
-        <div class="chips" id="wsChips"></div>
-      </div>
-      <div class="sec-block">
-        <div class="card-title"><span>回复显示模式</span></div>
+    </section>
+
+    <section id="panel-policy-display" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title"><span>📖 微信回复显示模式</span></div>
         <div class="chips-grid-3" id="viewChips"></div>
+        <div class="sec-block">
+          <div class="card-title"><span>🛠️ 队列与暂存快捷维护</span></div>
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="policyFlushOutboxBtn">↻ 重试待投递队列</button>
+            <button type="button" class="btn btn-sm btn-danger" id="policyClearOutboxBtn">🗑 清空待投递队列</button>
+            <button type="button" class="btn btn-sm btn-warn" id="policyClearStagedBtn">🧹 清空暂存附件篮</button>
+          </div>
+        </div>
       </div>
-    </div>
+    </section>
 
-    <div class="card" id="gwPolicyCard">
-      <div class="card-title">
-        <span>⚙️ 网关策略与防抖控制</span>
-        <span class="muted" id="gwPolicySummary"></span>
+    <!-- TAB 4: 会话 -->
+    <section id="panel-sessions-list" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title"><span>💬 会话管理</span><span class="muted" id="sessCountHint"></span></div>
+        <div class="row sess-create-bar">
+          <input type="text" id="newSessInput" maxlength="64" placeholder="新会话名称（可留空自动命名）">
+          <button type="button" class="btn btn-primary" id="newSessBtn">+ 新建</button>
+        </div>
+        <div class="sess-list" id="sessList"></div>
       </div>
-      <div style="margin-top:4px">
-        <div class="card-title"><span>纯图片/文件暂存模式（解决微信不能图文同发）</span></div>
-        <div class="chips-grid-3" id="stagingModeChips"></div>
-      </div>
-      <div class="sec-block">
-        <div class="card-title"><span>消息合并防抖窗口（连发消息/大图上传等待合并）</span></div>
-        <div class="chips-grid-2" id="debounceChips"></div>
-      </div>
-      <div id="stageTtlSection" class="sec-block">
-        <div class="card-title"><span>暂存篮有效期</span></div>
-        <div class="chips-grid-3" id="stageTtlChips"></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-title"><span>会话管理</span></div>
-      <div class="row" style="margin-bottom:16px">
-        <input type="text" id="newSessInput" maxlength="64" placeholder="新会话名称（可留空自动命名）">
-        <button type="button" class="btn btn-primary" id="newSessBtn">+ 新建</button>
-      </div>
-      <div class="sess-list" id="sessList"></div>
-    </div>
+    </section>
   </div>
 </div>
 <div class="toast" id="toast" hidden></div>
@@ -262,6 +328,33 @@ if (shouldStripQuery && window.history && window.history.replaceState) {
   window.history.replaceState(null, '', '/console');
 }
 
+const NAV_SCHEMA = {
+  monitor: [
+    { id: 'queue', label: '实时队列', panel: 'panel-monitor-queue' },
+    { id: 'events', label: '事件流', panel: 'panel-monitor-events' },
+  ],
+  nodes: [
+    { id: 'routes', label: '路由与节点', panel: 'panel-nodes-routes' },
+    { id: 'engine', label: '引擎配置', panel: 'panel-nodes-engine' },
+  ],
+  policy: [
+    { id: 'staging', label: '暂存与防抖', panel: 'panel-policy-staging' },
+    { id: 'display', label: '显示与维护', panel: 'panel-policy-display' },
+  ],
+  sessions: [
+    { id: 'list', label: '全部会话', panel: 'panel-sessions-list' },
+  ],
+};
+
+let activeTab = 'monitor';
+let activeSub = { monitor: 'queue', nodes: 'routes', policy: 'staging', sessions: 'list' };
+try {
+  const savedTab = sessionStorage.getItem('wx_console_tab');
+  if (savedTab && NAV_SCHEMA[savedTab]) activeTab = savedTab;
+  const savedSub = JSON.parse(sessionStorage.getItem('wx_console_sub') || '{}');
+  if (savedSub && typeof savedSub === 'object') activeSub = { ...activeSub, ...savedSub };
+} catch {}
+
 const authView = document.getElementById('authView');
 const appView = document.getElementById('appView');
 const authErr = document.getElementById('authErr');
@@ -271,11 +364,53 @@ const toastEl = document.getElementById('toast');
 let toastTimer = null;
 let showAllModels = false;
 let showAllWs = false;
-let showEvents = true;
 let liveEnabled = true;
 let pollTimer = null;
 let pollIntervalMs = 0;
 let lastState = null;
+let editingSessionId = null;
+
+function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+function renderNav() {
+  for (const btn of document.querySelectorAll('#navL1 .nav-l1-btn')) {
+    btn.classList.toggle('active', btn.dataset.tab === activeTab);
+  }
+  const subs = NAV_SCHEMA[activeTab] || [];
+  const curSub = subs.some((x) => x.id === activeSub[activeTab]) ? activeSub[activeTab] : subs[0]?.id;
+  activeSub[activeTab] = curSub;
+
+  const navL2 = document.getElementById('navL2');
+  clearEl(navL2);
+  navL2.hidden = subs.length <= 1;
+  for (const sub of subs) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'nav-l2-btn' + (sub.id === curSub ? ' active' : '');
+    b.textContent = sub.label;
+    b.addEventListener('click', () => {
+      activeSub[activeTab] = sub.id;
+      try { sessionStorage.setItem('wx_console_sub', JSON.stringify(activeSub)); } catch {}
+      renderNav();
+    });
+    navL2.appendChild(b);
+  }
+
+  const targetPanel = subs.find((x) => x.id === curSub)?.panel || '';
+  for (const panel of document.querySelectorAll('.tab-panel')) {
+    panel.hidden = panel.id !== targetPanel;
+  }
+}
+
+for (const btn of document.querySelectorAll('#navL1 .nav-l1-btn')) {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.tab;
+    if (!tab || !NAV_SCHEMA[tab]) return;
+    activeTab = tab;
+    try { sessionStorage.setItem('wx_console_tab', activeTab); } catch {}
+    renderNav();
+  });
+}
 
 function toast(msg) {
   toastEl.textContent = msg;
@@ -336,13 +471,25 @@ function renderAuthGate() {
   appView.hidden = !isAuthed;
 }
 
-let editingSessionId = null;
-
-function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-
 function renderPipeline(s) {
-  const p = s.pipeline || { inFlight: [], outbox: [], pendingMessages: [], events: [], burstCount: 0 };
+  const p = s.pipeline || { inFlight: [], outbox: [], pendingMessages: [], stagedMedia: [], events: [], burstCount: 0 };
   const readyWorkers = (s.workers || []).filter((w) => w.ready !== false);
+  const stagedList = p.stagedMedia || [];
+
+  // 1st-level tab badges
+  const monBadge = document.getElementById('badgeMonitor');
+  const monCount = (p.inFlight || []).length + (p.outbox || []).length + (p.pendingMessages || []).length + stagedList.length;
+  monBadge.hidden = monCount === 0;
+  monBadge.textContent = String(monCount);
+  monBadge.className = 'nav-pill' + ((p.outbox || []).length > 0 || (p.pendingMessages || []).length > 0 ? ' warn' : '');
+
+  const nodeBadge = document.getElementById('badgeNodes');
+  nodeBadge.hidden = (s.workers || []).length === 0;
+  nodeBadge.textContent = readyWorkers.length + '/' + (s.workers || []).length;
+
+  const sessBadge = document.getElementById('badgeSessions');
+  sessBadge.hidden = (s.sessions || []).length === 0;
+  sessBadge.textContent = String((s.sessions || []).length);
 
   // Error alerts banner
   const errHost = document.getElementById('errorHost');
@@ -374,7 +521,7 @@ function renderPipeline(s) {
   const kpis = [
     { val: String((p.inFlight || []).length), lbl: '本地执行中' },
     { val: String((p.pendingMessages || []).length), lbl: '等待回复' },
-    { val: String((p.outbox || []).length), lbl: '待投递/重试' },
+    { val: String(stagedList.length), lbl: '已暂存附件' },
     { val: readyWorkers.length + '/' + (s.workers || []).length, lbl: '就绪 Mac' },
   ];
   for (const k of kpis) {
@@ -392,9 +539,8 @@ function renderPipeline(s) {
 
   // Poll freshness hint
   const pollHint = document.getElementById('pollHint');
-  const stagedList = p.stagedMedia || [];
   const busy = (p.inFlight || []).length > 0 || (p.outbox || []).length > 0 || (p.pendingMessages || []).length > 0 || stagedList.length > 0 || (p.burstCount || 0) > 0 || Boolean(s.activeTask);
-  pollHint.textContent = (liveEnabled ? (busy ? '⚡ 3s 实时刷新' : '10s 轮询') : '已暂停刷新') + ' · 更新于 ' + fmtBjTime(p.now || Date.now());
+  pollHint.textContent = (liveEnabled ? (busy ? '⚡ 3s 刷新' : '10s 轮询') : '已暂停') + ' · ' + fmtBjTime(p.now || Date.now());
   syncPolling(busy);
 
   // Staged media basket (Zero-LLM waiting for user instruction)
@@ -438,7 +584,7 @@ function renderPipeline(s) {
   const outboxOps = document.getElementById('outboxOpsRow');
   outboxOps.hidden = (p.outbox || []).length === 0;
 
-  // Unified live queue cards (deduplicated by messageId across inFlight / outbox / pendingMessages)
+  // Unified live queue cards
   const pipeHost = document.getElementById('pipelineHost');
   clearEl(pipeHost);
   const items = [];
@@ -503,8 +649,8 @@ function renderPipeline(s) {
     empty.textContent =
       p.burstCount > 0
         ? p.burstMediaOnly
-          ? '已收到图片/文件（' + p.burstCount + ' 条），等待补充文字或更多图（最多 10 秒）…'
-          : '正在合并连发消息（' + p.burstCount + ' 条，3 秒内发车）…'
+          ? '已收到图片/文件（' + p.burstCount + ' 条），等待补充文字或进入暂存篮…'
+          : '正在合并连发消息（' + p.burstCount + ' 条）…'
         : '当前无阻塞或运行中任务，网关管道通畅。';
     pipeHost.appendChild(empty);
   } else {
@@ -563,22 +709,21 @@ function renderPipeline(s) {
 
   // Live gateway event stream
   const eventsHost = document.getElementById('eventsHost');
-  const toggleEventsBtn = document.getElementById('toggleEventsBtn');
-  eventsHost.hidden = !showEvents;
-  toggleEventsBtn.textContent = showEvents ? '收起' : '展开 (' + (p.events || []).length + ')';
+  const eventsCountHint = document.getElementById('eventsCountHint');
+  const evs = p.events || [];
+  eventsCountHint.textContent = '最近 ' + evs.length + ' 条';
   clearEl(eventsHost);
-  if ((p.events || []).length === 0) {
+  if (evs.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'muted';
     empty.textContent = '暂无近期网关事件，发一条消息即可看到实时流转轨迹。';
     eventsHost.appendChild(empty);
   } else {
-    for (const ev of p.events || []) {
+    for (const ev of evs) {
       const row = document.createElement('div');
       row.className = 'ev-row';
       const dot = document.createElement('span');
-      dot.className = 'dot ' + (ev.level === 'ok' ? 'on' : ev.level === 'warn' ? 'warn' : ev.level === 'error' ? 'err' : 'info');
-      dot.style.marginTop = '5px';
+      dot.className = 'dot ev-dot ' + (ev.level === 'ok' ? 'on' : ev.level === 'warn' ? 'warn' : ev.level === 'error' ? 'err' : 'info');
       const ts = document.createElement('span');
       ts.className = 'ev-ts';
       ts.textContent = fmtBjTime(ev.ts);
@@ -685,7 +830,7 @@ function renderState(s) {
     cloudHint.hidden = true;
   }
 
-  // Models (rendered strictly when harness declares supportsModel)
+  // Models
   const modelSection = document.getElementById('modelSection');
   const modelCardTitle = document.getElementById('modelCardTitle');
   const modelChips = document.getElementById('modelChips');
@@ -708,7 +853,7 @@ function renderState(s) {
     }
   }
 
-  // Reasoning Effort / Thinking Level (rendered strictly when harness declares supportsEffort)
+  // Effort / Thinking Level
   const effortSection = document.getElementById('effortSection');
   const effortCardTitle = document.getElementById('effortCardTitle');
   const effortChips = document.getElementById('effortChips');
@@ -727,7 +872,7 @@ function renderState(s) {
     }
   }
 
-  // Workspaces (rendered strictly when harness declares supportsWorkspace; folded to top 4 by default)
+  // Workspaces (folded to top 4 by default)
   const wsSection = document.getElementById('wsSection');
   const wsChips = document.getElementById('wsChips');
   const toggleWsBtn = document.getElementById('toggleAllWs');
@@ -782,14 +927,14 @@ function renderState(s) {
     viewChips.appendChild(b);
   }
 
-  // Gateway Policy & Debounce Controls (exposing gateway-level behaviors directly in Console)
+  // Gateway Policy & Debounce Controls
   const gw = s.gatewaySettings || { mediaStaging: 'all', debounceMs: 3000, mediaStageTtlMs: 300000 };
   const stagingChips = document.getElementById('stagingModeChips');
   clearEl(stagingChips);
   const stagingOpts = [
-    { id: 'all', label: '图片+文件暂存', sub: '推荐 · 0 Token 等指令合并' },
+    { id: 'all', label: '图片+文件暂存', sub: '推荐 · 0 Token 等指令' },
     { id: 'images', label: '仅图片暂存', sub: '文件直发 · 图片等指令' },
-    { id: 'off', label: '关闭暂存', sub: '发图后走防抖直接触发' },
+    { id: 'off', label: '关闭暂存', sub: '走防抖直接触发模型' },
   ];
   for (const opt of stagingOpts) {
     const b = document.createElement('button');
@@ -809,7 +954,7 @@ function renderState(s) {
     { ms: 0, label: '关闭 (0s)', sub: '立即发车' },
     { ms: 3000, label: '标准 (3s)', sub: '默认 · 快速合并' },
     { ms: 5000, label: '从容 (5s)', sub: '大图上传不易错位' },
-    { ms: 10000, label: '慢打字 (10s)', sub: '长文本/高清大图' },
+    { ms: 10000, label: '慢打字 (10s)', sub: '长文本 / 高清大图' },
   ];
   for (const opt of debounceOpts) {
     const b = document.createElement('button');
@@ -841,14 +986,21 @@ function renderState(s) {
     stageTtlChips.appendChild(b);
   }
 
-  const gwSummary = document.getElementById('gwPolicySummary');
+  const debSec = Math.round((gw.debounceMs || 0) / 1000);
+  const ttlMin = Math.round((gw.mediaStageTtlMs || 300000) / 60000);
   const stageLabel = gw.mediaStaging === 'all' ? '图/文件暂存' : gw.mediaStaging === 'images' ? '仅图暂存' : '直发不暂存';
-  gwSummary.textContent = stageLabel + ' · 防抖 ' + Math.round((gw.debounceMs || 0) / 1000) + 's';
+  document.getElementById('gwPolicySummary').textContent = stageLabel + ' · 防抖 ' + debSec + 's';
+  document.getElementById('gwPolicyExplain').textContent =
+    gw.mediaStaging === 'off'
+      ? '当前策略：关闭暂存，发图或发字后等待 ' + debSec + ' 秒防抖合并，随后直接触发模型。'
+      : '当前策略：' + (gw.mediaStaging === 'all' ? '纯图片或纯文件' : '纯图片') + '等待 ' + debSec + ' 秒内若无后续文字，自动收入暂存篮（保留 ' + ttlMin + ' 分钟、0 Token 消耗），收到你的文字指令后一次性合并派发。';
 
   // Sessions
   const sessList = document.getElementById('sessList');
+  const sessions = s.sessions || [];
+  document.getElementById('sessCountHint').textContent = '共 ' + sessions.length + ' 个会话';
   clearEl(sessList);
-  for (const sess of s.sessions || []) {
+  for (const sess of sessions) {
     const row = document.createElement('div');
     row.className = 'sess-item' + (sess.status === 'active' ? ' active' : '');
     const main = document.createElement('div');
@@ -871,9 +1023,7 @@ function renderState(s) {
       inp.type = 'text';
       inp.maxLength = 64;
       inp.value = sess.name;
-      inp.style.padding = '5px 8px';
-      inp.style.fontSize = '13px';
-      inp.style.width = '140px';
+      inp.className = 'sess-rename-input';
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
       saveBtn.className = 'btn btn-sm btn-primary';
@@ -947,7 +1097,7 @@ unlockBtn.addEventListener('click', async () => {
 
 document.getElementById('liveToggleBtn').addEventListener('click', () => {
   liveEnabled = !liveEnabled;
-  document.getElementById('liveToggleBtn').textContent = liveEnabled ? '实时监控: 开' : '实时监控: 暂停';
+  document.getElementById('liveToggleBtn').textContent = liveEnabled ? '实时: 开' : '实时: 暂停';
   if (lastState) renderPipeline(lastState);
   else if (!liveEnabled) stopPolling();
 });
@@ -957,12 +1107,11 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
   isAuthed = false;
   renderAuthGate();
 });
-document.getElementById('toggleEventsBtn').addEventListener('click', () => {
-  showEvents = !showEvents;
-  if (lastState) renderPipeline(lastState);
-});
 document.getElementById('flushOutboxBtn').addEventListener('click', () => runAction('flush_outbox', {}));
 document.getElementById('clearOutboxBtn').addEventListener('click', () => runAction('clear_outbox', {}));
+document.getElementById('policyFlushOutboxBtn').addEventListener('click', () => runAction('flush_outbox', {}));
+document.getElementById('policyClearOutboxBtn').addEventListener('click', () => runAction('clear_outbox', {}));
+document.getElementById('policyClearStagedBtn').addEventListener('click', () => runAction('clear_staged', {}));
 document.getElementById('flushStagedBtn').addEventListener('click', () => {
   const input = document.getElementById('stagedInput');
   const text = (input.value || '').trim();
@@ -992,6 +1141,7 @@ document.getElementById('dispatchBtn').addEventListener('click', () => {
   runAction('dispatch', { text });
 });
 
+renderNav();
 renderAuthGate();
 if (isAuthed) loadState();
 </script>
