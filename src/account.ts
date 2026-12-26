@@ -17,7 +17,7 @@ import {CREATE_APPROVALS,DEFAULT_APPROVAL_TTL_MS,MAX_APPROVALS_STORED,MAX_APPROV
 import {CONSOLE_KEY_TTL_MS,CREATE_CONSOLE_KEYS} from './console';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
-type TypingTicketCache = { owner:string; ticket:string; expiresAt:number };
+type TypingTicketCache = { owner:string; contextToken?:string; ticket:string; expiresAt:number };
 type Login = { id:string; qrcode?:string; expires:number };
 type Row = { id:string; sender:string; text:string; context:string; state:string; reply:string|null; client_id:string|null; created:number };
 const CREATE_MESSAGES = 'CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY,sender TEXT,text TEXT,context TEXT,state TEXT,reply TEXT,client_id TEXT,created INTEGER)';
@@ -45,8 +45,8 @@ const CREATE_IN_FLIGHT = 'CREATE TABLE IF NOT EXISTS in_flight_dispatches (messa
 const CREATE_GATEWAY_EVENTS = "CREATE TABLE IF NOT EXISTS gateway_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL)";
 export const INSTANT_ACK_TEXT = '收到，正在处理。';
 const INSTANT_ACK_TIMEOUT_MS = 8000;
-const TYPING_TICKET_TTL_MS = 12 * 60 * 60 * 1000;
-const TYPING_REFRESH_MIN_GAP_MS = 4000;
+const TYPING_TICKET_TTL_MS = 10 * 60 * 1000;
+const TYPING_REFRESH_MIN_GAP_MS = 2500;
 const CREATE_PUSHES = 'CREATE TABLE IF NOT EXISTS pushes (id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL, client_id TEXT NOT NULL, created INTEGER NOT NULL)';
 export class WeixinAccount extends DurableObject<Env> {
  constructor(ctx:DurableObjectState, env:Env) {
@@ -707,31 +707,45 @@ export class WeixinAccount extends DurableObject<Env> {
    });
   }
  }
- /** Triggers (1) or cancels (2) the native WeChat "typing..." header indicator via iLink getconfig/sendtyping. */
+ /** Triggers (1) or cancels (2) the native WeChat "typing..." header indicator via iLink getconfig/sendtyping.
+  * Keys typing_ticket by contextToken (10 min TTL) so fresh WeChat turns never reuse a stale ticket. */
  private async setTypingIndicator(b:Binding,status:1|2,contextToken?:string,force=false):Promise<boolean> {
   try{
    const now=Date.now();
    if(status===1&&!force&&now-this.lastTypingSentAt<TYPING_REFRESH_MIN_GAP_MS)return true;
    const client=new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS});
-   let cached=await this.ctx.storage.get<TypingTicketCache>('typingTicket');
+   let effectiveCtx=contextToken||'';
+   if(!effectiveCtx&&status===1){
+    effectiveCtx=this.ctx.storage.sql.exec<{context:string}>(
+     "SELECT context FROM messages WHERE sender=? AND context<>'' ORDER BY created DESC,rowid DESC LIMIT 1",
+     b.owner,
+    ).toArray()[0]?.context||'';
+   }
+   const cached=await this.ctx.storage.get<TypingTicketCache>('typingTicket');
+   const cacheMatches=Boolean(
+    cached&&
+    cached.owner===b.owner&&
+    cached.expiresAt>now&&
+    (!effectiveCtx||!cached.contextToken||cached.contextToken===effectiveCtx),
+   );
    let usedCached=false;
-   let ticket=cached&&cached.owner===b.owner&&cached.expiresAt>now?cached.ticket:'';
+   let ticket=cacheMatches?cached!.ticket:'';
    if(ticket){usedCached=true;}
    else{
     if(status===2)return false;
-    const cfg=await client.getConfig({ilinkUserId:b.owner,contextToken});
+    const cfg=await client.getConfig({ilinkUserId:b.owner,contextToken:effectiveCtx||undefined});
     if(!cfg.typingTicket)return false;
     ticket=cfg.typingTicket;
-    await this.ctx.storage.put('typingTicket',{owner:b.owner,ticket,expiresAt:now+TYPING_TICKET_TTL_MS} satisfies TypingTicketCache);
+    await this.ctx.storage.put('typingTicket',{owner:b.owner,contextToken:effectiveCtx||undefined,ticket,expiresAt:now+TYPING_TICKET_TTL_MS} satisfies TypingTicketCache);
    }
    try{
     await client.sendTyping({ilinkUserId:b.owner,typingTicket:ticket,status});
    }catch(err){
     if(status===1&&usedCached&&err instanceof WeixinError&&err.code.startsWith('api_')){
      await this.ctx.storage.delete('typingTicket');
-     const cfg=await client.getConfig({ilinkUserId:b.owner,contextToken});
+     const cfg=await client.getConfig({ilinkUserId:b.owner,contextToken:effectiveCtx||undefined});
      if(!cfg.typingTicket)return false;
-     await this.ctx.storage.put('typingTicket',{owner:b.owner,ticket:cfg.typingTicket,expiresAt:Date.now()+TYPING_TICKET_TTL_MS} satisfies TypingTicketCache);
+     await this.ctx.storage.put('typingTicket',{owner:b.owner,contextToken:effectiveCtx||undefined,ticket:cfg.typingTicket,expiresAt:Date.now()+TYPING_TICKET_TTL_MS} satisfies TypingTicketCache);
      await client.sendTyping({ilinkUserId:b.owner,typingTicket:cfg.typingTicket,status:1});
     }else return false;
    }
@@ -1147,7 +1161,10 @@ export class WeixinAccount extends DurableObject<Env> {
     }
    });
    await this.ctx.storage.sync();
-   if(sent)this.ctx.waitUntil(this.stopTypingIndicator());
+   if(sent){
+    const stillInFlight=this.ctx.storage.sql.exec<{n:number}>('SELECT COUNT(*) AS n FROM in_flight_dispatches WHERE message_id=?',messageId).one().n>0;
+    if(!stillInFlight)this.ctx.waitUntil(this.stopTypingIndicator());
+   }
    return sent?{status:'sent'}:{status:'outcome_unknown',retryAllowed:false};
   });
  }

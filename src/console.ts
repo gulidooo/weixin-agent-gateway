@@ -155,16 +155,18 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
 .auth-err{color:var(--danger);margin-top:10px}
 .summary-box{padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--muted)}
 
-/* Bottom Sheet Drawer for Conversation Detail (zero iOS scroll bleed-through) */
+/* Bottom Sheet Drawer: iOS Multi-Detent Draggable Sheet (92dvh Full <-> 62dvh Medium <-> Dismiss) */
 body.sheet-open{overflow:hidden;touch-action:none}
-.sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;animation:fadeIn .18s ease-out}
-.sheet-panel{width:100%;max-width:760px;height:92vh;max-height:94dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
+.sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;transition:opacity .22s ease;animation:fadeIn .18s ease-out}
+.sheet-panel{width:100%;max-width:760px;height:92vh;max-height:94dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;will-change:transform,height;transition:transform .28s cubic-bezier(.22,1,.36,1),height .28s cubic-bezier(.22,1,.36,1);animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
+.sheet-panel.detent-mid{height:62vh;max-height:64dvh}
+.sheet-panel.dragging{transition:none!important}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 @keyframes slideUp{from{transform:translateY(42px);opacity:.6}to{transform:translateY(0);opacity:1}}
-.sheet-handle-bar{display:flex;justify-content:center;padding:10px 0 4px;cursor:pointer;flex:none}
-.sheet-handle{width:40px;height:4px;border-radius:999px;background:var(--border)}
-.sheet-head{padding:6px 16px 12px;border-bottom:1px solid var(--border);flex:none}
-.sheet-push-title-bar{padding:4px 16px 10px;border-bottom:1px solid var(--border);text-align:center;font-size:13.5px;font-weight:700;color:var(--muted);flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-handle-bar{display:flex;justify-content:center;padding:12px 0 6px;cursor:grab;flex:none;touch-action:none}
+.sheet-handle{width:44px;height:5px;border-radius:999px;background:var(--border)}
+.sheet-head{padding:4px 16px 12px;border-bottom:1px solid var(--border);flex:none;touch-action:none}
+.sheet-push-title-bar{padding:4px 16px 10px;border-bottom:1px solid var(--border);text-align:center;font-size:13.5px;font-weight:700;color:var(--muted);flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:none}
 .sheet-view{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
 .sheet-iframe{flex:1;width:100%;border:0;background:var(--bg)}
 .sheet-body{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:14px 16px 20px}
@@ -941,8 +943,31 @@ function popSheetEmbed() {
   if (bodyEl) bodyEl.scrollTop = savedConvoScrollTop;
 }
 
+let sheetDetent = 'full';
+
+function setSheetDetent(detent) {
+  sheetDetent = detent === 'mid' ? 'mid' : 'full';
+  const sheet = document.getElementById('detailSheet');
+  if (sheet) {
+    sheet.classList.toggle('detent-mid', sheetDetent === 'mid');
+    sheet.style.transform = '';
+  }
+  const backdrop = document.getElementById('detailBackdrop');
+  if (backdrop) backdrop.style.opacity = '';
+}
+
 function closeDetailSheet() {
-  document.getElementById('detailBackdrop').hidden = true;
+  const backdrop = document.getElementById('detailBackdrop');
+  const sheet = document.getElementById('detailSheet');
+  if (sheet) {
+    sheet.classList.remove('dragging', 'detent-mid');
+    sheet.style.transform = '';
+  }
+  if (backdrop) {
+    backdrop.style.opacity = '';
+    backdrop.hidden = true;
+  }
+  sheetDetent = 'full';
   document.getElementById('sheetReaderView').hidden = true;
   document.getElementById('sheetConvoView').hidden = false;
   document.getElementById('sheetFrame').src = 'about:blank';
@@ -950,6 +975,129 @@ function closeDetailSheet() {
   if (sheetEmbedDirect) {
     sheetEmbedDirect = false;
     loadState(true).catch(() => {});
+  }
+}
+
+function setupSheetDragPhysics() {
+  const sheet = document.getElementById('detailSheet');
+  const backdrop = document.getElementById('detailBackdrop');
+  const handle = document.getElementById('sheetHandleBar');
+  const convoHead = document.querySelector('#sheetConvoView .sheet-head');
+  const pushHead = document.getElementById('sheetPushTitle');
+  const bodyEl = document.getElementById('detailSheetBody');
+  if (!sheet || !backdrop) return;
+
+  let dragging = false;
+  let fromBody = false;
+  let startY = 0;
+  let lastY = 0;
+  let startT = 0;
+  let moved = false;
+
+  const beginDrag = (clientY, isBody) => {
+    dragging = true;
+    fromBody = isBody;
+    startY = clientY;
+    lastY = clientY;
+    startT = Date.now();
+    moved = false;
+  };
+
+  const moveDrag = (clientY, ev) => {
+    if (!dragging) return;
+    const dy = clientY - startY;
+    // When dragging from scrollable body, only engage sheet drag on downward pull while at scrollTop <= 0
+    if (fromBody) {
+      if (!moved) {
+        if (dy <= 6 || (bodyEl && bodyEl.scrollTop > 0)) {
+          dragging = false;
+          return;
+        }
+      }
+    }
+    if (Math.abs(dy) > 4) moved = true;
+    if (!moved) return;
+    if (ev && ev.cancelable) ev.preventDefault();
+    lastY = clientY;
+    sheet.classList.add('dragging');
+    // Allow upward elastic stretch (clamped) when in mid detent, full downward follow
+    const clampedDy = dy < 0 ? (sheetDetent === 'mid' ? Math.max(dy, -260) : Math.max(dy * 0.18, -36)) : dy;
+    sheet.style.transform = 'translateY(' + clampedDy + 'px)';
+    if (clampedDy > 0) {
+      const fade = Math.max(0.18, 1 - clampedDy / 520);
+      backdrop.style.opacity = String(fade);
+    }
+  };
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    sheet.classList.remove('dragging');
+    if (!moved) {
+      sheet.style.transform = '';
+      backdrop.style.opacity = '';
+      return;
+    }
+    const dy = lastY - startY;
+    const dt = Math.max(16, Date.now() - startT);
+    const velocity = dy / dt; // px/ms
+
+    if (sheetDetent === 'full') {
+      if (velocity > 0.65 || dy > 220) {
+        sheet.style.transform = 'translateY(100%)';
+        backdrop.style.opacity = '0';
+        setTimeout(() => closeDetailSheet(), 210);
+      } else if (dy > 65 || velocity > 0.32) {
+        setSheetDetent('mid');
+      } else {
+        setSheetDetent('full');
+      }
+    } else {
+      if (dy < -55 || velocity < -0.35) {
+        setSheetDetent('full');
+      } else if (dy > 95 || velocity > 0.45) {
+        sheet.style.transform = 'translateY(100%)';
+        backdrop.style.opacity = '0';
+        setTimeout(() => closeDetailSheet(), 210);
+      } else {
+        setSheetDetent('mid');
+      }
+    }
+  };
+
+  const bindDragZone = (el, isBody) => {
+    if (!el) return;
+    el.addEventListener('touchstart', (ev) => {
+      if (ev.touches.length !== 1) return;
+      if (isBody && bodyEl && bodyEl.scrollTop > 0) return;
+      beginDrag(ev.touches[0].clientY, isBody);
+    }, { passive: true });
+    el.addEventListener('touchmove', (ev) => {
+      if (!dragging || ev.touches.length !== 1) return;
+      moveDrag(ev.touches[0].clientY, ev);
+    }, { passive: false });
+    el.addEventListener('touchend', () => endDrag(), { passive: true });
+    el.addEventListener('touchcancel', () => endDrag(), { passive: true });
+  };
+
+  bindDragZone(handle, false);
+  bindDragZone(convoHead, false);
+  bindDragZone(pushHead, false);
+  bindDragZone(bodyEl, true);
+
+  // Desktop mouse drag on handle bar
+  if (handle) {
+    handle.addEventListener('mousedown', (ev) => {
+      beginDrag(ev.clientY, false);
+      const onMove = (mEv) => moveDrag(mEv.clientY, mEv);
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        endDrag();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
   }
 }
 
@@ -1778,7 +1926,9 @@ document.getElementById('dispatchBtn').addEventListener('click', () => {
 document.getElementById('detailCloseBtn').addEventListener('click', () => closeDetailSheet());
 document.getElementById('sheetReaderCloseBtn').addEventListener('click', () => closeDetailSheet());
 document.getElementById('sheetBackBtn').addEventListener('click', () => popSheetEmbed());
-document.getElementById('sheetHandleBar').addEventListener('click', () => closeDetailSheet());
+document.getElementById('sheetHandleBar').addEventListener('click', () => {
+  setSheetDetent(sheetDetent === 'full' ? 'mid' : 'full');
+});
 document.getElementById('detailBackdrop').addEventListener('click', (ev) => {
   if (ev.target === ev.currentTarget) closeDetailSheet();
 });
@@ -1854,6 +2004,7 @@ document.getElementById('searchScopeBtn').addEventListener('click', () => {
 
 renderNav();
 renderSearchHistory();
+setupSheetDragPhysics();
 renderAuthGate();
 if (isAuthed) loadState();
 </script>
