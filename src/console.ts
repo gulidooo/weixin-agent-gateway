@@ -221,7 +221,7 @@ textarea{resize:vertical;min-height:84px;line-height:1.55}
 .check-chips{display:flex;flex-wrap:wrap;gap:7px}
 .check-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--card);border-radius:999px;padding:5px 11px;font-size:12.5px;cursor:pointer}
 .check-chip.active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:700}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:11px 16px;border-radius:14px;font-size:13px;line-height:1.48;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:88vw;text-align:center}
 body.sheet-peek .toast{bottom:calc(98px + env(safe-area-inset-bottom))}
 .muted{color:var(--muted);font-size:12.5px}
 .link-btn{display:inline-block;text-decoration:none;background:var(--warn);color:#fff;font-weight:700;font-size:13px;padding:6px 12px;border-radius:9px}
@@ -2912,27 +2912,67 @@ function openVisaCenterSheet() {
     const wrap = document.createElement('div');
     wrap.className = 'form-stack';
 
-    // Section 1: Face ID / Touch ID Passkey binding
+    // Section 1: Face ID / Touch ID Passkey binding (auto-detect WeChat WebView which blocks WebAuthn on iOS)
+    const isWeChatWebView = /MicroMessenger/i.test(navigator.userAgent || '');
     const pkCard = document.createElement('div');
     pkCard.className = 'summary-box form-stack';
     const pkTitle = document.createElement('strong');
     pkTitle.textContent = '🔐 1. 绑定本机 Face ID / Touch ID（推荐）';
     const pkDesc = document.createElement('div');
     pkDesc.className = 'muted';
-    pkDesc.textContent = '绑定后，浏览器书签或 iPhone 桌面图标只需存公开裸地址 /console（零泄露风险），随时刷脸 0.3 秒直进！';
-    const pkRow = document.createElement('div');
-    pkRow.className = 'row';
-    const pkLblInp = document.createElement('input');
-    pkLblInp.type = 'text';
-    pkLblInp.maxLength = 48;
-    pkLblInp.value = isFamilyMode ? ((lastState?.auth?.label || '我的') + ' Face ID') : '主人的 iPhone / Mac Face ID';
-    const pkBindBtn = document.createElement('button');
-    pkBindBtn.type = 'button';
-    pkBindBtn.className = 'btn btn-primary';
-    pkBindBtn.textContent = '绑定刷脸';
-    pkBindBtn.addEventListener('click', () => bindDevicePasskey(pkLblInp.value.trim()));
-    pkRow.append(pkLblInp, pkBindBtn);
-    pkCard.append(pkTitle, pkDesc, pkRow);
+    if (isWeChatWebView) {
+      if (!isFamilyMode && lastState?.auth?.isMaster !== false) {
+        pkDesc.textContent = '提示：苹果 iOS 限制微信内置浏览器调用 Face ID。请先点下方按钮生成 5 分钟一次性接力链接，粘贴到 Safari 打开后再点「绑定刷脸」，即可永久免密！';
+        pkCard.append(pkTitle, pkDesc);
+        const handoffBtn = document.createElement('button');
+        handoffBtn.type = 'button';
+        handoffBtn.className = 'btn btn-primary';
+        handoffBtn.textContent = '🧭 一键生成 Safari 接力链接并复制';
+        const handoffOut = document.createElement('textarea');
+        handoffOut.readOnly = true;
+        handoffOut.hidden = true;
+        handoffBtn.addEventListener('click', async () => {
+          handoffBtn.disabled = true;
+          try {
+            const res = await api('/api/console/action', {
+              action: 'mint_visa',
+              role: 'owner_master',
+              label: 'Safari 接力安装（自动焚毁）',
+            });
+            if (res.state) renderState(res.state);
+            if (res.activateUrl) {
+              handoffOut.value = res.activateUrl;
+              handoffOut.hidden = false;
+              await copyTextToClipboard(res.activateUrl);
+              toast('✅ 已复制！请切到 Safari 粘贴打开，然后点顶栏「🛂 签证」绑定 Face ID');
+            }
+          } catch (err) {
+            toast('生成失败：' + err.message);
+          } finally {
+            handoffBtn.disabled = false;
+          }
+        });
+        pkCard.append(handoffBtn, handoffOut);
+      } else {
+        pkDesc.textContent = '提示：苹果 iOS 限制微信内置浏览器调用 Face ID。如需在 Safari 刷脸免密登录，请让主人重新签发一条激活链接，直接粘贴到 Safari 浏览器打开后再绑定刷脸。';
+        pkCard.append(pkTitle, pkDesc);
+      }
+    } else {
+      pkDesc.textContent = '绑定后，浏览器书签或 iPhone 桌面图标只需存公开裸地址 /console（零泄露风险），随时刷脸 0.3 秒直进！';
+      const pkRow = document.createElement('div');
+      pkRow.className = 'row';
+      const pkLblInp = document.createElement('input');
+      pkLblInp.type = 'text';
+      pkLblInp.maxLength = 48;
+      pkLblInp.value = isFamilyMode ? ((lastState?.auth?.label || '我的') + ' Face ID') : '主人的 iPhone / Mac Face ID';
+      const pkBindBtn = document.createElement('button');
+      pkBindBtn.type = 'button';
+      pkBindBtn.className = 'btn btn-primary';
+      pkBindBtn.textContent = '绑定刷脸';
+      pkBindBtn.addEventListener('click', () => bindDevicePasskey(pkLblInp.value.trim()));
+      pkRow.append(pkLblInp, pkBindBtn);
+      pkCard.append(pkTitle, pkDesc, pkRow);
+    }
 
     const pks = lastState?.passkeys || [];
     if (pks.length > 0) {
@@ -2996,7 +3036,8 @@ function openVisaCenterSheet() {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'check-chip';
-        chip.textContent = (w.label || w.workerId) + ' (' + w.runtime + ')';
+        const rawLbl = w.label || w.workerId;
+        chip.textContent = rawLbl.toLowerCase().includes('(' + w.runtime.toLowerCase() + ')') ? rawLbl : rawLbl + ' (' + w.runtime + ')';
         chip.addEventListener('click', () => {
           if (selectedEngines.has(w.workerId)) {
             selectedEngines.delete(w.workerId);
