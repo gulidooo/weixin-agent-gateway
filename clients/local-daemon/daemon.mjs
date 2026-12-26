@@ -867,16 +867,21 @@ async function main() {
         case 'rpc':
           lastPongAt = Date.now();
           (async () => {
+            const rpcStarted = Date.now();
+            log('INFO', 'RPC received', { rpcId: frame.rpcId, method: frame.method });
             try {
               const data = await handleDaemonRpc(frame, { config, harness, capabilities });
               sendFrame({ type: 'rpc_result', rpcId: frame.rpcId, ok: true, data });
+              log('INFO', 'RPC completed', { rpcId: frame.rpcId, method: frame.method, ms: Date.now() - rpcStarted });
             } catch (err) {
+              const errMsg = redactSecrets(err instanceof Error ? err.message : String(err), [config.bridgeToken]).slice(0, 260);
               sendFrame({
                 type: 'rpc_result',
                 rpcId: frame.rpcId,
                 ok: false,
-                error: redactSecrets(err instanceof Error ? err.message : String(err), [config.bridgeToken]).slice(0, 260),
+                error: errMsg,
               });
+              log('WARN', 'RPC failed', { rpcId: frame.rpcId, method: frame.method, ms: Date.now() - rpcStarted, error: errMsg });
             }
           })();
           break;

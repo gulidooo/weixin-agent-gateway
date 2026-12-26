@@ -34,11 +34,15 @@ export function renderConsolePage(options: {
   stripKeyQuery?: boolean;
   bookmarkSetup?: boolean;
   manifestQueryKey?: string;
+  activationNotice?: string;
+  activationError?: string;
 }): Response {
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
   const authed = options.authenticated ? 'true' : 'false';
   const stripQuery = options.stripKeyQuery ? 'true' : 'false';
   const bookmarkSetup = options.bookmarkSetup ? 'true' : 'false';
+  const activationNoticeJson = JSON.stringify(options.activationNotice ?? '').replace(/</g, '\\u003c');
+  const activationErrorJson = JSON.stringify(options.activationError ?? '').replace(/</g, '\\u003c');
   const manifestHref = options.manifestQueryKey
     ? `/manifest.webmanifest?k=${encodeURIComponent(options.manifestQueryKey)}`
     : '/manifest.webmanifest';
@@ -206,6 +210,17 @@ textarea{resize:vertical;min-height:84px;line-height:1.55}
 .pe-chip:active{opacity:.72}
 .pe-box{min-height:170px;width:100%}
 .steer-bar{display:flex;gap:8px;width:100%}
+.passkey-btn{width:100%;padding:12px 16px;font-size:15px;margin-bottom:14px}
+.live-pill-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;border-radius:14px;background:var(--accent-soft);border:1px solid var(--accent);margin-bottom:14px;cursor:pointer}
+.live-pill-text{font-size:13px;font-weight:700;color:var(--accent);min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compare-inline{padding:12px;border-radius:13px;background:var(--bg);border:1px solid var(--border);margin-top:4px}
+.family-chat-list{display:flex;flex-direction:column;gap:11px;min-height:160px;max-height:54vh;overflow-y:auto;padding-bottom:6px}
+.guardrail-pill{padding:9px 12px;border-radius:12px;background:var(--ok-soft);border:1px solid var(--ok);font-size:12.5px;margin-bottom:12px;color:var(--text)}
+.visa-card{border:1px solid var(--border);border-radius:14px;padding:13px 14px;background:var(--bg);display:flex;flex-direction:column;gap:8px}
+.visa-card.paused{opacity:.68}
+.check-chips{display:flex;flex-wrap:wrap;gap:7px}
+.check-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--card);border-radius:999px;padding:5px 11px;font-size:12.5px;cursor:pointer}
+.check-chip.active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:700}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
 body.sheet-peek .toast{bottom:calc(98px + env(safe-area-inset-bottom))}
 .muted{color:var(--muted);font-size:12.5px}
@@ -300,19 +315,89 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
 <div class="wrap">
   <div id="authView" class="card auth-box" hidden>
     <h1 class="auth-title">Weixin Agent Gateway 控制台</h1>
-    <p>推荐在微信里发送 <strong>/console</strong> 直接点开免密登录（30 天有效）；或在此输入控制台口令 / 令牌解锁：</p>
+    <p>推荐使用 <strong>Face ID / Touch ID</strong> 刷脸登录（网址零密钥），或在微信里发 <strong>控制台</strong> / 输入一次性激活码解锁：</p>
+    <button type="button" class="btn btn-primary passkey-btn" id="passkeyLoginBtn" hidden>🔓 使用 Face ID / Touch ID 刷脸登录</button>
     <div class="row">
-      <input type="password" id="unlockInput" placeholder="输入口令或令牌" autocomplete="off">
+      <input type="password" id="unlockInput" placeholder="输入口令、令牌或一次性激活码" autocomplete="off">
       <button type="button" class="btn btn-primary" id="unlockBtn">解锁</button>
     </div>
     <p id="authErr" class="auth-err"></p>
   </div>
 
+  <!-- FAMILY ISOLATED VIEW (2 clean tabs: 对话工作台 | 我的会话; zero Owner data or WeChat pollution) -->
+  <div id="familyView" hidden>
+    <div class="head">
+      <h1><span class="dot on"></span><span id="familyHeaderTitle">家庭 AI 助手</span></h1>
+      <div class="head-btns">
+        <button type="button" class="btn" id="familyPasskeyBtn">🔐 Face ID</button>
+        <button type="button" class="btn" id="familyRefreshBtn">刷新</button>
+        <button type="button" class="btn" id="familyLogoutBtn">退出</button>
+      </div>
+    </div>
+    <div id="familyActivateBanner" class="bookmark-banner" hidden></div>
+    <div id="familyGuardrailBanner" class="guardrail-pill">🛡️ 独立私密空间：你的对话仅本人可见、不发主人微信，已自动开启敏感目录安全围栏。</div>
+    <div class="nav-sticky">
+      <div class="nav-l2" id="familyNav">
+        <button type="button" class="nav-l2-btn active" data-ftab="chat">💬 对话工作台</button>
+        <button type="button" class="nav-l2-btn" data-ftab="sessions">🗂️ 我的会话</button>
+      </div>
+    </div>
+
+    <section id="panel-family-chat" class="ftab-panel">
+      <div class="card">
+        <div class="card-title">
+          <span id="familySessTitle">默认对话</span>
+          <button type="button" class="btn btn-sm" id="familyQuickNewBtn">+ 新对话</button>
+        </div>
+        <div class="card-title"><span>⚡ 动态选择可用 AI 引擎</span><span class="muted" id="familyEngineHint"></span></div>
+        <div class="chips" id="familyRouteChips"></div>
+        <div class="sec-block">
+          <div class="family-chat-list" id="familyChatHost">
+            <div class="muted">在下方输入问题或选图，回答将直接显示在这里。</div>
+          </div>
+        </div>
+        <div class="sec-block form-stack">
+          <div class="row">
+            <input type="text" id="familyInput" maxlength="4000" placeholder="输入你的问题，或输入一句话点「✨ 增强」…">
+            <button type="button" class="btn btn-primary" id="familySendBtn">发送</button>
+          </div>
+          <div class="pipe-ops">
+            <input type="file" id="familyFileInput" class="file-input-hidden" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.docx">
+            <button type="button" class="btn btn-sm" id="familyPickFileBtn">📎 选图/文件</button>
+            <button type="button" class="btn btn-sm btn-primary" id="familyEnhanceBtn">✨ 增强提示词</button>
+          </div>
+          <div id="familyFilesChips" class="att-chips" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-family-sessions" class="ftab-panel" hidden>
+      <div class="card">
+        <div class="card-title"><span>🗂️ 我的历史会话（完全隔离）</span><span class="muted" id="familySessCount"></span></div>
+        <div class="row sess-create-bar">
+          <input type="text" id="familyNewSessInput" maxlength="48" placeholder="新对话名称（可留空）">
+          <button type="button" class="btn btn-primary" id="familyNewSessBtn">+ 新建</button>
+        </div>
+        <div class="sess-list" id="familySessList"></div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>🔍 搜索我的记录</span></div>
+        <div class="row search-bar">
+          <input type="text" id="familySearchInput" maxlength="80" placeholder="输入关键词搜索自己的历史对话…">
+          <button type="button" class="btn btn-primary" id="familySearchBtn">搜索</button>
+        </div>
+        <div class="search-results" id="familySearchHost"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- OWNER FULL CONSOLE (Reorganized 4-Tab IA: 工作台 | 会话 | 节点 | 系统) -->
   <div id="appView" hidden>
     <div class="head">
       <h1><span class="dot" id="connDot"></span>网关实时控制台</h1>
       <div class="head-btns">
-        <button type="button" class="btn" id="bookmarkOpenBtn">📱 书签</button>
+        <button type="button" class="btn btn-primary" id="visaCenterBtn">🛂 签证</button>
+        <span class="badge warn" id="restrictedRoleBadge" hidden>受限会话</span>
         <button type="button" class="btn" id="liveToggleBtn">实时: 开</button>
         <button type="button" class="btn" id="refreshBtn">刷新</button>
         <button type="button" class="btn" id="logoutBtn">退出</button>
@@ -322,8 +407,8 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     <div id="bookmarkSetupBanner" class="bookmark-banner" hidden>
       <div class="banner-row">
         <div>
-          <strong>📌 365 天免密书签已就绪！</strong>
-          <div class="muted">现在直接点浏览器底部/右上角的「保存书签」或「添加到主屏幕」，之后点桌面图标即可免密直进，不用再回微信输指令。</div>
+          <strong id="bookmarkBannerTitle">✅ 签证已激活！</strong>
+          <div class="muted" id="bookmarkBannerDesc">当前地址已清理为纯净 /console，可放心保存书签或「添加到主屏幕」，并建议在「🛂 签证」里绑定 Face ID。</div>
         </div>
         <button type="button" class="btn btn-sm" id="dismissBookmarkBannerBtn">知道了</button>
       </div>
@@ -331,10 +416,10 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
 
     <div class="nav-sticky">
       <div class="nav-l1" id="navL1">
-        <button type="button" class="nav-l1-btn active" data-tab="monitor"><span>监控</span><span class="nav-pill" id="badgeMonitor" hidden>0</span></button>
-        <button type="button" class="nav-l1-btn" data-tab="nodes"><span>节点</span><span class="nav-pill" id="badgeNodes" hidden>0</span></button>
-        <button type="button" class="nav-l1-btn" data-tab="policy"><span>策略</span></button>
+        <button type="button" class="nav-l1-btn active" data-tab="work"><span>工作台</span><span class="nav-pill" id="badgeWork" hidden>0</span></button>
         <button type="button" class="nav-l1-btn" data-tab="sessions"><span>会话</span><span class="nav-pill" id="badgeSessions" hidden>0</span></button>
+        <button type="button" class="nav-l1-btn" data-tab="nodes"><span>节点</span><span class="nav-pill" id="badgeNodes" hidden>0</span></button>
+        <button type="button" class="nav-l1-btn" data-tab="system"><span>系统</span><span class="nav-pill" id="badgeMonitor" hidden>0</span></button>
       </div>
       <div class="nav-l2" id="navL2"></div>
     </div>
@@ -342,49 +427,55 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     <div id="approvalsHost"></div>
     <div id="errorHost"></div>
 
-    <!-- TAB 1: 监控 -->
-    <section id="panel-monitor-queue" class="tab-panel">
-      <div class="card">
-        <div class="card-title">
-          <span>📡 网关实时进度与人工干预</span>
-          <span class="muted" id="pollHint">等待数据…</span>
+    <!-- TAB 1: 工作台（派发与宏 | 定时任务） -->
+    <section id="panel-work-compose" class="tab-panel">
+      <div id="workLivePill" class="live-pill-bar" hidden>
+        <span class="live-pill-text" id="workLivePillText">⚡ 本地任务执行中…</span>
+        <span class="badge info">📺 看直播</span>
+      </div>
+
+      <div id="stagedBox" class="banner banner-task" hidden>
+        <div class="banner-row banner-head">
+          <strong id="stagedTitle">📎 暂存附件篮</strong>
+          <span class="muted" id="stagedMeta"></span>
         </div>
-        <div class="metrics" id="metricsHost"></div>
-        <div id="outboxOpsRow" class="pipe-ops outbox-ops" hidden>
-          <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 立即重试投递队列</button>
-          <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">🗑 清空待投递队列</button>
+        <div id="stagedList" class="staged-list"></div>
+        <div class="row staged-input-row">
+          <input type="text" id="stagedInput" maxlength="2000" placeholder="输入处理指令（留空则直接分析）…">
         </div>
-        <div id="stagedBox" class="banner banner-task" hidden>
-          <div class="banner-row banner-head">
-            <strong id="stagedTitle">📎 暂存附件篮</strong>
-            <span class="muted" id="stagedMeta"></span>
-          </div>
-          <div id="stagedList" class="staged-list"></div>
-          <div class="row staged-input-row">
-            <input type="text" id="stagedInput" maxlength="2000" placeholder="输入处理指令（留空则直接分析）…">
-          </div>
-          <div class="pipe-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="flushStagedBtn">▶ 打包发给当前 Agent</button>
-            <button type="button" class="btn btn-sm btn-danger" id="clearStagedBtn">🗑 清空暂存</button>
-          </div>
+        <div class="pipe-ops">
+          <button type="button" class="btn btn-sm btn-primary" id="flushStagedBtn">▶ 打包发给当前 Agent</button>
+          <button type="button" class="btn btn-sm btn-danger" id="clearStagedBtn">🗑 清空暂存</button>
         </div>
-        <div class="pipe-list" id="pipelineHost"></div>
       </div>
 
       <div class="card">
-        <div class="card-title"><span>⚡ 快捷派发任务（支持多图/文件原子同发 & ✨ 提示词增强）</span><span class="muted" id="routeHint"></span></div>
+        <div class="card-title"><span>⚡ 快捷派发任务（支持多图原子同发 · ✨ 增强 · 🔀 多模型对照）</span><span class="muted" id="routeHint"></span></div>
         <div class="form-stack">
           <div class="row">
-            <input type="text" id="dispatchInput" maxlength="4000" placeholder="直接在这里给当前 Agent 发任务，或输入一句话点「✨ 增强」…">
+            <input type="text" id="dispatchInput" maxlength="4000" placeholder="直接发任务，或输入一句话点「✨ 增强」…">
             <button type="button" class="btn btn-primary" id="dispatchBtn">发送</button>
           </div>
           <div class="pipe-ops">
             <input type="file" id="dispatchFileInput" class="file-input-hidden" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.zip">
             <button type="button" class="btn btn-sm" id="dispatchPickFileBtn">📎 选图/文件</button>
             <button type="button" class="btn btn-sm btn-primary" id="openPromptEnhanceBtn">✨ 增强提示词</button>
-            <button type="button" class="btn btn-sm" id="quickOpenPkBtn">⚔️ 双引擎 PK</button>
+            <button type="button" class="btn btn-sm" id="toggleCompareModeBtn">🔀 多模型对照</button>
           </div>
           <div id="dispatchFilesChips" class="att-chips" hidden></div>
+          <div id="inlineCompareBox" class="compare-inline form-stack" hidden>
+            <div class="card-title"><span>🔀 多模型并行对照（同题双路并发，在抽屉里左右切换评审）</span><span class="muted" id="pkCountHint"></span></div>
+            <div class="form-row">
+              <select id="pkTargetA"></select>
+              <span class="muted">对照</span>
+              <select id="pkTargetB"></select>
+            </div>
+            <div class="pipe-ops">
+              <button type="button" class="btn btn-sm btn-primary" id="startPkBtn">▶ 发起多模型对照</button>
+              <button type="button" class="btn btn-sm" id="togglePkHistBtn">历史对照记录</button>
+            </div>
+            <div class="pipe-list" id="pkHistoryHost" hidden></div>
+          </div>
         </div>
       </div>
 
@@ -412,121 +503,7 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       </div>
     </section>
 
-    <section id="panel-monitor-pk" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title">
-          <span>⚔️ 双引擎并行 PK（同题并发 · 抽屉对照评审）</span>
-          <span class="muted" id="pkStatusHint">选两个在线本地节点同时作答</span>
-        </div>
-        <div class="form-stack">
-          <div class="form-row">
-            <select id="pkTargetA"></select>
-            <span class="muted">VS</span>
-            <select id="pkTargetB"></select>
-          </div>
-          <textarea id="pkPromptInput" maxlength="6000" placeholder="输入想让两个引擎同时作答并对比的问题…"></textarea>
-          <div class="pipe-ops">
-            <button type="button" class="btn btn-primary" id="startPkBtn">⚔️ 开始并行 PK</button>
-          </div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title"><span>🏆 最近 PK 历史</span><span class="muted" id="pkCountHint"></span></div>
-        <div class="pipe-list" id="pkHistoryHost"></div>
-      </div>
-    </section>
-
-    <section id="panel-monitor-events" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title">
-          <span>🧾 网关实时事件流</span>
-          <span class="muted" id="eventsCountHint"></span>
-        </div>
-        <div class="ev-list" id="eventsHost"></div>
-      </div>
-    </section>
-
-    <!-- TAB 2: 节点 -->
-    <section id="panel-nodes-routes" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title"><span>🧭 路由切换与在线节点健康</span><span class="muted" id="workerCount"></span></div>
-        <div class="chips" id="routeChips"></div>
-        <div class="node-list" id="nodeHealthList"></div>
-      </div>
-      <div class="card">
-        <div class="card-title"><span>📊 近 7 天节点效能与耗时统计</span><span class="muted" id="teleSummaryHint"></span></div>
-        <div class="tele-grid" id="teleKpisHost"></div>
-        <div class="pipe-list" id="teleNodesHost"></div>
-      </div>
-    </section>
-
-    <section id="panel-nodes-engine" class="tab-panel" hidden>
-      <div class="card" id="localConfigCard">
-        <div id="cloudAgentHint" class="muted cloud-hint" hidden></div>
-        <div id="modelSection">
-          <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
-          <div class="chips" id="modelChips"></div>
-        </div>
-        <div id="effortSection" class="sec-block" hidden>
-          <div class="card-title"><span id="effortCardTitle">推理强度（Effort / Thinking）</span></div>
-          <div class="chips" id="effortChips"></div>
-        </div>
-        <div id="wsSection" class="sec-block">
-          <div class="card-title"><span>本地工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>展开全部</button></div>
-          <div class="chips" id="wsChips"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="panel-nodes-files" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title">
-          <span>📁 远程 Mac 工作区文件 & Git 浏览器（0 Token 直连）</span>
-          <button type="button" class="btn btn-sm" id="wsBrowseRefreshBtn">刷新</button>
-        </div>
-        <div class="form-stack">
-          <div class="form-row">
-            <select id="wsBrowseWorkerSel"></select>
-            <select id="wsBrowseWsSel"></select>
-          </div>
-          <div class="pipe-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="wsModeFilesBtn">📁 目录文件</button>
-            <button type="button" class="btn btn-sm" id="wsModeGitBtn">🌿 Git 状态</button>
-          </div>
-          <div id="wsBrowseCrumb" class="ws-crumb"></div>
-          <div id="wsBrowseHost" class="pipe-list">
-            <div class="muted">选择一个在线 Mac 节点与工作区即可浏览文件或 Git 改动。</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 3: 策略 -->
-    <section id="panel-policy-staging" class="tab-panel" hidden>
-      <div class="card" id="gwPolicyCard">
-        <div class="card-title">
-          <span>⚙️ 附件暂存与消息防抖策略</span>
-          <span class="muted" id="gwPolicySummary"></span>
-        </div>
-        <div>
-          <div class="card-title"><span>纯图片/文件暂存模式（解决微信不能图文同发）</span></div>
-          <div class="chips-grid-3" id="stagingModeChips"></div>
-        </div>
-        <div class="sec-block">
-          <div class="card-title"><span>消息合并防抖窗口（连发消息 / 大图上传等待合并）</span></div>
-          <div class="chips-grid-2" id="debounceChips"></div>
-        </div>
-        <div id="stageTtlSection" class="sec-block">
-          <div class="card-title"><span>暂存篮有效期</span></div>
-          <div class="chips-grid-3" id="stageTtlChips"></div>
-        </div>
-        <div class="sec-block">
-          <div class="summary-box" id="gwPolicyExplain"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="panel-policy-jobs" class="tab-panel" hidden>
+    <section id="panel-work-jobs" class="tab-panel" hidden>
       <div class="card">
         <div class="card-title">
           <span>⏰ 定时任务中心（原生 DO Alarm · 北京时间 UTC+8）</span>
@@ -563,30 +540,7 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       </div>
     </section>
 
-    <section id="panel-policy-display" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title"><span>📖 微信回复显示模式</span></div>
-        <div class="chips-grid-3" id="viewChips"></div>
-        <div class="sec-block">
-          <div class="card-title"><span>🛠️ 队列与暂存快捷维护</span></div>
-          <div class="pipe-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="policyFlushOutboxBtn">↻ 重试待投递队列</button>
-            <button type="button" class="btn btn-sm btn-danger" id="policyClearOutboxBtn">🗑 清空待投递队列</button>
-            <button type="button" class="btn btn-sm btn-warn" id="policyClearStagedBtn">🧹 清空暂存附件篮</button>
-          </div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title">
-          <span>📱 浏览器免密书签 & 桌面 App（PWA）</span>
-          <button type="button" class="btn btn-sm btn-primary" id="policyOpenBookmarkBtn">+ 生成 365 天书签</button>
-        </div>
-        <div class="muted">在微信发「控制台」或「面板」即可免斜杠直开；生成 365 天书签链接后在 Safari 保存书签或「添加到主屏幕」，即可像原生 App 一样免密直进。</div>
-        <div class="pipe-list sec-block" id="bookmarksListHost"></div>
-      </div>
-    </section>
-
-    <!-- TAB 4: 会话（仅 2 个并列二级页：全部会话 | 全局检索；对话详情以底部抽屉弹出） -->
+    <!-- TAB 2: 会话（全部会话 | 全局检索；对话详情以三段式底部抽屉弹出） -->
     <section id="panel-sessions-list" class="tab-panel" hidden>
       <div class="card">
         <div class="card-title">
@@ -626,6 +580,131 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
         </div>
         <div class="search-results" id="searchResults">
           <div class="muted">输入关键词后点搜索，命中结果会以底部抽屉打开对应会话并精准定位那一轮。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 节点（路由与引擎合一 | 远程文件与 Git） -->
+    <section id="panel-nodes-main" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title"><span>🧭 路由切换与在线节点</span><span class="muted" id="workerCount"></span></div>
+        <div class="chips" id="routeChips"></div>
+        <div id="localConfigCard" class="sec-block">
+          <div id="cloudAgentHint" class="muted cloud-hint" hidden></div>
+          <div id="modelSection">
+            <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
+            <div class="chips" id="modelChips"></div>
+          </div>
+          <div id="effortSection" class="sec-block" hidden>
+            <div class="card-title"><span id="effortCardTitle">推理强度（Effort / Thinking）</span></div>
+            <div class="chips" id="effortChips"></div>
+          </div>
+          <div id="wsSection" class="sec-block">
+            <div class="card-title"><span>本地工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>展开全部</button></div>
+            <div class="chips" id="wsChips"></div>
+          </div>
+        </div>
+        <div class="sec-block">
+          <div class="card-title"><span>🖥️ 在线节点健康与维护</span></div>
+          <div class="node-list" id="nodeHealthList"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-nodes-files" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title">
+          <span>📁 远程 Mac 工作区文件 & Git 浏览器（0 Token 直连）</span>
+          <button type="button" class="btn btn-sm" id="wsBrowseRefreshBtn">刷新</button>
+        </div>
+        <div class="form-stack">
+          <div class="form-row">
+            <select id="wsBrowseWorkerSel"></select>
+            <select id="wsBrowseWsSel"></select>
+          </div>
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="wsModeFilesBtn">📁 目录文件</button>
+            <button type="button" class="btn btn-sm" id="wsModeGitBtn">🌿 Git 状态</button>
+          </div>
+          <div id="wsBrowseCrumb" class="ws-crumb"></div>
+          <div id="wsBrowseHost" class="pipe-list">
+            <div class="muted">选择一个在线 Mac 节点与工作区即可浏览文件或 Git 改动。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: 系统（实时监控 | 效能与日志 | 策略与签证） -->
+    <section id="panel-system-monitor" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title">
+          <span>📡 网关实时进度与人工干预</span>
+          <span class="muted" id="pollHint">等待数据…</span>
+        </div>
+        <div class="metrics" id="metricsHost"></div>
+        <div id="outboxOpsRow" class="pipe-ops outbox-ops" hidden>
+          <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 立即重试投递队列</button>
+          <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">🗑 清空待投递队列</button>
+        </div>
+        <div class="pipe-list" id="pipelineHost"></div>
+      </div>
+    </section>
+
+    <section id="panel-system-logs" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title"><span>📊 近 7 天节点效能与耗时统计</span><span class="muted" id="teleSummaryHint"></span></div>
+        <div class="tele-grid" id="teleKpisHost"></div>
+        <div class="pipe-list" id="teleNodesHost"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">
+          <span>🧾 网关实时事件流</span>
+          <span class="muted" id="eventsCountHint"></span>
+        </div>
+        <div class="ev-list" id="eventsHost"></div>
+      </div>
+    </section>
+
+    <section id="panel-system-policy" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title">
+          <span>🛂 多租户签证 & Face ID 安全中心</span>
+          <button type="button" class="btn btn-sm btn-primary" id="policyOpenVisaBtn">+ 签发签证 / 绑定 Face ID</button>
+        </div>
+        <div class="muted" id="visaSummaryHint">支持为自己签发「一次性 Safari 接力 + Face ID 刷脸」，以及为家人签发「独立隔离空间 + 敏感目录围栏」受限签证。</div>
+        <div class="pipe-list sec-block" id="visasListHost"></div>
+        <div class="pipe-list sec-block" id="bookmarksListHost"></div>
+      </div>
+      <div class="card" id="gwPolicyCard">
+        <div class="card-title">
+          <span>⚙️ 附件暂存与消息防抖策略</span>
+          <span class="muted" id="gwPolicySummary"></span>
+        </div>
+        <div>
+          <div class="card-title"><span>纯图片/文件暂存模式（解决微信不能图文同发）</span></div>
+          <div class="chips-grid-3" id="stagingModeChips"></div>
+        </div>
+        <div class="sec-block">
+          <div class="card-title"><span>消息合并防抖窗口（连发消息 / 大图上传等待合并）</span></div>
+          <div class="chips-grid-2" id="debounceChips"></div>
+        </div>
+        <div id="stageTtlSection" class="sec-block">
+          <div class="card-title"><span>暂存篮有效期</span></div>
+          <div class="chips-grid-3" id="stageTtlChips"></div>
+        </div>
+        <div class="sec-block">
+          <div class="summary-box" id="gwPolicyExplain"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>📖 微信回复显示模式与队列维护</span></div>
+        <div class="chips-grid-3" id="viewChips"></div>
+        <div class="sec-block">
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="policyFlushOutboxBtn">↻ 重试待投递队列</button>
+            <button type="button" class="btn btn-sm btn-danger" id="policyClearOutboxBtn">🗑 清空待投递队列</button>
+            <button type="button" class="btn btn-sm btn-warn" id="policyClearStagedBtn">🧹 清空暂存附件篮</button>
+          </div>
         </div>
       </div>
     </section>
@@ -729,47 +808,59 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
 let isAuthed = ${authed};
 const shouldStripQuery = ${stripQuery};
 const isBookmarkSetup = ${bookmarkSetup};
+const activationNotice = ${activationNoticeJson};
+const activationError = ${activationErrorJson};
 if (shouldStripQuery && window.history && window.history.replaceState) {
   window.history.replaceState(null, '', '/console');
 }
-if (isBookmarkSetup) {
+if (activationNotice) {
+  const bBanner = document.getElementById('bookmarkSetupBanner');
+  if (bBanner) {
+    document.getElementById('bookmarkBannerTitle').textContent = '✅ 签证已激活（原激活链接已自动焚毁）';
+    document.getElementById('bookmarkBannerDesc').textContent = activationNotice;
+    bBanner.hidden = false;
+  }
+} else if (isBookmarkSetup) {
   const bBanner = document.getElementById('bookmarkSetupBanner');
   if (bBanner) bBanner.hidden = false;
 }
+if (activationError) {
+  const errEl = document.getElementById('authErr');
+  if (errEl) errEl.textContent = activationError;
+}
 
 const NAV_SCHEMA = {
-  monitor: [
-    { id: 'queue', label: '实时队列', panel: 'panel-monitor-queue' },
-    { id: 'pk', label: '双引擎 PK', panel: 'panel-monitor-pk' },
-    { id: 'events', label: '事件流', panel: 'panel-monitor-events' },
-  ],
-  nodes: [
-    { id: 'routes', label: '路由与节点', panel: 'panel-nodes-routes' },
-    { id: 'engine', label: '引擎配置', panel: 'panel-nodes-engine' },
-    { id: 'files', label: '文件与 Git', panel: 'panel-nodes-files' },
-  ],
-  policy: [
-    { id: 'staging', label: '暂存与防抖', panel: 'panel-policy-staging' },
-    { id: 'jobs', label: '定时任务', panel: 'panel-policy-jobs' },
-    { id: 'display', label: '显示与书签', panel: 'panel-policy-display' },
+  work: [
+    { id: 'compose', label: '派发与宏', panel: 'panel-work-compose' },
+    { id: 'jobs', label: '定时任务', panel: 'panel-work-jobs' },
   ],
   sessions: [
     { id: 'list', label: '全部会话', panel: 'panel-sessions-list' },
     { id: 'search', label: '全局检索', panel: 'panel-sessions-search' },
   ],
+  nodes: [
+    { id: 'main', label: '路由与引擎', panel: 'panel-nodes-main' },
+    { id: 'files', label: '文件与 Git', panel: 'panel-nodes-files' },
+  ],
+  system: [
+    { id: 'monitor', label: '实时监控', panel: 'panel-system-monitor' },
+    { id: 'logs', label: '效能与日志', panel: 'panel-system-logs' },
+    { id: 'policy', label: '策略与签证', panel: 'panel-system-policy' },
+  ],
 };
 
-let activeTab = 'monitor';
-let activeSub = { monitor: 'queue', nodes: 'routes', policy: 'staging', sessions: 'list' };
+let activeTab = 'work';
+let activeSub = { work: 'compose', sessions: 'list', nodes: 'main', system: 'monitor' };
 try {
-  const savedTab = sessionStorage.getItem('wx_console_tab');
+  const savedTab = sessionStorage.getItem('wx_console_tab_v2');
   if (savedTab && NAV_SCHEMA[savedTab]) activeTab = savedTab;
-  const savedSub = JSON.parse(sessionStorage.getItem('wx_console_sub') || '{}');
+  const savedSub = JSON.parse(sessionStorage.getItem('wx_console_sub_v2') || '{}');
   if (savedSub && typeof savedSub === 'object') activeSub = { ...activeSub, ...savedSub };
 } catch {}
 
 const authView = document.getElementById('authView');
 const appView = document.getElementById('appView');
+const familyView = document.getElementById('familyView');
 const authErr = document.getElementById('authErr');
 const unlockInput = document.getElementById('unlockInput');
 const unlockBtn = document.getElementById('unlockBtn');
@@ -866,7 +957,7 @@ function renderNav() {
     b.textContent = sub.label;
     b.addEventListener('click', () => {
       activeSub[activeTab] = sub.id;
-      try { sessionStorage.setItem('wx_console_sub', JSON.stringify(activeSub)); } catch {}
+      try { sessionStorage.setItem('wx_console_sub_v2', JSON.stringify(activeSub)); } catch {}
       renderNav();
     });
     navL2.appendChild(b);
@@ -886,7 +977,7 @@ for (const btn of document.querySelectorAll('#navL1 .nav-l1-btn')) {
     const tab = btn.dataset.tab;
     if (!tab || !NAV_SCHEMA[tab]) return;
     activeTab = tab;
-    try { sessionStorage.setItem('wx_console_tab', activeTab); } catch {}
+    try { sessionStorage.setItem('wx_console_tab_v2', activeTab); } catch {}
     renderNav();
   });
 }
@@ -1188,8 +1279,8 @@ function renderSessionDetail() {
             inp.focus();
           }
           setSheetDetent('peek');
-          activeTab = 'monitor';
-          activeSub.monitor = 'queue';
+          activeTab = 'work';
+          activeSub.work = 'compose';
           renderNav();
           toast('已填入快捷派发框，补充问题即可发送');
         });
@@ -1689,10 +1780,20 @@ function syncPolling(busy) {
   pollTimer = setInterval(() => { loadState(true).catch(() => {}); }, desired);
 }
 
+let isFamilyMode = false;
+
 function renderAuthGate() {
-  if (!isAuthed) stopPolling();
-  authView.hidden = isAuthed;
-  appView.hidden = !isAuthed;
+  if (!isAuthed) {
+    stopPolling();
+    authView.hidden = false;
+    appView.hidden = true;
+    familyView.hidden = true;
+    checkPasskeyAvailability();
+    return;
+  }
+  authView.hidden = true;
+  appView.hidden = isFamilyMode;
+  familyView.hidden = !isFamilyMode;
 }
 
 function renderPipeline(s) {
@@ -1702,10 +1803,31 @@ function renderPipeline(s) {
 
   // 1st-level tab badges
   const monBadge = document.getElementById('badgeMonitor');
-  const monCount = (p.inFlight || []).length + (p.outbox || []).length + (p.pendingMessages || []).length + stagedList.length;
+  const monCount = (p.inFlight || []).length + (p.outbox || []).length + (p.pendingMessages || []).length;
   monBadge.hidden = monCount === 0;
   monBadge.textContent = String(monCount);
   monBadge.className = 'nav-pill' + ((p.outbox || []).length > 0 || (p.pendingMessages || []).length > 0 ? ' warn' : '');
+
+  const workBadge = document.getElementById('badgeWork');
+  if (workBadge) {
+    const wCount = stagedList.length + (p.inFlight || []).length;
+    workBadge.hidden = wCount === 0;
+    workBadge.textContent = String(wCount);
+  }
+
+  // Compact live-task pill at the top of 工作台 so running tasks are visible without switching tabs
+  const livePill = document.getElementById('workLivePill');
+  const firstInf = (p.inFlight || [])[0];
+  if (livePill) {
+    if (firstInf) {
+      livePill.hidden = false;
+      document.getElementById('workLivePillText').textContent =
+        '⚡ ' + firstInf.workerId + ' 执行中（' + fmtAge(firstInf.ageMs) + '）：' + (firstInf.currentStep || firstInf.preview || '处理中');
+      livePill.onclick = () => openLiveStreamSheet(firstInf.messageId);
+    } else {
+      livePill.hidden = true;
+    }
+  }
 
   const nodeBadge = document.getElementById('badgeNodes');
   nodeBadge.hidden = (s.workers || []).length === 0;
@@ -1975,6 +2097,21 @@ function renderPipeline(s) {
 
 function renderState(s) {
   lastState = s;
+  if (s && s.auth && s.auth.isFamily) {
+    isFamilyMode = true;
+    renderAuthGate();
+    renderFamilyState(s);
+    return;
+  }
+  isFamilyMode = false;
+  renderAuthGate();
+  const isMaster = s?.auth?.isMaster !== false;
+  const visaBtn = document.getElementById('visaCenterBtn');
+  const restrBadge = document.getElementById('restrictedRoleBadge');
+  const policyVisaBtn = document.getElementById('policyOpenVisaBtn');
+  if (visaBtn) visaBtn.hidden = !isMaster;
+  if (restrBadge) restrBadge.hidden = isMaster;
+  if (policyVisaBtn) policyVisaBtn.hidden = !isMaster;
   const dot = document.getElementById('connDot');
   dot.className = 'dot' + (s.connected ? ' on' : '');
 
@@ -2317,14 +2454,288 @@ function renderState(s) {
     sessList.appendChild(row);
   }
 
-  // Render all 5-phase extended panels cleanly on state sync
+  // Render all extended panels cleanly on state sync
   renderMacrosPanel(s);
   renderPkPanel(s);
   renderTelemetryPanel(s);
   renderScheduledJobsPanel(s);
+  renderVisasPanel(s);
   renderBookmarksPanel(s);
   syncWsBrowserSelectors(s);
   if (activeLiveTaskMsgId) refreshActiveLiveStreamView(s);
+}
+
+// ===== Hibernation-safe Async Job Poller (Zero HTTP Timeout for Prompt Enhancer, Multi-Compare & Family Chat) =====
+async function startAndPollJob(body, onTick) {
+  const started = await api('/api/console/job', body);
+  if (started.status === 'done') return started.result || {};
+  if (started.status === 'error') throw new Error(started.error || '执行失败');
+  const jobId = started.jobId;
+  if (!jobId) throw new Error('未获取到异步任务 ID');
+  const deadline = Date.now() + 170000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1200));
+    if (onTick) onTick(started.engine || '');
+    const polled = await api('/api/console/job?id=' + encodeURIComponent(jobId));
+    if (polled.status === 'done') return polled.result || {};
+    if (polled.status === 'error') throw new Error(polled.error || '执行失败');
+  }
+  throw new Error('等待超时，请稍后重试');
+}
+
+// ===== WebAuthn Passkey (Face ID / Touch ID) Helpers =====
+function b64uToBuf(b64u) {
+  const norm = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+function bufToB64u(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+}
+
+async function checkPasskeyAvailability() {
+  const btn = document.getElementById('passkeyLoginBtn');
+  if (!btn || !window.PublicKeyCredential) return;
+  try {
+    const res = await fetch('/api/console/passkey/auth-options', { method: 'POST', credentials: 'same-origin' });
+    const data = await res.json();
+    btn.hidden = !data.available;
+  } catch {
+    btn.hidden = true;
+  }
+}
+
+async function performPasskeyLogin() {
+  if (!window.PublicKeyCredential) { toast('当前浏览器不支持 Face ID / Passkey'); return; }
+  authErr.textContent = '';
+  try {
+    const optRes = await fetch('/api/console/passkey/auth-options', { method: 'POST', credentials: 'same-origin' });
+    const opts = await optRes.json();
+    if (!opts.available || !opts.challenge) { authErr.textContent = '尚未绑定任何 Face ID / Passkey'; return; }
+    const cred = await navigator.credentials.get({
+      publicKey: {
+        challenge: b64uToBuf(opts.challenge),
+        rpId: opts.rpId,
+        timeout: opts.timeout || 60000,
+        userVerification: 'preferred',
+        allowCredentials: (opts.allowCredentials || []).map((c) => ({ type: 'public-key', id: b64uToBuf(c.id) })),
+      },
+    });
+    if (!cred) throw new Error('已取消认证');
+    const verRes = await fetch('/api/console/passkey/auth-verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        challenge: opts.challenge,
+        credentialId: bufToB64u(cred.rawId),
+        authenticatorData: bufToB64u(cred.response.authenticatorData),
+        clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+        signature: bufToB64u(cred.response.signature),
+      }),
+    });
+    const ver = await verRes.json();
+    if (!verRes.ok || !ver.ok) throw new Error(ver.error || '刷脸验证失败');
+    isAuthed = true;
+    await loadState();
+    toast('🔓 刷脸登录成功：' + (ver.label || '欢迎回来'));
+  } catch (err) {
+    authErr.textContent = 'Face ID 登录失败：' + (err.message || String(err));
+  }
+}
+
+async function bindDevicePasskey(customLabel) {
+  if (!window.PublicKeyCredential) { toast('请在 Safari / Chrome 等支持 Passkey 的浏览器中绑定'); return; }
+  try {
+    const opts = await api('/api/console/passkey/register-options', { label: customLabel || '' });
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: b64uToBuf(opts.challenge),
+        rp: opts.rp,
+        user: {
+          id: new TextEncoder().encode(opts.user.id),
+          name: opts.user.name,
+          displayName: opts.user.displayName,
+        },
+        pubKeyCredParams: opts.pubKeyCredParams,
+        timeout: opts.timeout || 60000,
+        attestation: 'none',
+        authenticatorSelection: opts.authenticatorSelection,
+        excludeCredentials: (opts.excludeCredentials || []).map((c) => ({ type: 'public-key', id: b64uToBuf(c.id) })),
+      },
+    });
+    if (!cred) throw new Error('已取消绑定');
+    let spki = '';
+    if (cred.response && typeof cred.response.getPublicKey === 'function') {
+      const pk = cred.response.getPublicKey();
+      if (pk) spki = bufToB64u(pk);
+    }
+    const ver = await api('/api/console/passkey/register-verify', {
+      challenge: opts.challenge,
+      attestationObject: bufToB64u(cred.response.attestationObject),
+      clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+      publicKeySpki: spki,
+      label: customLabel || opts.user.name,
+    });
+    if (ver.ok) {
+      toast('✅ Face ID / Touch ID 已绑定！之后存纯净 /console 书签即可刷脸直进');
+      await loadState(true);
+    }
+  } catch (err) {
+    toast('绑定 Face ID 失败：' + (err.message || String(err)));
+  }
+}
+
+// ===== Family Isolated 2-Tab View Controller =====
+let familyPendingFiles = [];
+let familyActiveTab = 'chat';
+
+function renderFamilyPendingFiles() {
+  const host = document.getElementById('familyFilesChips');
+  if (!host) return;
+  clearEl(host);
+  host.hidden = familyPendingFiles.length === 0;
+  for (let i = 0; i < familyPendingFiles.length; i++) {
+    const f = familyPendingFiles[i];
+    const chip = document.createElement('span');
+    chip.className = 'att-chip';
+    chip.textContent = (f.mimeType.startsWith('image/') ? '🖼️ ' : '📄 ') + f.name;
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'att-chip-del';
+    del.textContent = '×';
+    del.addEventListener('click', () => { familyPendingFiles.splice(i, 1); renderFamilyPendingFiles(); });
+    chip.appendChild(del);
+    host.appendChild(chip);
+  }
+}
+
+function switchFamilyTab(tab) {
+  familyActiveTab = tab === 'sessions' ? 'sessions' : 'chat';
+  for (const b of document.querySelectorAll('#familyNav .nav-l2-btn')) {
+    b.classList.toggle('active', b.dataset.ftab === familyActiveTab);
+  }
+  document.getElementById('panel-family-chat').hidden = familyActiveTab !== 'chat';
+  document.getElementById('panel-family-sessions').hidden = familyActiveTab !== 'sessions';
+}
+
+function renderFamilyState(s) {
+  const auth = s.auth || {};
+  const gr = auth.guardrails || {};
+  document.getElementById('familyHeaderTitle').textContent = '家庭 AI 助手 · ' + (auth.label || '成员');
+  if (activationNotice) {
+    const fb = document.getElementById('familyActivateBanner');
+    if (fb) { fb.textContent = activationNotice; fb.hidden = false; }
+  }
+  const blockedTxt = (gr.blockedPaths || []).length > 0 ? ' · 已屏蔽敏感目录（' + gr.blockedPaths.slice(0, 3).join(' / ') + ' 等）' : '';
+  document.getElementById('familyGuardrailBanner').textContent = '🛡️ 独立私密空间：对话仅本人可见，不推送主人微信' + blockedTxt;
+
+  document.getElementById('familyPickFileBtn').hidden = gr.allowMediaUpload === false;
+  document.getElementById('familyEnhanceBtn').hidden = gr.allowPromptEnhance === false;
+
+  // Dynamic engine selector chips (unconstrained across allowed online engines)
+  const rHost = document.getElementById('familyRouteChips');
+  clearEl(rHost);
+  const routes = s.routes || [];
+  document.getElementById('familyEngineHint').textContent = routes.length ? '在线 ' + routes.length + ' 个引擎可随时切换' : '当前暂无在线引擎';
+  for (const rt of routes) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (rt.active ? ' active' : '');
+    b.textContent = rt.label;
+    if (rt.sub) { const sm = document.createElement('small'); sm.textContent = rt.sub; b.appendChild(sm); }
+    b.addEventListener('click', () => runAction('family_route', { target: rt.id }));
+    rHost.appendChild(b);
+  }
+
+  // Active isolated chat transcript
+  const sess = s.activeSession || { id: '', name: '默认对话' };
+  document.getElementById('familySessTitle').textContent = '💬 ' + sess.name;
+  const chatHost = document.getElementById('familyChatHost');
+  clearEl(chatHost);
+  const entries = (s.activeTranscript && s.activeTranscript.entries) || [];
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '在下方输入问题，或点「✨ 增强提示词」把一句话变成专业脚本再发送。';
+    chatHost.appendChild(empty);
+  } else {
+    for (const e of entries) {
+      const card = document.createElement('div');
+      card.className = 'msg-card ' + (e.role === 'user' ? 'msg-user' : 'msg-assistant');
+      const head = document.createElement('div');
+      head.className = 'msg-head';
+      const rl = document.createElement('span');
+      rl.className = 'msg-role ' + (e.role === 'user' ? 'user' : 'assistant');
+      rl.textContent = e.role === 'user' ? '我' : ('AI 回复' + (e.engine ? ' · ' + e.engine : ''));
+      const tm = document.createElement('span');
+      tm.className = 'msg-time';
+      tm.textContent = fmtBjDateTime(e.created_at);
+      head.append(rl, tm);
+      const bd = document.createElement('div');
+      bd.className = 'msg-body';
+      appendRichText(bd, String(e.content || ''), '');
+      const ft = document.createElement('div');
+      ft.className = 'msg-foot';
+      if (e.readerToken) {
+        const rb = document.createElement('button');
+        rb.type = 'button';
+        rb.className = 'btn btn-sm btn-primary';
+        rb.textContent = '📖 精排阅览页';
+        rb.addEventListener('click', () => pushSheetEmbed('/r/' + encodeURIComponent(e.readerToken), '📖 精排阅览页', true));
+        ft.appendChild(rb);
+      }
+      const cp = document.createElement('button');
+      cp.type = 'button';
+      cp.className = 'btn btn-sm';
+      cp.textContent = '复制';
+      cp.addEventListener('click', () => copyTextToClipboard(String(e.content || '')));
+      ft.appendChild(cp);
+      card.append(head, bd, ft);
+      chatHost.appendChild(card);
+    }
+    chatHost.scrollTop = chatHost.scrollHeight;
+  }
+
+  // Family isolated sessions list
+  const sHost = document.getElementById('familySessList');
+  clearEl(sHost);
+  const sList = s.sessions || [];
+  document.getElementById('familySessCount').textContent = '共 ' + sList.length + ' 个对话';
+  for (const fs of sList) {
+    const row = document.createElement('div');
+    row.className = 'sess-item' + (fs.status === 'active' ? ' active' : '');
+    const main = document.createElement('div');
+    main.className = 'sess-main';
+    const nm = document.createElement('div');
+    nm.className = 'sess-name';
+    nm.textContent = fs.name;
+    const sub = document.createElement('div');
+    sub.className = 'sess-sub';
+    sub.textContent = (fs.messageCount || 0) + ' 条消息 · ' + fmtBjDateTime(fs.updatedAt);
+    main.append(nm, sub);
+    main.addEventListener('click', async () => {
+      await runAction('family_use', { sessionId: fs.id });
+      switchFamilyTab('chat');
+    });
+    const renBtn = document.createElement('button');
+    renBtn.type = 'button';
+    renBtn.className = 'btn btn-sm';
+    renBtn.textContent = '改名';
+    renBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const next = window.prompt('输入新对话名称：', fs.name);
+      if (next && next.trim()) runAction('family_rename', { sessionId: fs.id, name: next.trim() });
+    });
+    row.append(main, renBtn);
+    sHost.appendChild(row);
+  }
 }
 
 // ===== Extended 5-Phase Interactive Controllers =====
@@ -2377,19 +2788,99 @@ function readFileAsBase64(file) {
   });
 }
 
-// --- Phase 1: Device Bookmarks & PWA Setup Sheet ---
+// --- Multi-Tenant Visa & Passkey Center ---
+function renderVisasPanel(s) {
+  const host = document.getElementById('visasListHost');
+  const hint = document.getElementById('visaSummaryHint');
+  if (!host) return;
+  clearEl(host);
+  if (s?.auth && !s.auth.isMaster) {
+    if (hint) hint.textContent = '🔒 当前为受限会话，仅支持在微信发「控制台」或通过主人 Face ID 进入后管理签证与 Passkey。';
+    return;
+  }
+  const visas = s.visas || [];
+  const pks = s.passkeys || [];
+  if (hint) hint.textContent = '当前有效签证 ' + visas.length + ' 张 · 已绑定 Face ID / Passkey ' + pks.length + ' 台（不限配额，按围栏硬隔离）';
+  if (visas.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '暂未签发多租户签证，点右上角「+ 签发签证 / 绑定 Face ID」为自己或家人签发一次性激活链接。';
+    host.appendChild(empty);
+    return;
+  }
+  for (const v of visas) {
+    const card = document.createElement('div');
+    card.className = 'visa-card' + (v.status === 'paused' ? ' paused' : '');
+    const top = document.createElement('div');
+    top.className = 'pipe-top';
+    const b = document.createElement('span');
+    b.className = 'badge ' + (v.role === 'family' ? 'ok' : v.role === 'owner_master' ? 'info' : 'warn');
+    b.textContent =
+      (v.role === 'family' ? '👨‍👩‍👧 家人受限签证' : v.role === 'owner_master' ? '👑 主人高权限签证' : '🔑 主人自用（受限）') +
+      (v.status === 'paused' ? ' · 已暂停' : '');
+    const tm = document.createElement('span');
+    tm.className = 'muted';
+    tm.textContent = '到期 ' + fmtBjDateTime(v.expiresAt);
+    top.append(b, tm);
+
+    const title = document.createElement('div');
+    title.className = 'pipe-preview';
+    title.textContent = v.label;
+
+    const meta = document.createElement('div');
+    meta.className = 'muted';
+    const gr = v.guardrails || {};
+    meta.textContent =
+      v.role === 'family'
+        ? '允许引擎：' + ((gr.allowedEngines || []).length ? gr.allowedEngines.join('、') : '全部在线引擎（可动态切换）') +
+          ' · 禁止路径：' + ((gr.blockedPaths || []).join(', ') || '默认敏感目录')
+        : '独立加密 Cookie（零 URL 密钥）' + (v.lastUsedAt ? ' · 最近活跃 ' + fmtBjDateTime(v.lastUsedAt) : '');
+
+    const ops = document.createElement('div');
+    ops.className = 'pipe-ops';
+    const reissue = document.createElement('button');
+    reissue.type = 'button';
+    reissue.className = 'btn btn-sm btn-primary';
+    reissue.textContent = '🔗 重发激活链接';
+    reissue.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/console/action', { action: 'reissue_visa_ticket', id: v.id });
+        if (res.activateUrl) {
+          await copyTextToClipboard(res.activateUrl);
+          toast('已复制一次性激活链接（打开即焚，自动写入安全 Cookie）');
+        }
+      } catch (err) {
+        toast('生成失败：' + err.message);
+      }
+    });
+    const pauseBtn = document.createElement('button');
+    pauseBtn.type = 'button';
+    pauseBtn.className = 'btn btn-sm';
+    pauseBtn.textContent = v.status === 'paused' ? '▶ 恢复' : '⏸ 暂停';
+    pauseBtn.addEventListener('click', () => runAction('update_visa', { id: v.id, status: v.status === 'paused' ? 'active' : 'paused' }));
+
+    const revBtn = document.createElement('button');
+    revBtn.type = 'button';
+    revBtn.className = 'btn btn-sm btn-danger';
+    revBtn.textContent = '吊销';
+    revBtn.addEventListener('click', () => runAction('revoke_visa', { id: v.id }));
+
+    ops.append(reissue, pauseBtn, revBtn);
+    card.append(top, title, meta, ops);
+    host.appendChild(card);
+  }
+}
+
 function renderBookmarksPanel(s) {
   const host = document.getElementById('bookmarksListHost');
   if (!host) return;
   clearEl(host);
   const list = s.bookmarks || [];
-  if (list.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '暂无已签发的设备免密书签，点击上方「+ 生成 365 天书签」即可创建。';
-    host.appendChild(empty);
-    return;
-  }
+  if (list.length === 0) return;
+  const lbl = document.createElement('div');
+  lbl.className = 'form-lbl';
+  lbl.textContent = '历史会话登录凭据（微信 / 旧链接）';
+  host.appendChild(lbl);
   for (const bk of list) {
     const row = document.createElement('div');
     row.className = 'node-item';
@@ -2397,96 +2888,220 @@ function renderBookmarksPanel(s) {
     main.className = 'node-main';
     const t = document.createElement('div');
     t.className = 'node-title';
-    t.textContent = (bk.kind === 'bookmark' ? '📌 ' : '💬 ') + bk.label;
+    t.textContent = (bk.kind === 'bookmark' ? '🔑 ' : '💬 ') + bk.label;
     const sub = document.createElement('div');
     sub.className = 'node-sub';
-    sub.textContent = (bk.kind === 'bookmark' ? '365 天设备书签' : '30 天会话凭据') + ' · 创建于 ' + fmtBjDateTime(bk.createdAt) + ' · 过期 ' + fmtBjDateTime(bk.expiresAt);
+    sub.textContent = '创建于 ' + fmtBjDateTime(bk.createdAt) + ' · 过期 ' + fmtBjDateTime(bk.expiresAt);
     main.append(t, sub);
-    const revBtn = document.createElement('button');
-    revBtn.type = 'button';
-    revBtn.className = 'btn btn-sm btn-danger';
-    revBtn.textContent = '作废';
-    revBtn.addEventListener('click', () => runAction('revoke_bookmark', { id: bk.id }));
-    row.append(main, revBtn);
+    if (s?.auth?.isMaster !== false) {
+      const revBtn = document.createElement('button');
+      revBtn.type = 'button';
+      revBtn.className = 'btn btn-sm btn-danger';
+      revBtn.textContent = '作废';
+      revBtn.addEventListener('click', () => runAction('revoke_bookmark', { id: bk.id }));
+      row.append(main, revBtn);
+    } else {
+      row.append(main);
+    }
     host.appendChild(row);
   }
 }
 
-function openBookmarkSheet() {
-  openToolSheet('📱 浏览器免密书签 & 桌面 App', '生成 365 天可随时作废的专属免密入口（不暴露 AGENT_TOKEN）', (body, footOps) => {
+function openVisaCenterSheet() {
+  openToolSheet('🛂 签证与安全中心', 'Face ID 刷脸登录 · 一次性激活接力 · 家人受限签证与目录围栏', (body, footOps) => {
     const wrap = document.createElement('div');
     wrap.className = 'form-stack';
 
-    const tip = document.createElement('div');
-    tip.className = 'summary-box';
-    tip.textContent = '小技巧：在微信里直接发「控制台」或「面板」（无需斜杠）也能秒开。如果想从 Safari 书签或 iPhone 桌面图标一键免密直进，按下面两步操作：';
-    wrap.appendChild(tip);
+    // Section 1: Face ID / Touch ID Passkey binding
+    const pkCard = document.createElement('div');
+    pkCard.className = 'summary-box form-stack';
+    const pkTitle = document.createElement('strong');
+    pkTitle.textContent = '🔐 1. 绑定本机 Face ID / Touch ID（推荐）';
+    const pkDesc = document.createElement('div');
+    pkDesc.className = 'muted';
+    pkDesc.textContent = '绑定后，浏览器书签或 iPhone 桌面图标只需存公开裸地址 /console（零泄露风险），随时刷脸 0.3 秒直进！';
+    const pkRow = document.createElement('div');
+    pkRow.className = 'row';
+    const pkLblInp = document.createElement('input');
+    pkLblInp.type = 'text';
+    pkLblInp.maxLength = 48;
+    pkLblInp.value = isFamilyMode ? ((lastState?.auth?.label || '我的') + ' Face ID') : '主人的 iPhone / Mac Face ID';
+    const pkBindBtn = document.createElement('button');
+    pkBindBtn.type = 'button';
+    pkBindBtn.className = 'btn btn-primary';
+    pkBindBtn.textContent = '绑定刷脸';
+    pkBindBtn.addEventListener('click', () => bindDevicePasskey(pkLblInp.value.trim()));
+    pkRow.append(pkLblInp, pkBindBtn);
+    pkCard.append(pkTitle, pkDesc, pkRow);
 
-    const lbl = document.createElement('label');
-    lbl.className = 'form-lbl';
-    lbl.textContent = '1. 给这台设备起个备注名';
-    const nameInp = document.createElement('input');
-    nameInp.type = 'text';
-    nameInp.maxLength = 48;
-    nameInp.value = '我的 iPhone Safari / 桌面图标';
-    const mintBtn = document.createElement('button');
-    mintBtn.type = 'button';
-    mintBtn.className = 'btn btn-primary';
-    mintBtn.textContent = '✨ 生成 365 天免密书签链接';
-
-    const outBox = document.createElement('div');
-    outBox.className = 'form-stack';
-    outBox.hidden = true;
-    const urlInp = document.createElement('textarea');
-    urlInp.readOnly = true;
-    const ops = document.createElement('div');
-    ops.className = 'pipe-ops';
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'btn btn-sm btn-primary';
-    copyBtn.textContent = '📋 复制书签链接';
-    const openLink = document.createElement('a');
-    openLink.className = 'btn btn-sm';
-    openLink.target = '_blank';
-    openLink.rel = 'noopener noreferrer';
-    openLink.textContent = '↗ 打开书签配置页';
-    ops.append(copyBtn, openLink);
-
-    const steps = document.createElement('div');
-    steps.className = 'summary-box';
-    steps.textContent = '2. 复制链接 → 粘贴到 Safari 打开 → 点底部「分享」按钮 → 选「添加到主屏幕」或「添加书签」即可永久免密！';
-    outBox.append(urlInp, ops, steps);
-
-    mintBtn.addEventListener('click', async () => {
-      mintBtn.disabled = true;
-      mintBtn.textContent = '生成中…';
-      try {
-        const res = await api('/api/console/action', { action: 'mint_bookmark', label: nameInp.value.trim() });
-        if (res.state) renderState(res.state);
-        if (res.bookmarkUrl) {
-          urlInp.value = res.bookmarkUrl;
-          openLink.href = res.bookmarkUrl;
-          outBox.hidden = false;
-          toast('已生成 365 天免密书签链接');
-        }
-      } catch (err) {
-        toast('生成失败：' + err.message);
-      } finally {
-        mintBtn.disabled = false;
-        mintBtn.textContent = '✨ 再生成一个新的书签链接';
+    const pks = lastState?.passkeys || [];
+    if (pks.length > 0) {
+      const pkList = document.createElement('div');
+      pkList.className = 'pipe-list';
+      for (const p of pks) {
+        const r = document.createElement('div');
+        r.className = 'node-item';
+        const m = document.createElement('div');
+        m.className = 'node-main';
+        m.textContent = '🔑 ' + p.label + '（' + (p.role === 'family' ? '家人' : '主人') + '）';
+        const d = document.createElement('button');
+        d.type = 'button';
+        d.className = 'btn btn-sm btn-danger';
+        d.textContent = '移除';
+        d.addEventListener('click', async () => {
+          await runAction('delete_passkey', { credentialId: p.credentialId });
+          openVisaCenterSheet();
+        });
+        r.append(m, d);
+        pkList.appendChild(r);
       }
-    });
-    copyBtn.addEventListener('click', () => copyTextToClipboard(urlInp.value));
+      pkCard.appendChild(pkList);
+    }
+    wrap.appendChild(pkCard);
 
-    wrap.append(lbl, nameInp, mintBtn, outBox);
+    // Section 2: Issue New Visa (Master only!)
+    if (!isFamilyMode && lastState?.auth?.isMaster !== false) {
+      const issueWrap = document.createElement('div');
+      issueWrap.className = 'form-stack sec-block';
+      const itTitle = document.createElement('strong');
+      itTitle.textContent = '🛂 2. 签发新签证（一次性激活链接，打开即焚）';
+
+      const roleSel = document.createElement('select');
+      for (const opt of [
+        { v: 'family', t: '👨‍👩‍👧 家人签证（独立私密对话 + 动态切引擎 + 敏感目录围栏）' },
+        { v: 'owner_master', t: '👑 主人高权限接力（5 分钟一次性，用于 Safari / 桌面安装）' },
+        { v: 'owner_standard', t: '🔑 主人自用受限签证（可用控制台，不可管理/作废签证）' },
+      ]) {
+        const o = document.createElement('option');
+        o.value = opt.v;
+        o.textContent = opt.t;
+        roleSel.appendChild(o);
+      }
+
+      const nameInp = document.createElement('input');
+      nameInp.type = 'text';
+      nameInp.maxLength = 48;
+      nameInp.placeholder = '持证人备注（如：老婆的 iPhone / 我的 Safari）';
+
+      const familyCfg = document.createElement('div');
+      familyCfg.className = 'form-stack';
+
+      const engLbl = document.createElement('label');
+      engLbl.className = 'form-lbl';
+      engLbl.textContent = '允许动态选择的引擎（不勾选 = 允许自由切换全部在线引擎）';
+      const engHost = document.createElement('div');
+      engHost.className = 'check-chips';
+      const selectedEngines = new Set();
+      for (const w of (lastState?.workers || [])) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'check-chip';
+        chip.textContent = (w.label || w.workerId) + ' (' + w.runtime + ')';
+        chip.addEventListener('click', () => {
+          if (selectedEngines.has(w.workerId)) {
+            selectedEngines.delete(w.workerId);
+            chip.classList.remove('active');
+          } else {
+            selectedEngines.add(w.workerId);
+            chip.classList.add('active');
+          }
+        });
+        engHost.appendChild(chip);
+      }
+
+      const blkLbl = document.createElement('label');
+      blkLbl.className = 'form-lbl';
+      blkLbl.textContent = '🛡️ 禁止访问目录围栏（逗号分隔，强拦截敏感私人目录）';
+      const blkInp = document.createElement('input');
+      blkInp.type = 'text';
+      blkInp.value = 'inote/personal, personal, .env, .ssh';
+
+      const featRow = document.createElement('div');
+      featRow.className = 'check-chips';
+      const featFlags = { allowPromptEnhance: true, allowMediaUpload: true, allowMacros: true };
+      for (const f of [
+        { k: 'allowPromptEnhance', l: '✨ 提示词增强' },
+        { k: 'allowMediaUpload', l: '📎 上传图/文件' },
+        { k: 'allowMacros', l: '🎯 快捷宏' },
+      ]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'check-chip active';
+        b.textContent = f.l;
+        b.addEventListener('click', () => {
+          featFlags[f.k] = !featFlags[f.k];
+          b.classList.toggle('active', featFlags[f.k]);
+        });
+        featRow.appendChild(b);
+      }
+
+      familyCfg.append(engLbl, engHost, blkLbl, blkInp, featRow);
+      roleSel.addEventListener('change', () => {
+        familyCfg.hidden = roleSel.value !== 'family';
+      });
+
+      const mintBtn = document.createElement('button');
+      mintBtn.type = 'button';
+      mintBtn.className = 'btn btn-primary';
+      mintBtn.textContent = '🛂 签发一次性激活链接';
+
+      const outBox = document.createElement('div');
+      outBox.className = 'form-stack';
+      outBox.hidden = true;
+      const urlArea = document.createElement('textarea');
+      urlArea.readOnly = true;
+      const cpRow = document.createElement('div');
+      cpRow.className = 'pipe-ops';
+      const cpBtn = document.createElement('button');
+      cpBtn.type = 'button';
+      cpBtn.className = 'btn btn-sm btn-primary';
+      cpBtn.textContent = '📋 复制一次性激活链接';
+      cpBtn.addEventListener('click', () => copyTextToClipboard(urlArea.value));
+      const hintTxt = document.createElement('div');
+      hintTxt.className = 'muted';
+      hintTxt.textContent = '⚠️ 该链接仅能使用 1 次：对方在 Safari 点开即写入本机安全 Cookie 并立刻作废链接，之后存纯净 /console 到主屏幕即可。';
+      cpRow.appendChild(cpBtn);
+      outBox.append(urlArea, cpRow, hintTxt);
+
+      mintBtn.addEventListener('click', async () => {
+        mintBtn.disabled = true;
+        try {
+          const blockedPaths = blkInp.value.split(/[,，;；\\n]+/).map((x) => x.trim()).filter(Boolean);
+          const res = await api('/api/console/action', {
+            action: 'mint_visa',
+            role: roleSel.value,
+            label: nameInp.value.trim(),
+            guardrails: {
+              allowedEngines: Array.from(selectedEngines),
+              blockedPaths,
+              ...featFlags,
+            },
+          });
+          if (res.state) renderState(res.state);
+          if (res.activateUrl) {
+            urlArea.value = res.activateUrl;
+            outBox.hidden = false;
+            toast(res.message || '签证已签发');
+          }
+        } catch (err) {
+          toast('签发失败：' + err.message);
+        } finally {
+          mintBtn.disabled = false;
+        }
+      });
+
+      issueWrap.append(itTitle, roleSel, nameInp, familyCfg, mintBtn, outBox);
+      wrap.appendChild(issueWrap);
+
+      const revAllBtn = document.createElement('button');
+      revAllBtn.type = 'button';
+      revAllBtn.className = 'btn btn-sm btn-danger';
+      revAllBtn.textContent = '🛑 吊销全部签证';
+      revAllBtn.addEventListener('click', () => runAction('revoke_all_visas', {}));
+      footOps.appendChild(revAllBtn);
+    }
+
     body.appendChild(wrap);
-
-    const revAllBtn = document.createElement('button');
-    revAllBtn.type = 'button';
-    revAllBtn.className = 'btn btn-sm btn-danger';
-    revAllBtn.textContent = '🛑 作废全部旧设备';
-    revAllBtn.addEventListener('click', () => runAction('revoke_all_keys', {}));
-    footOps.appendChild(revAllBtn);
   }, 'full');
 }
 
@@ -2580,14 +3195,23 @@ function openPromptEnhanceSheet(initialDraft = '') {
       else genBtn.textContent = 'AI 正在扩展专业维度…';
 
       try {
-        const res = await api('/api/console/rpc', {
-          op: 'prompt_enhance',
-          draft: draftText,
-          category,
-          currentPrompt: isRefine ? (resArea.value.trim() || currentPrompt) : '',
-          refinement: isRefine ? refText : '',
-          history,
-        });
+        let elapsedTicks = 0;
+        const res = await startAndPollJob(
+          {
+            op: 'prompt_enhance',
+            draft: draftText,
+            category,
+            currentPrompt: isRefine ? (resArea.value.trim() || currentPrompt) : '',
+            refinement: isRefine ? refText : '',
+            history,
+          },
+          (eng) => {
+            elapsedTicks++;
+            const lbl = 'AI 正在扩展专业维度' + (eng ? '（' + eng + '）' : '') + ' · ' + Math.round(elapsedTicks * 1.2) + 's…';
+            if (isRefine) refineBtn.textContent = '迭代中 ' + Math.round(elapsedTicks * 1.2) + 's';
+            else genBtn.textContent = lbl;
+          },
+        );
         version++;
         currentPrompt = res.enhancedPrompt || '';
         resArea.value = currentPrompt;
@@ -2626,18 +3250,25 @@ function openPromptEnhanceSheet(initialDraft = '') {
     const sendBtn = document.createElement('button');
     sendBtn.type = 'button';
     sendBtn.className = 'btn btn-sm btn-primary';
-    sendBtn.textContent = '🚀 直接派发';
+    sendBtn.textContent = isFamilyMode ? '🚀 填入并发送' : '🚀 直接派发';
     sendBtn.addEventListener('click', async () => {
       const finalPrompt = (resArea.value || draftInp.value || '').trim();
       if (!finalPrompt) { toast('请先生成或填写提示词'); return; }
-      await runAction('dispatch', { text: finalPrompt });
-      closeDetailSheet();
+      if (isFamilyMode) {
+        document.getElementById('familyInput').value = finalPrompt;
+        closeDetailSheet();
+        document.getElementById('familySendBtn').click();
+      } else {
+        await runAction('dispatch', { text: finalPrompt });
+        closeDetailSheet();
+      }
     });
 
     const saveMacroBtn = document.createElement('button');
     saveMacroBtn.type = 'button';
     saveMacroBtn.className = 'btn btn-sm';
     saveMacroBtn.textContent = '⭐ 存为快捷宏';
+    saveMacroBtn.hidden = isFamilyMode;
     saveMacroBtn.addEventListener('click', async () => {
       const finalPrompt = (resArea.value || draftInp.value || '').trim();
       if (!finalPrompt) { toast('暂无可保存的提示词'); return; }
@@ -2650,13 +3281,13 @@ function openPromptEnhanceSheet(initialDraft = '') {
     const fillBtn = document.createElement('button');
     fillBtn.type = 'button';
     fillBtn.className = 'btn btn-sm';
-    fillBtn.textContent = '填入派发框';
+    fillBtn.textContent = '填入输入框';
     fillBtn.addEventListener('click', () => {
       const finalPrompt = (resArea.value || draftInp.value || '').trim();
       if (!finalPrompt) return;
-      document.getElementById('dispatchInput').value = finalPrompt;
+      document.getElementById(isFamilyMode ? 'familyInput' : 'dispatchInput').value = finalPrompt;
       setSheetDetent('peek');
-      toast('已填入快捷派发框（可附带选图一起发）');
+      toast('已填入输入框（可附带选图一起发）');
     });
 
     const copyBtn = document.createElement('button');
@@ -3002,7 +3633,7 @@ function openPkResultSheet(pk) {
   try { metaA = JSON.parse(pk.meta_a || '{}'); } catch {}
   try { metaB = JSON.parse(pk.meta_b || '{}'); } catch {}
 
-  openToolSheet('⚔️ 双引擎 PK 评审', pk.target_a + ' vs ' + pk.target_b, (body, footOps) => {
+  openToolSheet('🔀 多模型对照评审', pk.target_a + ' vs ' + pk.target_b, (body, footOps) => {
     const qBox = document.createElement('div');
     qBox.className = 'summary-box';
     qBox.textContent = '问题：' + pk.prompt;
@@ -3522,20 +4153,114 @@ document.getElementById('dispatchFileInput').addEventListener('change', async (e
   }
   renderPendingFilesChips();
 });
+document.getElementById('passkeyLoginBtn').addEventListener('click', () => performPasskeyLogin());
 document.getElementById('openPromptEnhanceBtn').addEventListener('click', () => {
   openPromptEnhanceSheet((document.getElementById('dispatchInput').value || '').trim());
 });
-document.getElementById('quickOpenPkBtn').addEventListener('click', () => {
-  const curTxt = (document.getElementById('dispatchInput').value || '').trim();
-  if (curTxt) document.getElementById('pkPromptInput').value = curTxt;
-  activeTab = 'monitor';
-  activeSub.monitor = 'pk';
-  renderNav();
+document.getElementById('toggleCompareModeBtn').addEventListener('click', () => {
+  const box = document.getElementById('inlineCompareBox');
+  box.hidden = !box.hidden;
+  document.getElementById('toggleCompareModeBtn').classList.toggle('btn-primary', !box.hidden);
 });
-document.getElementById('bookmarkOpenBtn').addEventListener('click', () => openBookmarkSheet());
-document.getElementById('policyOpenBookmarkBtn').addEventListener('click', () => openBookmarkSheet());
+document.getElementById('togglePkHistBtn').addEventListener('click', () => {
+  const hist = document.getElementById('pkHistoryHost');
+  hist.hidden = !hist.hidden;
+});
+document.getElementById('visaCenterBtn').addEventListener('click', () => openVisaCenterSheet());
+document.getElementById('policyOpenVisaBtn').addEventListener('click', () => openVisaCenterSheet());
 document.getElementById('dismissBookmarkBannerBtn').addEventListener('click', () => {
   document.getElementById('bookmarkSetupBanner').hidden = true;
+});
+// Family View bindings
+for (const fb of document.querySelectorAll('#familyNav .nav-l2-btn')) {
+  fb.addEventListener('click', () => switchFamilyTab(fb.dataset.ftab));
+}
+document.getElementById('familyPasskeyBtn').addEventListener('click', () => openVisaCenterSheet());
+document.getElementById('familyRefreshBtn').addEventListener('click', () => loadState());
+document.getElementById('familyLogoutBtn').addEventListener('click', async () => {
+  try { await api('/api/console/logout', {}); } catch {}
+  isAuthed = false;
+  isFamilyMode = false;
+  renderAuthGate();
+});
+document.getElementById('familyQuickNewBtn').addEventListener('click', () => runAction('family_new', {}));
+document.getElementById('familyNewSessBtn').addEventListener('click', () => {
+  const inp = document.getElementById('familyNewSessInput');
+  const nm = (inp.value || '').trim();
+  inp.value = '';
+  runAction('family_new', { name: nm });
+  switchFamilyTab('chat');
+});
+document.getElementById('familyEnhanceBtn').addEventListener('click', () => {
+  openPromptEnhanceSheet((document.getElementById('familyInput').value || '').trim());
+});
+document.getElementById('familyPickFileBtn').addEventListener('click', () => {
+  document.getElementById('familyFileInput').click();
+});
+document.getElementById('familyFileInput').addEventListener('change', async (ev) => {
+  const files = Array.from(ev.target.files || []);
+  ev.target.value = '';
+  for (const file of files) {
+    if (familyPendingFiles.length >= 6) { toast('单次最多 6 个附件'); break; }
+    if (file.size > 2 * 1024 * 1024) { toast('文件超过 2 MB 上限'); continue; }
+    try {
+      const b64 = await readFileAsBase64(file);
+      familyPendingFiles.push({ name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, base64: b64 });
+    } catch {}
+  }
+  renderFamilyPendingFiles();
+});
+document.getElementById('familySendBtn').addEventListener('click', async () => {
+  const inp = document.getElementById('familyInput');
+  const btn = document.getElementById('familySendBtn');
+  const text = (inp.value || '').trim();
+  if (!text && familyPendingFiles.length === 0) { toast('请输入问题或选图'); return; }
+  const files = familyPendingFiles.map((f) => ({ name: f.name, mimeType: f.mimeType, base64: f.base64 }));
+  inp.value = '';
+  familyPendingFiles = [];
+  renderFamilyPendingFiles();
+  btn.disabled = true;
+  btn.textContent = '思考中…';
+  try {
+    let ticks = 0;
+    await startAndPollJob({ op: 'family_chat', text, files }, () => {
+      ticks++;
+      btn.textContent = '生成中 ' + Math.round(ticks * 1.2) + 's';
+    });
+    await loadState(true);
+  } catch (err) {
+    toast(err.message || '发送失败');
+    await loadState(true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '发送';
+  }
+});
+document.getElementById('familySearchBtn').addEventListener('click', async () => {
+  const q = (document.getElementById('familySearchInput').value || '').trim();
+  const host = document.getElementById('familySearchHost');
+  if (!q) { toast('请输入关键词'); return; }
+  clearEl(host);
+  try {
+    const res = await api('/api/console/search?q=' + encodeURIComponent(q));
+    const matches = res.matches || [];
+    if (matches.length === 0) {
+      const m = document.createElement('div'); m.className = 'muted'; m.textContent = '未在您的历史记录中找到匹配内容。'; host.appendChild(m); return;
+    }
+    for (const m of matches) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'search-hit';
+      btn.textContent = '[' + (m.session_name || '对话') + '] ' + String(m.content || '').slice(0, 140);
+      btn.addEventListener('click', async () => {
+        await runAction('family_use', { sessionId: m.session_id });
+        switchFamilyTab('chat');
+      });
+      host.appendChild(btn);
+    }
+  } catch (err) {
+    toast('检索失败：' + err.message);
+  }
 });
 document.getElementById('newMacroBtn').addEventListener('click', () => {
   editingMacroId = '';
@@ -3564,23 +4289,27 @@ document.getElementById('saveMacroBtn').addEventListener('click', async () => {
   document.getElementById('macroEditorBox').hidden = true;
 });
 document.getElementById('startPkBtn').addEventListener('click', async () => {
-  const prompt = (document.getElementById('pkPromptInput').value || '').trim();
+  const prompt = (document.getElementById('dispatchInput').value || '').trim();
   const targetA = document.getElementById('pkTargetA').value || '';
   const targetB = document.getElementById('pkTargetB').value || '';
-  if (!prompt) { toast('请输入要 PK 的问题'); return; }
+  if (!prompt) { toast('请先在上方输入框填写要对照的问题'); return; }
   if (!targetA || !targetB || targetA === targetB) { toast('请选择两个不同的在线本地节点'); return; }
   const btn = document.getElementById('startPkBtn');
   btn.disabled = true;
-  btn.textContent = '⚔️ 双引擎并行作答中…';
+  btn.textContent = '🔀 双路并发中…';
   try {
-    const res = await api('/api/console/rpc', { op: 'start_pk', prompt, targetA, targetB });
+    let ticks = 0;
+    const res = await startAndPollJob({ op: 'multi_compare', prompt, targetA, targetB }, () => {
+      ticks++;
+      btn.textContent = '🔀 双路并发中 ' + Math.round(ticks * 1.2) + 's…';
+    });
     await loadState(true);
     if (res.pk) openPkResultSheet(res.pk);
   } catch (err) {
-    toast('PK 失败：' + err.message);
+    toast('多模型对照失败：' + err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = '⚔️ 开始并行 PK';
+    btn.textContent = '▶ 发起多模型对照';
   }
 });
 document.getElementById('toggleJobFormBtn').addEventListener('click', () => {

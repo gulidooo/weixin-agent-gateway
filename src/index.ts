@@ -64,6 +64,19 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  // Mobile Web Console routes (/console + /api/console/*)
  if(url.pathname==='/console' && request.method==='GET'){
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  const activateTicket=url.searchParams.get('activate')?.trim()||'';
+  if(activateTicket){
+   const redeemed=await account.redeemVisaTicket(activateTicket);
+   if(redeemed.ok){
+    return renderConsolePage({
+     authenticated:true,
+     setCookieHeader:buildConsoleCookie(redeemed.sessionToken,redeemed.ttlSeconds),
+     stripKeyQuery:true,
+     activationNotice:`签证「${redeemed.visa.label}」已激活并写入本机安全 Cookie，当前激活链接已自动焚毁。可放心将 /console 加入书签或添加到主屏幕！`,
+    });
+   }
+   return renderConsolePage({authenticated:false,stripKeyQuery:true,activationError:redeemed.error});
+  }
   const queryKey=url.searchParams.get('k')?.trim()||'';
   const bookmarkMode=url.searchParams.get('bookmark')==='1';
   if(queryKey){
@@ -79,28 +92,51 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    }
   }
   const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
-  const cookieMeta=cookieKey?await account.getConsoleKeyMeta(cookieKey):{valid:false,kind:'session' as const,ttlSeconds:0};
+  const authCtx=cookieKey?await account.resolveConsoleAuth(cookieKey):null;
   return renderConsolePage({
-   authenticated:cookieMeta.valid,
-   ...(cookieMeta.valid&&cookieKey?{setCookieHeader:buildConsoleCookie(cookieKey,cookieMeta.ttlSeconds)}:{}),
+   authenticated:Boolean(authCtx?.authenticated),
+   ...(authCtx?.authenticated&&cookieKey?{setCookieHeader:buildConsoleCookie(cookieKey,authCtx.ttlSeconds)}:{}),
   });
+ }
+ if(url.pathname==='/api/console/passkey/auth-options' && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  return Response.json(await account.passkeyAuthOptions(),{headers:{'Cache-Control':'no-store'}});
+ }
+ if(url.pathname==='/api/console/passkey/auth-verify' && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  try{
+   const body=await request.json() as Record<string,string>;
+   const res=await account.passkeyAuthVerify(body);
+   return Response.json({ok:true,role:res.role,label:res.label},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(res.sessionToken,res.ttlSeconds)}});
+  }catch(err){
+   return Response.json({error:err instanceof Error?err.message:'Passkey 登录失败'},{status:401,headers:{'Cache-Control':'no-store'}});
+  }
  }
  if(url.pathname==='/api/console/unlock' && request.method==='POST'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
   let key='';
   try{const b=await request.json() as {key?:string};key=(b.key??'').trim();}catch{return Response.json({error:'Invalid JSON'},{status:400});}
+  if(key.startsWith('actv_')){
+   const redeemed=await account.redeemVisaTicket(key);
+   if(redeemed.ok){
+    return Response.json({ok:true,role:redeemed.visa.role,label:redeemed.visa.label},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(redeemed.sessionToken,redeemed.ttlSeconds)}});
+   }
+   return Response.json({error:redeemed.error},{status:401,headers:{'Cache-Control':'no-store'}});
+  }
   const passcode=(env as Env & {CONSOLE_PASSCODE?:string}).CONSOLE_PASSCODE?.trim()||'';
-  const keyMeta=await account.getConsoleKeyMeta(key);
-  if(keyMeta.valid){
-   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(key,keyMeta.ttlSeconds)}});
+  const resolved=await account.resolveConsoleAuth(key);
+  if(resolved?.authenticated){
+   return Response.json({ok:true,role:resolved.role},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(key,resolved.ttlSeconds)}});
   }
   const matchedPass=passcode.length>=6 && await equalSecret(key,passcode);
   const matchedAgent=(env.AGENT_TOKEN?.length??0)>=32 && await equalSecret(key,env.AGENT_TOKEN!);
   const matchedOwner=(env.BRIDGE_TOKEN?.length??0)>=32 && await equalSecret(key,env.BRIDGE_TOKEN!);
   if(matchedPass || matchedAgent || matchedOwner){
    const minted=await account.mintConsoleKey();
-   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(minted.key,CONSOLE_KEY_TTL_MS/1000)}});
+   return Response.json({ok:true,role:'owner_master'},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(minted.key,CONSOLE_KEY_TTL_MS/1000)}});
   }
   return Response.json({error:'Unauthorized'},{status:401,headers:{'Cache-Control':'no-store'}});
  }
@@ -108,19 +144,33 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie('',0)}});
  }
- if(url.pathname==='/api/console/state' || url.pathname==='/api/console/action' || url.pathname==='/api/console/rpc' || url.pathname==='/api/console/session' || url.pathname==='/api/console/search'){
+ if(
+  url.pathname==='/api/console/state' ||
+  url.pathname==='/api/console/action' ||
+  url.pathname==='/api/console/rpc' ||
+  url.pathname==='/api/console/job' ||
+  url.pathname==='/api/console/session' ||
+  url.pathname==='/api/console/search' ||
+  url.pathname==='/api/console/passkey/register-options' ||
+  url.pathname==='/api/console/passkey/register-verify'
+ ){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
   const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
-  const cookieAuthed=cookieKey?await account.validateConsoleKey(cookieKey):false;
+  const cookieAuth=cookieKey?await account.resolveConsoleAuth(cookieKey):null;
   const bearerOwner=await ownerAuthenticated(request,env.BRIDGE_TOKEN ?? '');
   const bearerAgent=await ownerAuthenticated(request,env.AGENT_TOKEN ?? '');
-  if(!cookieAuthed && !bearerOwner && !bearerAgent){
+  const authCtx=cookieAuth ?? (bearerOwner || bearerAgent ? {
+   authenticated:true,visaId:'owner-bearer',label:'Bearer 主人令牌',role:'owner_master' as const,tenantId:'owner',
+   guardrails:{allowedEngines:[],blockedPaths:[],allowPromptEnhance:true,allowMediaUpload:true,allowMacros:true,restrictSensitiveTools:false},
+   isMaster:true,isFamily:false,ttlSeconds:3600,
+  } : null);
+  if(!authCtx){
    return Response.json({error:'Unauthorized'},{status:401,headers:{'Cache-Control':'no-store'}});
   }
   try{
    if(url.pathname==='/api/console/state' && request.method==='GET'){
-    return Response.json(await account.getConsoleState(),{headers:{'Cache-Control':'no-store'}});
+    return Response.json(await account.getConsoleState(Date.now(),authCtx),{headers:{'Cache-Control':'no-store'}});
    }
    if(url.pathname==='/api/console/session' && request.method==='GET'){
     const sessionId=url.searchParams.get('sessionId')??undefined;
@@ -133,6 +183,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
      limit:parsePos(limitRaw),
      beforeId:parsePos(beforeRaw),
      aroundId:parsePos(aroundRaw),
+     auth:authCtx,
     }),{headers:{'Cache-Control':'no-store'}});
    }
    if(url.pathname==='/api/console/search' && request.method==='GET'){
@@ -141,19 +192,37 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
     const role=url.searchParams.get('role')??undefined;
     const limitRaw=url.searchParams.get('limit');
     const limit=limitRaw&&/^[1-9]\d*$/.test(limitRaw)?Number(limitRaw):30;
-    return Response.json(await account.searchConsoleConversations({query:q,sessionId:sessionId||undefined,role:role||undefined,limit}),{headers:{'Cache-Control':'no-store'}});
+    return Response.json(await account.searchConsoleConversations({query:q,sessionId:sessionId||undefined,role:role||undefined,limit,auth:authCtx}),{headers:{'Cache-Control':'no-store'}});
    }
    if(url.pathname==='/api/console/action' && request.method==='POST'){
     const body=await request.json() as Record<string,unknown>;
-    return Response.json(await account.executeConsoleAction(body),{headers:{'Cache-Control':'no-store'}});
+    return Response.json(await account.executeConsoleAction(body,authCtx),{headers:{'Cache-Control':'no-store'}});
    }
    if(url.pathname==='/api/console/rpc' && request.method==='POST'){
     const body=await request.json() as Record<string,unknown>;
-    return Response.json(await account.executeConsoleRpc(body),{headers:{'Cache-Control':'no-store'}});
+    return Response.json(await account.executeConsoleRpc(body,authCtx),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/job' && request.method==='POST'){
+    const body=await request.json() as Record<string,unknown>;
+    return Response.json(await account.startAsyncConsoleJob(body,authCtx),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/job' && request.method==='GET'){
+    const id=url.searchParams.get('id')??'';
+    return Response.json(await account.pollAsyncConsoleJob(id,authCtx),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/passkey/register-options' && request.method==='POST'){
+    const body=await request.json().catch(()=>({})) as {label?:string};
+    return Response.json(await account.passkeyRegisterOptions(authCtx,body.label),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/passkey/register-verify' && request.method==='POST'){
+    const body=await request.json() as Record<string,string>;
+    return Response.json(await account.passkeyRegisterVerify(authCtx,body),{headers:{'Cache-Control':'no-store'}});
    }
    return new Response('Method not allowed',{status:405});
   }catch(err){
-   return Response.json({error:err instanceof Error?err.message:'操作失败'},{status:400,headers:{'Cache-Control':'no-store'}});
+   const msg=err instanceof Error?err.message:'操作失败';
+   const status=msg.startsWith('FORBIDDEN:')?403:400;
+   return Response.json({error:msg.replace(/^FORBIDDEN:\s*/,'')},{status,headers:{'Cache-Control':'no-store'}});
   }
  }
  const oauth=await handleOAuth(request,env);if(oauth)return oauth;
