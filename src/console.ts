@@ -163,16 +163,14 @@ body.sheet-open{overflow:hidden;touch-action:none}
 @keyframes slideUp{from{transform:translateY(42px);opacity:.6}to{transform:translateY(0);opacity:1}}
 .sheet-handle-bar{display:flex;justify-content:center;padding:10px 0 4px;cursor:pointer;flex:none}
 .sheet-handle{width:40px;height:4px;border-radius:999px;background:var(--border)}
-.sheet-head{padding:8px 16px 14px;border-bottom:1px solid var(--border);flex:none}
-.sheet-head-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px}
-.sheet-close{border:1px solid var(--border);background:var(--bg);color:var(--muted);width:32px;height:32px;border-radius:999px;font-size:15px;font-weight:700;cursor:pointer;flex:none;display:inline-flex;align-items:center;justify-content:center}
-.sheet-close:active{opacity:.7}
+.sheet-head{padding:6px 16px 12px;border-bottom:1px solid var(--border);flex:none}
+.sheet-push-title-bar{padding:4px 16px 10px;border-bottom:1px solid var(--border);text-align:center;font-size:13.5px;font-weight:700;color:var(--muted);flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sheet-view{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
-.sheet-push-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 12px;border-bottom:1px solid var(--border);flex:none}
-.sheet-push-title{flex:1;min-width:0;text-align:center;font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sheet-push-right{display:flex;align-items:center;gap:6px;flex:none}
 .sheet-iframe{flex:1;width:100%;border:0;background:var(--bg)}
-.sheet-body{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:14px 16px calc(24px + env(safe-area-inset-bottom))}
+.sheet-body{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:14px 16px 20px}
+.sheet-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--border);background:var(--card);flex:none;flex-wrap:wrap}
+.sheet-foot-group{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.sess-head-right{display:flex;align-items:center;gap:8px}
 .detail-title{font-size:16px;font-weight:800;line-height:1.3}
 .detail-meta{font-size:12px;color:var(--muted);margin-top:3px}
 .detail-ops{display:flex;gap:7px;flex-wrap:wrap}
@@ -362,7 +360,13 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     <!-- TAB 4: 会话（仅 2 个并列二级页：全部会话 | 全局检索；对话详情以底部抽屉弹出） -->
     <section id="panel-sessions-list" class="tab-panel" hidden>
       <div class="card">
-        <div class="card-title"><span>💬 会话管理</span><span class="muted" id="sessCountHint"></span></div>
+        <div class="card-title">
+          <span>💬 会话管理</span>
+          <div class="sess-head-right">
+            <span class="muted" id="sessCountHint"></span>
+            <button type="button" class="btn btn-sm" id="sessSortBtn">⇅ 最近活跃</button>
+          </div>
+        </div>
         <div class="row sess-create-bar">
           <input type="text" id="newSessInput" maxlength="64" placeholder="新会话名称（可留空自动命名）">
           <button type="button" class="btn btn-primary" id="newSessBtn">+ 新建</button>
@@ -392,25 +396,14 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
   </div>
 </div>
 
-<!-- Bottom Sheet Drawer: Conversation Detail + In-Sheet Push Reader/Approval View -->
+<!-- Bottom Sheet Drawer: Conversation Detail + In-Sheet Push Reader/Approval View (One-Handed Bottom Controls) -->
 <div id="detailBackdrop" class="sheet-backdrop" hidden>
   <div id="detailSheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
     <div id="sheetHandleBar" class="sheet-handle-bar" title="关闭"><div class="sheet-handle"></div></div>
     <div id="sheetConvoView" class="sheet-view">
       <div class="sheet-head">
-        <div class="sheet-head-top">
-          <div>
-            <div class="detail-title" id="detailTitle">对话详情</div>
-            <div class="detail-meta" id="detailMeta"></div>
-          </div>
-          <button type="button" class="sheet-close" id="detailCloseBtn" aria-label="关闭">✕</button>
-        </div>
-        <div class="detail-ops">
-          <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
-          <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
-          <button type="button" class="btn btn-sm" id="detailJumpBottomBtn">↓ 最新</button>
-          <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
-        </div>
+        <div class="detail-title" id="detailTitle">对话详情</div>
+        <div class="detail-meta" id="detailMeta"></div>
       </div>
       <div id="detailSheetBody" class="sheet-body">
         <div id="detailSummaryBox" class="detail-summary" hidden>
@@ -424,17 +417,26 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
           <div class="muted">正在加载对话记录…</div>
         </div>
       </div>
+      <div class="sheet-foot">
+        <div class="sheet-foot-group">
+          <button type="button" class="btn btn-sm" id="detailSortBtn">⇅ 最新在前</button>
+          <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
+          <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
+          <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="detailCloseBtn" aria-label="关闭">关闭 ✕</button>
+      </div>
     </div>
     <div id="sheetReaderView" class="sheet-view" hidden>
-      <div class="sheet-push-bar">
-        <button type="button" class="btn btn-sm" id="sheetBackBtn">← 返回对话</button>
-        <div class="sheet-push-title" id="sheetPushTitle">📖 完整阅览页</div>
-        <div class="sheet-push-right">
+      <div class="sheet-push-title-bar" id="sheetPushTitle">📖 完整阅览页</div>
+      <iframe id="sheetFrame" class="sheet-iframe" title="阅览页"></iframe>
+      <div class="sheet-foot">
+        <button type="button" class="btn btn-sm btn-primary" id="sheetBackBtn">← 返回对话</button>
+        <div class="sheet-foot-group">
           <a class="btn btn-sm" id="sheetExtLink" href="#" target="_blank" rel="noopener noreferrer">↗ 独立页</a>
-          <button type="button" class="sheet-close" id="sheetReaderCloseBtn" aria-label="关闭">✕</button>
+          <button type="button" class="btn btn-sm" id="sheetReaderCloseBtn" aria-label="关闭">关闭 ✕</button>
         </div>
       </div>
-      <iframe id="sheetFrame" class="sheet-iframe" title="阅览页"></iframe>
     </div>
   </div>
 </div>
@@ -495,6 +497,14 @@ let detailHighlightId = 0;
 let searchRole = '';
 let searchCurrentOnly = false;
 let lastSearchQuery = '';
+let detailOrder = 'desc';
+let sessSort = 'recent';
+try {
+  const savedOrder = localStorage.getItem('wx_detail_order');
+  if (savedOrder === 'asc' || savedOrder === 'desc') detailOrder = savedOrder;
+  const savedSessSort = localStorage.getItem('wx_sess_sort');
+  if (savedSessSort === 'recent' || savedSessSort === 'messages' || savedSessSort === 'name') sessSort = savedSessSort;
+} catch {}
 
 function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 
@@ -698,6 +708,8 @@ function renderSessionDetail() {
   moreWrap.hidden = !detailData.hasMore;
 
   const entries = detailData.entries || [];
+  const sortBtn = document.getElementById('detailSortBtn');
+  if (sortBtn) sortBtn.textContent = detailOrder === 'desc' ? '⇅ 最新在前' : '⇅ 时间正序';
   if (entries.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'muted';
@@ -706,80 +718,87 @@ function renderSessionDetail() {
     return;
   }
 
-  let lastTurn = -1;
-  let targetCard = null;
+  // Group entries by turnNumber so within each turn User stays above Assistant even in newest-first order
+  const turnGroups = [];
   for (const e of entries) {
-    if (e.turnNumber !== lastTurn) {
-      lastTurn = e.turnNumber;
-      const div = document.createElement('div');
-      div.className = 'turn-divider';
-      const tag = document.createElement('span');
-      tag.className = 'turn-tag';
-      tag.textContent = '第 ' + e.turnNumber + ' 轮';
-      div.appendChild(tag);
-      listEl.appendChild(div);
+    const lastGrp = turnGroups[turnGroups.length - 1];
+    if (lastGrp && lastGrp.turnNumber === e.turnNumber) lastGrp.items.push(e);
+    else turnGroups.push({ turnNumber: e.turnNumber, items: [e] });
+  }
+  const orderedGroups = detailOrder === 'desc' ? [...turnGroups].reverse() : turnGroups;
+
+  let targetCard = null;
+  for (const grp of orderedGroups) {
+    const div = document.createElement('div');
+    div.className = 'turn-divider';
+    const tag = document.createElement('span');
+    tag.className = 'turn-tag';
+    tag.textContent = '第 ' + grp.turnNumber + ' 轮';
+    div.appendChild(tag);
+    listEl.appendChild(div);
+
+    for (const e of grp.items) {
+      const card = document.createElement('div');
+      card.id = 'entry-' + e.id;
+      const isUser = e.role === 'user';
+      card.className = 'msg-card ' + (isUser ? 'msg-user' : 'msg-assistant') + (e.id === detailHighlightId ? ' highlight' : '');
+      if (e.id === detailHighlightId) targetCard = card;
+
+      const head = document.createElement('div');
+      head.className = 'msg-head';
+      const roleEl = document.createElement('span');
+      roleEl.className = 'msg-role ' + (isUser ? 'user' : 'assistant');
+      roleEl.textContent = isUser ? '我' : (e.role === 'assistant' ? 'AI 回复' : '系统');
+      const timeEl = document.createElement('span');
+      timeEl.className = 'msg-time';
+      timeEl.textContent = fmtBjDateTime(e.created_at);
+      head.append(roleEl, timeEl);
+
+      const body = document.createElement('div');
+      body.className = 'msg-body';
+      const fullText = String(e.content || '');
+      const isLong = fullText.length > 420 && e.id !== detailHighlightId;
+      let expanded = !isLong;
+      const renderBodyText = () => {
+        clearEl(body);
+        const shown = expanded ? fullText : fullText.slice(0, 420) + '…';
+        appendRichText(body, shown, e.id === detailHighlightId ? lastSearchQuery : '');
+      };
+      renderBodyText();
+
+      const foot = document.createElement('div');
+      foot.className = 'msg-foot';
+      if (isLong) {
+        const expBtn = document.createElement('button');
+        expBtn.type = 'button';
+        expBtn.className = 'btn btn-sm';
+        expBtn.textContent = '展开全文 (' + fullText.length + ' 字)';
+        expBtn.addEventListener('click', () => {
+          expanded = !expanded;
+          expBtn.textContent = expanded ? '收起' : '展开全文 (' + fullText.length + ' 字)';
+          renderBodyText();
+        });
+        foot.appendChild(expBtn);
+      }
+      const readerTok = e.readerToken || ((/\\/r\\/([A-Za-z0-9_-]{32,64})/.exec(fullText) || [])[1] || '');
+      if (readerTok) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-primary';
+        btn.textContent = '📖 完整阅览页';
+        btn.addEventListener('click', () => pushSheetEmbed('/r/' + encodeURIComponent(readerTok), '📖 完整阅览页', false));
+        foot.appendChild(btn);
+      }
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn btn-sm';
+      copyBtn.textContent = '复制';
+      copyBtn.addEventListener('click', () => copyTextToClipboard(fullText));
+      foot.appendChild(copyBtn);
+
+      card.append(head, body, foot);
+      listEl.appendChild(card);
     }
-
-    const card = document.createElement('div');
-    card.id = 'entry-' + e.id;
-    const isUser = e.role === 'user';
-    card.className = 'msg-card ' + (isUser ? 'msg-user' : 'msg-assistant') + (e.id === detailHighlightId ? ' highlight' : '');
-    if (e.id === detailHighlightId) targetCard = card;
-
-    const head = document.createElement('div');
-    head.className = 'msg-head';
-    const roleEl = document.createElement('span');
-    roleEl.className = 'msg-role ' + (isUser ? 'user' : 'assistant');
-    roleEl.textContent = isUser ? '我' : (e.role === 'assistant' ? 'AI 回复' : '系统');
-    const timeEl = document.createElement('span');
-    timeEl.className = 'msg-time';
-    timeEl.textContent = fmtBjDateTime(e.created_at);
-    head.append(roleEl, timeEl);
-
-    const body = document.createElement('div');
-    body.className = 'msg-body';
-    const fullText = String(e.content || '');
-    const isLong = fullText.length > 420 && e.id !== detailHighlightId;
-    let expanded = !isLong;
-    const renderBodyText = () => {
-      clearEl(body);
-      const shown = expanded ? fullText : fullText.slice(0, 420) + '…';
-      appendRichText(body, shown, e.id === detailHighlightId ? lastSearchQuery : '');
-    };
-    renderBodyText();
-
-    const foot = document.createElement('div');
-    foot.className = 'msg-foot';
-    if (isLong) {
-      const expBtn = document.createElement('button');
-      expBtn.type = 'button';
-      expBtn.className = 'btn btn-sm';
-      expBtn.textContent = '展开全文 (' + fullText.length + ' 字)';
-      expBtn.addEventListener('click', () => {
-        expanded = !expanded;
-        expBtn.textContent = expanded ? '收起' : '展开全文 (' + fullText.length + ' 字)';
-        renderBodyText();
-      });
-      foot.appendChild(expBtn);
-    }
-    const readerTok = e.readerToken || ((/\\/r\\/([A-Za-z0-9_-]{32,64})/.exec(fullText) || [])[1] || '');
-    if (readerTok) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-sm btn-primary';
-      btn.textContent = '📖 完整阅览页';
-      btn.addEventListener('click', () => pushSheetEmbed('/r/' + encodeURIComponent(readerTok), '📖 完整阅览页', false));
-      foot.appendChild(btn);
-    }
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'btn btn-sm';
-    copyBtn.textContent = '复制';
-    copyBtn.addEventListener('click', () => copyTextToClipboard(fullText));
-    foot.appendChild(copyBtn);
-
-    card.append(head, body, foot);
-    listEl.appendChild(card);
   }
 
   if (targetCard) {
@@ -789,7 +808,7 @@ function renderSessionDetail() {
   } else if (!detailPreserveScroll) {
     setTimeout(() => {
       const bodyEl = document.getElementById('detailSheetBody');
-      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+      if (bodyEl) bodyEl.scrollTop = detailOrder === 'desc' ? 0 : bodyEl.scrollHeight;
     }, 40);
   }
 }
@@ -1528,9 +1547,21 @@ function renderState(s) {
       ? '当前策略：关闭暂存，发图或发字后等待 ' + debSec + ' 秒防抖合并，随后直接触发模型。'
       : '当前策略：' + (gw.mediaStaging === 'all' ? '纯图片或纯文件' : '纯图片') + '等待 ' + debSec + ' 秒内若无后续文字，自动收入暂存篮（保留 ' + ttlMin + ' 分钟、0 Token 消耗），收到你的文字指令后一次性合并派发。';
 
-  // Sessions
+  // Sessions (supports sorting: recent / messages / name)
   const sessList = document.getElementById('sessList');
-  const sessions = s.sessions || [];
+  const rawSessions = [...(s.sessions || [])];
+  if (sessSort === 'messages') {
+    rawSessions.sort((a, b) => (b.messageCount || 0) - (a.messageCount || 0));
+  } else if (sessSort === 'name') {
+    rawSessions.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'));
+  } else {
+    rawSessions.sort((a, b) => (a.status === 'active' ? -1 : b.status === 'active' ? 1 : (b.updatedAt || 0) - (a.updatedAt || 0)));
+  }
+  const sessSortBtn = document.getElementById('sessSortBtn');
+  if (sessSortBtn) {
+    sessSortBtn.textContent = sessSort === 'messages' ? '⇅ 消息最多' : sessSort === 'name' ? '⇅ 名称排序' : '⇅ 最近活跃';
+  }
+  const sessions = rawSessions;
   document.getElementById('sessCountHint').textContent = '共 ' + sessions.length + ' 个会话';
   clearEl(sessList);
   for (const sess of sessions) {
@@ -1691,9 +1722,19 @@ document.addEventListener('keydown', (ev) => {
     else closeDetailSheet();
   }
 });
-document.getElementById('detailJumpBottomBtn').addEventListener('click', () => {
-  const bodyEl = document.getElementById('detailSheetBody');
-  if (bodyEl) bodyEl.scrollTo({ top: bodyEl.scrollHeight, behavior: 'smooth' });
+document.getElementById('detailSortBtn').addEventListener('click', () => {
+  detailOrder = detailOrder === 'desc' ? 'asc' : 'desc';
+  detailHighlightId = 0;
+  detailPreserveScroll = false;
+  try { localStorage.setItem('wx_detail_order', detailOrder); } catch {}
+  renderSessionDetail();
+  toast(detailOrder === 'desc' ? '已切换：最新轮次在前' : '已切换：按时间正序');
+});
+document.getElementById('sessSortBtn').addEventListener('click', () => {
+  sessSort = sessSort === 'recent' ? 'messages' : sessSort === 'messages' ? 'name' : 'recent';
+  try { localStorage.setItem('wx_sess_sort', sessSort); } catch {}
+  if (lastState) renderState(lastState);
+  toast(sessSort === 'messages' ? '会话排序：消息数最多' : sessSort === 'name' ? '会话排序：按名称 A-Z' : '会话排序：最近活跃');
 });
 document.getElementById('detailActivateBtn').addEventListener('click', () => {
   if (detailSessionId) runAction('use', { sessionId: detailSessionId });
