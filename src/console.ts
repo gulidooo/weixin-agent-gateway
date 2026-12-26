@@ -58,7 +58,7 @@ export function renderConsolePage(options: { authenticated: boolean; setCookieHe
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+html,body{margin:0;overflow-x:hidden;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
 .wrap{max-width:780px;margin:0 auto;padding:14px 16px 64px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
 .head h1{margin:0;font-size:17.5px;font-weight:800;display:flex;align-items:center;gap:8px}
@@ -143,9 +143,9 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"
 .sess-name{font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sess-sub{font-size:12px;color:var(--muted);margin-top:3px}
 .sess-ops{display:flex;gap:7px;flex:none;align-items:center}
-.sess-rename-input{width:136px;padding:6px 9px;font-size:13px;border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:9px}
+.sess-rename-input{width:136px;padding:6px 9px;font-size:16px;border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:9px}
 .row{display:flex;gap:10px;align-items:stretch}
-input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:11px 13px;font:inherit;font-size:14.5px}
+input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:10px 13px;font:inherit;font-size:16px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
 .muted{color:var(--muted);font-size:12.5px}
 .link-btn{display:inline-block;text-decoration:none;background:var(--warn);color:#fff;font-weight:700;font-size:13px;padding:6px 12px;border-radius:9px}
@@ -195,6 +195,15 @@ body.sheet-open{overflow:hidden;touch-action:none}
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .msg-foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border)}
 .search-bar{margin-bottom:12px}
+.search-hist{margin-bottom:14px;padding:10px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--border)}
+.search-hist-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.search-hist-lbl{font-size:12px;font-weight:700;color:var(--muted)}
+.search-hist-clear{border:none;background:transparent;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;padding:2px 4px}
+.search-hist-clear:active{opacity:.65}
+.search-hist-chips{display:flex;flex-wrap:wrap;gap:7px}
+.hist-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--card);border-radius:999px;padding:4px 6px 4px 11px;font-size:12.5px}
+.hist-chip-q{border:none;background:transparent;color:var(--text);font:inherit;font-weight:500;cursor:pointer;padding:0}
+.hist-chip-del{border:none;background:transparent;color:var(--muted);font-size:13px;line-height:1;cursor:pointer;padding:0 3px}
 .search-filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border)}
 .filter-pill{border:1px solid var(--border);background:var(--bg);color:var(--muted);border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
 .filter-pill.active{background:var(--accent);border-color:var(--accent);color:#fff}
@@ -382,6 +391,13 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
           <input type="text" id="searchInput" maxlength="100" placeholder="输入关键词搜索所有历史会话，如：腾讯、水印、像素…">
           <button type="button" class="btn btn-primary" id="searchBtn">搜索</button>
         </div>
+        <div id="searchHistoryBox" class="search-hist" hidden>
+          <div class="search-hist-head">
+            <span class="search-hist-lbl">🕒 历史搜索</span>
+            <button type="button" class="search-hist-clear" id="clearSearchHistBtn">🗑 清空历史</button>
+          </div>
+          <div class="search-hist-chips" id="searchHistoryChips"></div>
+        </div>
         <div class="search-filters" id="searchFilters">
           <button type="button" class="filter-pill active" data-role="">全部消息</button>
           <button type="button" class="filter-pill" data-role="user">只看我说</button>
@@ -499,12 +515,61 @@ let searchCurrentOnly = false;
 let lastSearchQuery = '';
 let detailOrder = 'desc';
 let sessSort = 'recent';
+let searchHistory = [];
 try {
   const savedOrder = localStorage.getItem('wx_detail_order');
   if (savedOrder === 'asc' || savedOrder === 'desc') detailOrder = savedOrder;
   const savedSessSort = localStorage.getItem('wx_sess_sort');
   if (savedSessSort === 'recent' || savedSessSort === 'messages' || savedSessSort === 'name') sessSort = savedSessSort;
+  const savedHist = JSON.parse(localStorage.getItem('wx_search_history') || '[]');
+  if (Array.isArray(savedHist)) {
+    searchHistory = savedHist.filter((x) => typeof x === 'string' && x.trim()).slice(0, 12);
+  }
 } catch {}
+
+function saveSearchHistory() {
+  try { localStorage.setItem('wx_search_history', JSON.stringify(searchHistory.slice(0, 12))); } catch {}
+}
+
+function recordSearchHistory(term) {
+  const clean = String(term || '').trim().slice(0, 60);
+  if (!clean) return;
+  searchHistory = [clean, ...searchHistory.filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, 12);
+  saveSearchHistory();
+  renderSearchHistory();
+}
+
+function renderSearchHistory() {
+  const box = document.getElementById('searchHistoryBox');
+  const host = document.getElementById('searchHistoryChips');
+  if (!box || !host) return;
+  clearEl(host);
+  box.hidden = searchHistory.length === 0;
+  for (const term of searchHistory) {
+    const wrap = document.createElement('span');
+    wrap.className = 'hist-chip';
+    const qBtn = document.createElement('button');
+    qBtn.type = 'button';
+    qBtn.className = 'hist-chip-q';
+    qBtn.textContent = term;
+    qBtn.addEventListener('click', () => {
+      document.getElementById('searchInput').value = term;
+      runConversationSearch();
+    });
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'hist-chip-del';
+    delBtn.setAttribute('aria-label', '删除');
+    delBtn.textContent = '×';
+    delBtn.addEventListener('click', () => {
+      searchHistory = searchHistory.filter((x) => x !== term);
+      saveSearchHistory();
+      renderSearchHistory();
+    });
+    wrap.append(qBtn, delBtn);
+    host.appendChild(wrap);
+  }
+}
 
 function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 
@@ -919,6 +984,7 @@ async function runConversationSearch() {
     return;
   }
   lastSearchQuery = q;
+  recordSearchHistory(q);
   hint.textContent = '检索中…';
   clearEl(host);
   try {
@@ -1760,6 +1826,12 @@ document.getElementById('detailCopyMdBtn').addEventListener('click', () => {
   copyTextToClipboard(lines.join('\\n'));
 });
 document.getElementById('searchBtn').addEventListener('click', () => runConversationSearch());
+document.getElementById('clearSearchHistBtn').addEventListener('click', () => {
+  searchHistory = [];
+  saveSearchHistory();
+  renderSearchHistory();
+  toast('已清空历史搜索');
+});
 document.getElementById('searchInput').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') runConversationSearch();
 });
@@ -1781,6 +1853,7 @@ document.getElementById('searchScopeBtn').addEventListener('click', () => {
 });
 
 renderNav();
+renderSearchHistory();
 renderAuthGate();
 if (isAuthed) loadState();
 </script>
