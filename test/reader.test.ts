@@ -395,6 +395,9 @@ test('End-to-end: gateway unified Grok reader, reader quick actions, colored dif
     // Bottom sheet backdrop & panel must be decoupled siblings so backdrop fade never bleeds opacity onto the sheet
     assert.match(consoleHtml, /<div id="detailBackdrop" class="sheet-backdrop" hidden><\/div>\s*<div id="detailSheet" class="sheet-panel"/);
     assert.match(consoleHtml, /\.sheet-panel\[hidden\]\{display:none\}/);
+    assert.match(consoleHtml, /\.sheet-panel\.detent-peek\{/);
+    assert.match(consoleHtml, /id="sheetConvoExpandBtn"/);
+    assert.match(consoleHtml, /id="sheetReaderPeekCloseBtn"/);
 
     // Unauthenticated state rejected
     const unauthState = await mf.dispatchFetch(`${ORIGIN}/api/console/state`);

@@ -147,6 +147,7 @@ html,body{margin:0;overflow-x:hidden;background:var(--bg);color:var(--text);font
 .row{display:flex;gap:10px;align-items:stretch}
 input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:10px 13px;font:inherit;font-size:16px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
+body.sheet-peek .toast{bottom:calc(98px + env(safe-area-inset-bottom))}
 .muted{color:var(--muted);font-size:12.5px}
 .link-btn{display:inline-block;text-decoration:none;background:var(--warn);color:#fff;font-weight:700;font-size:13px;padding:6px 12px;border-radius:9px}
 .auth-box{max-width:440px;margin:48px auto}
@@ -155,22 +156,35 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
 .auth-err{color:var(--danger);margin-top:10px}
 .summary-box{padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--muted)}
 
-/* Bottom Sheet Drawer: iOS Multi-Detent Draggable Sheet (92dvh Full <-> 62dvh Medium <-> Dismiss) */
+/* Bottom Sheet Drawer: iOS 3-Detent Draggable Sheet (92dvh Full <-> 62dvh Mid <-> Peek Dock <-> Dismiss) */
 body.sheet-open{overflow:hidden;touch-action:none}
+body.sheet-peek .wrap{padding-bottom:112px}
 .sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);transition:opacity .22s ease;animation:fadeIn .18s ease-out}
 .sheet-backdrop[hidden]{display:none}
-.sheet-backdrop.dragging{transition:none!important}
+.sheet-backdrop.dragging{transition:none!important;animation:none!important}
 .sheet-panel{position:fixed;left:0;right:0;bottom:0;margin:0 auto;z-index:41;width:100%;max-width:760px;height:92vh;height:92dvh;max-height:95dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;will-change:transform,height;transition:transform .28s cubic-bezier(.22,1,.36,1),height .28s cubic-bezier(.22,1,.36,1);animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
 .sheet-panel[hidden]{display:none}
 .sheet-panel.detent-mid{height:62vh;height:62dvh}
-.sheet-panel.dragging{transition:none!important}
+.sheet-panel.detent-peek{height:calc(82px + env(safe-area-inset-bottom));box-shadow:0 -8px 26px rgba(15,23,42,.18);border-top-color:var(--accent)}
+.sheet-panel.dragging{transition:none!important;animation:none!important}
 .sheet-panel.dragging .sheet-iframe{pointer-events:none}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 @keyframes slideUp{from{transform:translateY(48px)}to{transform:translateY(0)}}
 .sheet-handle-bar{display:flex;justify-content:center;padding:12px 0 6px;cursor:grab;flex:none;touch-action:none}
 .sheet-handle{width:44px;height:5px;border-radius:999px;background:var(--border)}
-.sheet-head{padding:4px 16px 12px;border-bottom:1px solid var(--border);flex:none;touch-action:none}
-.sheet-push-title-bar{padding:4px 16px 10px;border-bottom:1px solid var(--border);text-align:center;font-size:13.5px;font-weight:700;color:var(--muted);flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:none}
+.sheet-panel.detent-peek .sheet-handle{background:var(--accent);opacity:.55}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 16px 12px;border-bottom:1px solid var(--border);flex:none;touch-action:none}
+.sheet-head-main{min-width:0;flex:1}
+.sheet-push-title-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 16px 10px;border-bottom:1px solid var(--border);flex:none;touch-action:none}
+.sheet-push-title-text{min-width:0;flex:1;text-align:center;font-size:13.5px;font-weight:700;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-peek-ops{display:none;align-items:center;gap:6px;flex:none}
+.sheet-peek-hint{display:none;font-size:11.5px;color:var(--accent);font-weight:600;margin-top:2px}
+.sheet-panel.detent-peek .sheet-peek-ops{display:flex}
+.sheet-panel.detent-peek .sheet-peek-hint{display:block}
+.sheet-panel.detent-peek .detail-meta{display:none}
+.sheet-panel.detent-peek .detail-title{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-panel.detent-peek .sheet-push-title-text{text-align:left;color:var(--text);font-size:15px}
+.sheet-panel.detent-peek .sheet-head,.sheet-panel.detent-peek .sheet-push-title-bar{border-bottom-color:transparent;padding-bottom:calc(10px + env(safe-area-inset-bottom));cursor:pointer}
 .sheet-view{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
 .sheet-iframe{flex:1;width:100%;border:0;background:var(--bg)}
 .sheet-body{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:14px 16px 20px}
@@ -423,9 +437,16 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
 <div id="detailSheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="detailTitle" hidden>
   <div id="sheetHandleBar" class="sheet-handle-bar" title="拖动调节高度或下滑关闭"><div class="sheet-handle"></div></div>
     <div id="sheetConvoView" class="sheet-view">
-      <div class="sheet-head">
-        <div class="detail-title" id="detailTitle">对话详情</div>
-        <div class="detail-meta" id="detailMeta"></div>
+      <div class="sheet-head" id="sheetConvoHead">
+        <div class="sheet-head-main">
+          <div class="detail-title" id="detailTitle">对话详情</div>
+          <div class="detail-meta" id="detailMeta"></div>
+          <div class="sheet-peek-hint">已暂留 · 上拉恢复 · 下滑关闭</div>
+        </div>
+        <div class="sheet-peek-ops">
+          <button type="button" class="btn btn-sm btn-primary" id="sheetConvoExpandBtn">↑ 展开</button>
+          <button type="button" class="btn btn-sm" id="sheetConvoPeekCloseBtn" aria-label="彻底关闭">✕</button>
+        </div>
       </div>
       <div id="detailSheetBody" class="sheet-body">
         <div id="detailSummaryBox" class="detail-summary" hidden>
@@ -450,7 +471,16 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       </div>
     </div>
     <div id="sheetReaderView" class="sheet-view" hidden>
-      <div class="sheet-push-title-bar" id="sheetPushTitle">📖 完整阅览页</div>
+      <div class="sheet-push-title-bar" id="sheetPushHead">
+        <div class="sheet-head-main">
+          <div class="sheet-push-title-text" id="sheetPushTitle">📖 完整阅览页</div>
+          <div class="sheet-peek-hint">已暂留 · 上拉恢复 · 下滑关闭</div>
+        </div>
+        <div class="sheet-peek-ops">
+          <button type="button" class="btn btn-sm btn-primary" id="sheetReaderExpandBtn">↑ 展开</button>
+          <button type="button" class="btn btn-sm" id="sheetReaderPeekCloseBtn" aria-label="彻底关闭">✕</button>
+        </div>
+      </div>
       <iframe id="sheetFrame" class="sheet-iframe" title="阅览页"></iframe>
       <div class="sheet-foot">
         <button type="button" class="btn btn-sm btn-primary" id="sheetBackBtn">← 返回对话</button>
@@ -950,25 +980,43 @@ function popSheetEmbed() {
 }
 
 let sheetDetent = 'full';
+let lastExpandedDetent = 'full';
 let suppressHandleClickUntil = 0;
 
 function setSheetDetent(detent) {
-  sheetDetent = detent === 'mid' ? 'mid' : 'full';
+  sheetDetent = detent === 'peek' ? 'peek' : detent === 'mid' ? 'mid' : 'full';
+  if (sheetDetent !== 'peek') lastExpandedDetent = sheetDetent;
   const sheet = document.getElementById('detailSheet');
+  const backdrop = document.getElementById('detailBackdrop');
   if (sheet) {
     sheet.classList.toggle('detent-mid', sheetDetent === 'mid');
+    sheet.classList.toggle('detent-peek', sheetDetent === 'peek');
     sheet.style.height = '';
     sheet.style.transform = '';
+    sheet.hidden = false;
   }
-  const backdrop = document.getElementById('detailBackdrop');
-  if (backdrop) backdrop.style.opacity = '';
+  if (sheetDetent === 'peek') {
+    if (backdrop) {
+      backdrop.style.opacity = '';
+      backdrop.hidden = true;
+    }
+    document.body.classList.remove('sheet-open');
+    document.body.classList.add('sheet-peek');
+  } else {
+    if (backdrop) {
+      backdrop.hidden = false;
+      backdrop.style.opacity = '';
+    }
+    document.body.classList.remove('sheet-peek');
+    document.body.classList.add('sheet-open');
+  }
 }
 
 function closeDetailSheet() {
   const backdrop = document.getElementById('detailBackdrop');
   const sheet = document.getElementById('detailSheet');
   if (sheet) {
-    sheet.classList.remove('dragging', 'detent-mid');
+    sheet.classList.remove('dragging', 'detent-mid', 'detent-peek');
     sheet.style.height = '';
     sheet.style.transform = '';
     sheet.hidden = true;
@@ -979,10 +1027,11 @@ function closeDetailSheet() {
     backdrop.hidden = true;
   }
   sheetDetent = 'full';
+  lastExpandedDetent = 'full';
   document.getElementById('sheetReaderView').hidden = true;
   document.getElementById('sheetConvoView').hidden = false;
   document.getElementById('sheetFrame').src = 'about:blank';
-  document.body.classList.remove('sheet-open');
+  document.body.classList.remove('sheet-open', 'sheet-peek');
   if (sheetEmbedDirect) {
     sheetEmbedDirect = false;
     loadState(true).catch(() => {});
@@ -993,13 +1042,14 @@ function setupSheetDragPhysics() {
   const sheet = document.getElementById('detailSheet');
   const backdrop = document.getElementById('detailBackdrop');
   const handle = document.getElementById('sheetHandleBar');
-  const convoHead = document.querySelector('#sheetConvoView .sheet-head');
-  const pushHead = document.getElementById('sheetPushTitle');
+  const convoHead = document.getElementById('sheetConvoHead');
+  const pushHead = document.getElementById('sheetPushHead');
   const bodyEl = document.getElementById('detailSheetBody');
   if (!sheet || !backdrop) return;
 
   let dragging = false;
   let fromBody = false;
+  let startDetent = 'full';
   let startY = 0;
   let lastY = 0;
   let prevY = 0;
@@ -1011,13 +1061,16 @@ function setupSheetDragPhysics() {
   let fullPx = 0;
   let midPx = 0;
   let maxPx = 0;
+  let peekPx = 86;
 
   const beginDrag = (clientY, isBody) => {
     const vh = window.innerHeight || document.documentElement.clientHeight || 800;
     fullPx = Math.round(vh * 0.92);
     midPx = Math.round(vh * 0.62);
     maxPx = Math.round(vh * 0.95);
-    startHeightPx = Math.round(sheet.getBoundingClientRect().height) || (sheetDetent === 'mid' ? midPx : fullPx);
+    startDetent = sheetDetent;
+    startHeightPx = Math.round(sheet.getBoundingClientRect().height) || (sheetDetent === 'peek' ? 86 : sheetDetent === 'mid' ? midPx : fullPx);
+    peekPx = startDetent === 'peek' ? Math.max(76, startHeightPx) : 92;
     dragging = true;
     fromBody = isBody;
     startY = clientY;
@@ -1057,17 +1110,26 @@ function setupSheetDragPhysics() {
 
     const targetH = startHeightPx - dy;
     if (targetH >= midPx) {
-      // Anchor bottom edge strictly to viewport bottom; grow/shrink height smoothly
+      // Full <-> Mid: bottom stays strictly anchored to viewport bottom; full dimmed backdrop
       const h = targetH <= fullPx ? targetH : Math.min(maxPx, fullPx + (targetH - fullPx) * 0.22);
       sheet.style.height = Math.round(h) + 'px';
       sheet.style.transform = 'translateY(0px)';
+      backdrop.hidden = false;
       backdrop.style.opacity = '1';
+    } else if (targetH >= peekPx) {
+      // Mid <-> Peek: bottom stays strictly anchored; backdrop smoothly cross-fades 1 <-> 0
+      sheet.style.height = Math.round(targetH) + 'px';
+      sheet.style.transform = 'translateY(0px)';
+      const ratio = Math.max(0, Math.min(1, (targetH - peekPx) / Math.max(1, midPx - peekPx)));
+      backdrop.hidden = ratio <= 0.02;
+      backdrop.style.opacity = String(ratio);
     } else {
-      // Below mid detent: keep sheet opaque at midPx height, slide down and fade ONLY the sibling backdrop
-      const overflow = midPx - targetH;
-      sheet.style.height = midPx + 'px';
+      // Below Peek -> Dismiss: lock peek height, slide mini bar off viewport bottom
+      const overflow = peekPx - targetH;
+      sheet.style.height = peekPx + 'px';
       sheet.style.transform = 'translateY(' + Math.round(overflow) + 'px)';
-      backdrop.style.opacity = String(Math.max(0.12, 1 - overflow / 360));
+      backdrop.style.opacity = '0';
+      backdrop.hidden = true;
     }
   };
 
@@ -1086,21 +1148,51 @@ function setupSheetDragPhysics() {
     const avgVy = dy / dt;
     const vy = Date.now() - prevT < 120 ? lastVy : avgVy;
     const targetH = startHeightPx - dy;
-    const overflow = Math.max(0, midPx - targetH);
+    const overflow = Math.max(0, peekPx - targetH);
 
-    const shouldDismiss =
-      vy > 0.65 ||
-      overflow > 110 ||
-      (startHeightPx <= midPx + 24 && overflow > 60 && vy > 0.25);
-
-    if (shouldDismiss) {
+    const dismissSheet = () => {
       sheet.style.transform = 'translateY(100%)';
       backdrop.style.opacity = '0';
-      setTimeout(() => closeDetailSheet(), 220);
-    } else if (vy < -0.35 || (overflow === 0 && targetH > (fullPx + midPx) / 2)) {
-      setSheetDetent('full');
-    } else {
+      setTimeout(() => closeDetailSheet(), 210);
+    };
+
+    if (startDetent === 'peek') {
+      if (overflow > 24 || vy > 0.32) {
+        dismissSheet();
+      } else if (vy < -0.55 || targetH > (fullPx + midPx) / 2) {
+        setSheetDetent('full');
+      } else if (vy < -0.22 || targetH > peekPx + 48) {
+        setSheetDetent('mid');
+      } else {
+        setSheetDetent('peek');
+      }
+      return;
+    }
+
+    // Started in full or mid
+    if (overflow > 32) {
+      dismissSheet();
+      return;
+    }
+
+    if (startDetent === 'mid') {
+      if (vy < -0.32 || targetH > (fullPx + midPx) / 2) {
+        setSheetDetent('full');
+      } else if (vy > 0.35 || targetH < (midPx + peekPx) / 2) {
+        setSheetDetent('peek');
+      } else {
+        setSheetDetent('mid');
+      }
+      return;
+    }
+
+    // Started in full
+    if (vy > 0.72 || targetH < (midPx + peekPx) / 2) {
+      setSheetDetent('peek');
+    } else if (vy > 0.28 || targetH < (fullPx + midPx) / 2) {
       setSheetDetent('mid');
+    } else {
+      setSheetDetent('full');
     }
   };
 
@@ -1108,6 +1200,7 @@ function setupSheetDragPhysics() {
     if (!el) return;
     el.addEventListener('touchstart', (ev) => {
       if (ev.touches.length !== 1) return;
+      if (ev.target && ev.target.closest && ev.target.closest('button, a')) return;
       if (isBody && bodyEl && bodyEl.scrollTop > 0) return;
       beginDrag(ev.touches[0].clientY, isBody);
     }, { passive: true });
@@ -1124,9 +1217,11 @@ function setupSheetDragPhysics() {
   bindDragZone(pushHead, false);
   bindDragZone(bodyEl, true);
 
-  // Desktop mouse drag on handle bar
-  if (handle) {
-    handle.addEventListener('mousedown', (ev) => {
+  // Desktop mouse drag on handle bar & header
+  for (const dragEl of [handle, convoHead, pushHead]) {
+    if (!dragEl) continue;
+    dragEl.addEventListener('mousedown', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('button, a')) return;
       beginDrag(ev.clientY, false);
       const onMove = (mEv) => moveDrag(mEv.clientY, mEv);
       const onUp = () => {
@@ -1967,17 +2062,44 @@ document.getElementById('dispatchBtn').addEventListener('click', () => {
 });
 document.getElementById('detailCloseBtn').addEventListener('click', () => closeDetailSheet());
 document.getElementById('sheetReaderCloseBtn').addEventListener('click', () => closeDetailSheet());
+document.getElementById('sheetConvoPeekCloseBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  closeDetailSheet();
+});
+document.getElementById('sheetReaderPeekCloseBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  closeDetailSheet();
+});
+document.getElementById('sheetConvoExpandBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  setSheetDetent(lastExpandedDetent);
+});
+document.getElementById('sheetReaderExpandBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  setSheetDetent(lastExpandedDetent);
+});
 document.getElementById('sheetBackBtn').addEventListener('click', () => popSheetEmbed());
 document.getElementById('sheetHandleBar').addEventListener('click', () => {
   if (Date.now() < suppressHandleClickUntil) return;
-  setSheetDetent(sheetDetent === 'full' ? 'mid' : 'full');
+  if (sheetDetent === 'peek') setSheetDetent(lastExpandedDetent);
+  else setSheetDetent(sheetDetent === 'full' ? 'mid' : 'full');
 });
+for (const hdr of [document.getElementById('sheetConvoHead'), document.getElementById('sheetPushHead')]) {
+  if (!hdr) continue;
+  hdr.addEventListener('click', (ev) => {
+    if (Date.now() < suppressHandleClickUntil) return;
+    if (ev.target && ev.target.closest && ev.target.closest('button, a')) return;
+    if (sheetDetent === 'peek') setSheetDetent(lastExpandedDetent);
+  });
+}
 document.getElementById('detailBackdrop').addEventListener('click', (ev) => {
-  if (ev.target === ev.currentTarget) closeDetailSheet();
+  if (ev.target === ev.currentTarget) setSheetDetent('peek');
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && !document.getElementById('detailBackdrop').hidden) {
-    if (!document.getElementById('sheetReaderView').hidden) popSheetEmbed();
+  const sheet = document.getElementById('detailSheet');
+  if (ev.key === 'Escape' && sheet && !sheet.hidden) {
+    if (!document.getElementById('sheetReaderView').hidden && sheetDetent !== 'peek') popSheetEmbed();
+    else if (sheetDetent !== 'peek') setSheetDetent('peek');
     else closeDetailSheet();
   }
 });
