@@ -80,7 +80,11 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
   const authCtx=cookieKey?await account.resolveConsoleAuth(cookieKey):null;
   return renderConsolePage({
    authenticated:Boolean(authCtx?.authenticated),
-   ...(authCtx?.authenticated&&cookieKey?{setCookieHeader:buildConsoleCookie(cookieKey,authCtx.ttlSeconds)}:{}),
+   ...(authCtx?.authenticated&&cookieKey
+    ?{setCookieHeader:buildConsoleCookie(cookieKey,authCtx.ttlSeconds)}
+    :cookieKey
+      ?{setCookieHeader:buildConsoleCookie('',0)}
+      :{}),
   });
  }
  if(url.pathname==='/api/console/pair/start' && request.method==='POST'){
