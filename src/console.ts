@@ -167,6 +167,11 @@ body.sheet-open{overflow:hidden;touch-action:none}
 .sheet-head-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px}
 .sheet-close{border:1px solid var(--border);background:var(--bg);color:var(--muted);width:32px;height:32px;border-radius:999px;font-size:15px;font-weight:700;cursor:pointer;flex:none;display:inline-flex;align-items:center;justify-content:center}
 .sheet-close:active{opacity:.7}
+.sheet-view{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+.sheet-push-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 12px;border-bottom:1px solid var(--border);flex:none}
+.sheet-push-title{flex:1;min-width:0;text-align:center;font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-push-right{display:flex;align-items:center;gap:6px;flex:none}
+.sheet-iframe{flex:1;width:100%;border:0;background:var(--bg)}
 .sheet-body{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:14px 16px calc(24px + env(safe-area-inset-bottom))}
 .detail-title{font-size:16px;font-weight:800;line-height:1.3}
 .detail-meta{font-size:12px;color:var(--muted);margin-top:3px}
@@ -387,36 +392,49 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
   </div>
 </div>
 
-<!-- Bottom Sheet Drawer: Conversation Detail -->
+<!-- Bottom Sheet Drawer: Conversation Detail + In-Sheet Push Reader/Approval View -->
 <div id="detailBackdrop" class="sheet-backdrop" hidden>
   <div id="detailSheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
     <div id="sheetHandleBar" class="sheet-handle-bar" title="关闭"><div class="sheet-handle"></div></div>
-    <div class="sheet-head">
-      <div class="sheet-head-top">
-        <div>
-          <div class="detail-title" id="detailTitle">对话详情</div>
-          <div class="detail-meta" id="detailMeta"></div>
+    <div id="sheetConvoView" class="sheet-view">
+      <div class="sheet-head">
+        <div class="sheet-head-top">
+          <div>
+            <div class="detail-title" id="detailTitle">对话详情</div>
+            <div class="detail-meta" id="detailMeta"></div>
+          </div>
+          <button type="button" class="sheet-close" id="detailCloseBtn" aria-label="关闭">✕</button>
         </div>
-        <button type="button" class="sheet-close" id="detailCloseBtn" aria-label="关闭">✕</button>
+        <div class="detail-ops">
+          <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
+          <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
+          <button type="button" class="btn btn-sm" id="detailJumpBottomBtn">↓ 最新</button>
+          <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
+        </div>
       </div>
-      <div class="detail-ops">
-        <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
-        <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
-        <button type="button" class="btn btn-sm" id="detailJumpBottomBtn">↓ 最新</button>
-        <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
+      <div id="detailSheetBody" class="sheet-body">
+        <div id="detailSummaryBox" class="detail-summary" hidden>
+          <div class="detail-summary-lbl">📝 跨端滚动记忆摘要</div>
+          <div id="detailSummaryText"></div>
+        </div>
+        <div id="detailMoreWrap" class="detail-more-wrap" hidden>
+          <button type="button" class="btn btn-sm" id="detailLoadMoreBtn">↑ 加载更早消息</button>
+        </div>
+        <div class="turn-list" id="detailTurnList">
+          <div class="muted">正在加载对话记录…</div>
+        </div>
       </div>
     </div>
-    <div id="detailSheetBody" class="sheet-body">
-      <div id="detailSummaryBox" class="detail-summary" hidden>
-        <div class="detail-summary-lbl">📝 跨端滚动记忆摘要</div>
-        <div id="detailSummaryText"></div>
+    <div id="sheetReaderView" class="sheet-view" hidden>
+      <div class="sheet-push-bar">
+        <button type="button" class="btn btn-sm" id="sheetBackBtn">← 返回对话</button>
+        <div class="sheet-push-title" id="sheetPushTitle">📖 完整阅览页</div>
+        <div class="sheet-push-right">
+          <a class="btn btn-sm" id="sheetExtLink" href="#" target="_blank" rel="noopener noreferrer">↗ 独立页</a>
+          <button type="button" class="sheet-close" id="sheetReaderCloseBtn" aria-label="关闭">✕</button>
+        </div>
       </div>
-      <div id="detailMoreWrap" class="detail-more-wrap" hidden>
-        <button type="button" class="btn btn-sm" id="detailLoadMoreBtn">↑ 加载更早消息</button>
-      </div>
-      <div class="turn-list" id="detailTurnList">
-        <div class="muted">正在加载对话记录…</div>
-      </div>
+      <iframe id="sheetFrame" class="sheet-iframe" title="阅览页"></iframe>
     </div>
   </div>
 </div>
@@ -588,7 +606,17 @@ function appendRichText(parent, text, query) {
     a.className = 'msg-link';
     a.href = urlStr;
     a.rel = 'noopener noreferrer';
-    if (!urlStr.startsWith(window.location.origin + '/')) a.target = '_blank';
+    const embedMatch = /^https?:\\/\\/[^/]+(\\/(?:r|a)\\/[A-Za-z0-9_-]{32,64})(?:\\?.*)?$/i.exec(urlStr);
+    if (embedMatch && urlStr.startsWith(window.location.origin + '/')) {
+      const embedPath = embedMatch[1];
+      const embedLabel = embedPath.startsWith('/a/') ? '⚠️ Diff 审批' : '📖 完整阅览页';
+      a.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        pushSheetEmbed(embedPath, embedLabel, false);
+      });
+    } else if (!urlStr.startsWith(window.location.origin + '/')) {
+      a.target = '_blank';
+    }
     a.textContent = urlStr;
     parent.appendChild(a);
     if (trailing) parent.appendChild(document.createTextNode(trailing));
@@ -736,11 +764,12 @@ function renderSessionDetail() {
     }
     const readerTok = e.readerToken || ((/\\/r\\/([A-Za-z0-9_-]{32,64})/.exec(fullText) || [])[1] || '');
     if (readerTok) {
-      const link = document.createElement('a');
-      link.className = 'btn btn-sm btn-primary';
-      link.href = '/r/' + encodeURIComponent(readerTok);
-      link.textContent = '📖 完整阅览页';
-      foot.appendChild(link);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm btn-primary';
+      btn.textContent = '📖 完整阅览页';
+      btn.addEventListener('click', () => pushSheetEmbed('/r/' + encodeURIComponent(readerTok), '📖 完整阅览页', false));
+      foot.appendChild(btn);
     }
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
@@ -790,14 +819,63 @@ async function loadSessionDetail(sessionId, opts = {}) {
   renderSessionDetail();
 }
 
+let sheetEmbedDirect = false;
+let savedConvoScrollTop = 0;
+
+function pushSheetEmbed(embedPath, label, direct = false) {
+  sheetEmbedDirect = Boolean(direct);
+  const backdrop = document.getElementById('detailBackdrop');
+  const convoView = document.getElementById('sheetConvoView');
+  const readerView = document.getElementById('sheetReaderView');
+  const bodyEl = document.getElementById('detailSheetBody');
+  if (!direct && bodyEl && !convoView.hidden) {
+    savedConvoScrollTop = bodyEl.scrollTop;
+  }
+  document.getElementById('sheetBackBtn').textContent = direct ? '← 返回控制台' : '← 返回对话';
+  document.getElementById('sheetPushTitle').textContent = label || '📖 完整阅览页';
+  document.getElementById('sheetExtLink').href = embedPath;
+  document.getElementById('sheetFrame').src = embedPath;
+  convoView.hidden = true;
+  readerView.hidden = false;
+  backdrop.hidden = false;
+  document.body.classList.add('sheet-open');
+}
+
+function popSheetEmbed() {
+  const convoView = document.getElementById('sheetConvoView');
+  const readerView = document.getElementById('sheetReaderView');
+  const frame = document.getElementById('sheetFrame');
+  frame.src = 'about:blank';
+  if (sheetEmbedDirect) {
+    closeDetailSheet();
+    loadState(true).catch(() => {});
+    return;
+  }
+  readerView.hidden = true;
+  convoView.hidden = false;
+  const bodyEl = document.getElementById('detailSheetBody');
+  if (bodyEl) bodyEl.scrollTop = savedConvoScrollTop;
+}
+
 function closeDetailSheet() {
   document.getElementById('detailBackdrop').hidden = true;
+  document.getElementById('sheetReaderView').hidden = true;
+  document.getElementById('sheetConvoView').hidden = false;
+  document.getElementById('sheetFrame').src = 'about:blank';
   document.body.classList.remove('sheet-open');
+  if (sheetEmbedDirect) {
+    sheetEmbedDirect = false;
+    loadState(true).catch(() => {});
+  }
 }
 
 function openSessionDetailTab(sessionId, highlightId = 0) {
+  sheetEmbedDirect = false;
   detailSessionId = sessionId;
   detailHighlightId = highlightId;
+  document.getElementById('sheetReaderView').hidden = true;
+  document.getElementById('sheetConvoView').hidden = false;
+  document.getElementById('sheetFrame').src = 'about:blank';
   const backdrop = document.getElementById('detailBackdrop');
   backdrop.hidden = false;
   document.body.classList.add('sheet-open');
@@ -1215,8 +1293,13 @@ function renderState(s) {
     left.append(strong, sub);
     const link = document.createElement('a');
     link.className = 'link-btn';
-    link.href = '/a/' + encodeURIComponent(ap.token);
+    const apprPath = '/a/' + encodeURIComponent(ap.token);
+    link.href = apprPath;
     link.textContent = '查看 Diff';
+    link.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      pushSheetEmbed(apprPath, '⚠️ ' + ap.title, true);
+    });
     row.append(left, link);
     box.appendChild(row);
     apprHost.appendChild(box);
@@ -1596,12 +1679,17 @@ document.getElementById('dispatchBtn').addEventListener('click', () => {
   runAction('dispatch', { text });
 });
 document.getElementById('detailCloseBtn').addEventListener('click', () => closeDetailSheet());
+document.getElementById('sheetReaderCloseBtn').addEventListener('click', () => closeDetailSheet());
+document.getElementById('sheetBackBtn').addEventListener('click', () => popSheetEmbed());
 document.getElementById('sheetHandleBar').addEventListener('click', () => closeDetailSheet());
 document.getElementById('detailBackdrop').addEventListener('click', (ev) => {
   if (ev.target === ev.currentTarget) closeDetailSheet();
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && !document.getElementById('detailBackdrop').hidden) closeDetailSheet();
+  if (ev.key === 'Escape' && !document.getElementById('detailBackdrop').hidden) {
+    if (!document.getElementById('sheetReaderView').hidden) popSheetEmbed();
+    else closeDetailSheet();
+  }
 });
 document.getElementById('detailJumpBottomBtn').addEventListener('click', () => {
   const bodyEl = document.getElementById('detailSheetBody');
@@ -1661,7 +1749,7 @@ if (isAuthed) loadState();
   const headers = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'private, no-store',
-    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'X-Robots-Tag': 'noindex, nofollow',
