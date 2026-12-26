@@ -31,6 +31,7 @@ import {
   sendWeChatImage,
   shortModelTag,
 } from './executors.mjs';
+import { handleDaemonRpc } from './rpc-handlers.mjs';
 
 function parseBool(raw, fallback = false) {
   if (raw === undefined || raw === '') return fallback;
@@ -453,6 +454,15 @@ async function main() {
           stepCount: 0,
           completedSteps: [],
         };
+        const liveLogs = [{ ts: startedAt, text: `任务已接入 ${config.workerLabel}（工作区：${resolvedWs.name} · 模型：${effectiveModel}）` }];
+        const appendLiveLog = (text) => {
+          const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+          if (!clean) return;
+          const prev = liveLogs[liveLogs.length - 1];
+          if (prev && prev.text === clean) return;
+          liveLogs.push({ ts: Date.now(), text: clean });
+          if (liveLogs.length > 30) liveLogs.splice(0, liveLogs.length - 30);
+        };
 
         const pushLiveStatus = () => {
           if (controller.signal.aborted) return;
@@ -466,6 +476,7 @@ async function main() {
             currentStep: liveStatus.currentStep,
             stepCount: liveStatus.stepCount,
             completedSteps: liveStatus.completedSteps,
+            liveLogs: liveLogs.slice(-30),
             startedAt,
             typing: true,
           });
@@ -525,6 +536,7 @@ async function main() {
             inboxDir,
             onStatus: (snapshot) => {
               liveStatus = snapshot;
+              if (snapshot?.currentStep) appendLiveLog(snapshot.currentStep);
               pushLiveStatus();
             },
           });
@@ -851,6 +863,22 @@ async function main() {
         case 'cancel':
           lastPongAt = Date.now();
           handleCancel(frame);
+          break;
+        case 'rpc':
+          lastPongAt = Date.now();
+          (async () => {
+            try {
+              const data = await handleDaemonRpc(frame, { config, harness, capabilities });
+              sendFrame({ type: 'rpc_result', rpcId: frame.rpcId, ok: true, data });
+            } catch (err) {
+              sendFrame({
+                type: 'rpc_result',
+                rpcId: frame.rpcId,
+                ok: false,
+                error: redactSecrets(err instanceof Error ? err.message : String(err), [config.bridgeToken]).slice(0, 260),
+              });
+            }
+          })();
           break;
         default:
           break;

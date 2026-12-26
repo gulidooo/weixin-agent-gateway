@@ -4,6 +4,7 @@ import {setupPage} from './setup';
 import {renderReaderHtmlPage,renderReaderNotFoundPage,type ReaderDocMeta} from './reader';
 import {renderApprovalHtmlPage,renderApprovalNotFoundPage} from './approval';
 import {CONSOLE_COOKIE_NAME,CONSOLE_KEY_TTL_MS,buildConsoleCookie,parseCookie,renderConsolePage} from './console';
+import {renderConsoleAppIconSvg,renderPwaManifest} from './console-features';
 import {handleOAuth,ownerAuthenticated,oauthChallenge,oauthIssuer} from './oauth';
 import {equalSecret,sha256,type OAuthGrant} from './oauth-crypto';
 import {validateCallbackUrl} from './events';
@@ -52,16 +53,37 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    return Response.json({error:err instanceof Error?err.message:'审批操作失败'},{status:400,headers:{'Cache-Control':'no-store'}});
   }
  }
+ // PWA manifest & vector icon for iOS/Android "Add to Home Screen" standalone app
+ if(url.pathname==='/manifest.webmanifest' && request.method==='GET'){
+  const k=url.searchParams.get('k')?.trim()||'';
+  return renderPwaManifest(k?`/console?k=${encodeURIComponent(k)}`:'/console');
+ }
+ if(url.pathname==='/console-icon.svg' && request.method==='GET'){
+  return renderConsoleAppIconSvg();
+ }
  // Mobile Web Console routes (/console + /api/console/*)
  if(url.pathname==='/console' && request.method==='GET'){
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
   const queryKey=url.searchParams.get('k')?.trim()||'';
-  if(queryKey && await account.validateConsoleKey(queryKey)){
-   return renderConsolePage({authenticated:true,setCookieHeader:buildConsoleCookie(queryKey,CONSOLE_KEY_TTL_MS/1000),stripKeyQuery:true});
+  const bookmarkMode=url.searchParams.get('bookmark')==='1';
+  if(queryKey){
+   const meta=await account.getConsoleKeyMeta(queryKey);
+   if(meta.valid){
+    return renderConsolePage({
+     authenticated:true,
+     setCookieHeader:buildConsoleCookie(queryKey,meta.ttlSeconds),
+     stripKeyQuery:!bookmarkMode,
+     bookmarkSetup:bookmarkMode,
+     manifestQueryKey:bookmarkMode?queryKey:undefined,
+    });
+   }
   }
   const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
-  const authed=cookieKey?await account.validateConsoleKey(cookieKey):false;
-  return renderConsolePage({authenticated:authed});
+  const cookieMeta=cookieKey?await account.getConsoleKeyMeta(cookieKey):{valid:false,kind:'session' as const,ttlSeconds:0};
+  return renderConsolePage({
+   authenticated:cookieMeta.valid,
+   ...(cookieMeta.valid&&cookieKey?{setCookieHeader:buildConsoleCookie(cookieKey,cookieMeta.ttlSeconds)}:{}),
+  });
  }
  if(url.pathname==='/api/console/unlock' && request.method==='POST'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
@@ -69,8 +91,9 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
   let key='';
   try{const b=await request.json() as {key?:string};key=(b.key??'').trim();}catch{return Response.json({error:'Invalid JSON'},{status:400});}
   const passcode=(env as Env & {CONSOLE_PASSCODE?:string}).CONSOLE_PASSCODE?.trim()||'';
-  if(await account.validateConsoleKey(key)){
-   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(key,CONSOLE_KEY_TTL_MS/1000)}});
+  const keyMeta=await account.getConsoleKeyMeta(key);
+  if(keyMeta.valid){
+   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(key,keyMeta.ttlSeconds)}});
   }
   const matchedPass=passcode.length>=6 && await equalSecret(key,passcode);
   const matchedAgent=(env.AGENT_TOKEN?.length??0)>=32 && await equalSecret(key,env.AGENT_TOKEN!);
@@ -85,7 +108,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie('',0)}});
  }
- if(url.pathname==='/api/console/state' || url.pathname==='/api/console/action' || url.pathname==='/api/console/session' || url.pathname==='/api/console/search'){
+ if(url.pathname==='/api/console/state' || url.pathname==='/api/console/action' || url.pathname==='/api/console/rpc' || url.pathname==='/api/console/session' || url.pathname==='/api/console/search'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
   const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
@@ -123,6 +146,10 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    if(url.pathname==='/api/console/action' && request.method==='POST'){
     const body=await request.json() as Record<string,unknown>;
     return Response.json(await account.executeConsoleAction(body),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/rpc' && request.method==='POST'){
+    const body=await request.json() as Record<string,unknown>;
+    return Response.json(await account.executeConsoleRpc(body),{headers:{'Cache-Control':'no-store'}});
    }
    return new Response('Method not allowed',{status:405});
   }catch(err){

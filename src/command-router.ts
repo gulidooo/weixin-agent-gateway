@@ -1022,7 +1022,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '注：云端 Grok 不支持切换模型、推理强度与本地工作区',
         '',
         '【控制与帮助】',
-        '/console — 打开个人移动控制台（免背指令、暂存篮与策略开关）',
+        '控制台 / 面板 / /console — 打开个人移动控制台（支持 365 天免密书签与添加到主屏幕）',
         '/clear — 清空已暂存的图片/文件附件篮',
         '/ps — 查看当前任务实时步骤与耗时（零打扰）',
         '/stop — 立即中断正在运行的本地任务',
