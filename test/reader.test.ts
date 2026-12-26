@@ -392,6 +392,9 @@ test('End-to-end: gateway unified Grok reader, reader quick actions, colored dif
     assert.match(consoleHtml, /网关实时控制台/);
     assert.match(consoleHtml, /网关实时进度与人工干预/);
     assert.match(consoleHtml, /网关实时事件流/);
+    // Bottom sheet backdrop & panel must be decoupled siblings so backdrop fade never bleeds opacity onto the sheet
+    assert.match(consoleHtml, /<div id="detailBackdrop" class="sheet-backdrop" hidden><\/div>\s*<div id="detailSheet" class="sheet-panel"/);
+    assert.match(consoleHtml, /\.sheet-panel\[hidden\]\{display:none\}/);
 
     // Unauthenticated state rejected
     const unauthState = await mf.dispatchFetch(`${ORIGIN}/api/console/state`);
