@@ -8,7 +8,7 @@
 
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { redactSecrets, resolveWorkspaceDir, spawnCommand } from './executors.mjs';
+import { downloadInboundAttachments, redactSecrets, resolveWorkspaceDir, spawnCommand } from './executors.mjs';
 
 const BLOCKED_SEGMENTS = new Set([
   '.git',
@@ -123,7 +123,7 @@ export async function handleDaemonRpc(frame, ctx) {
         text: metaPrompt,
         _rawPrompt: metaPrompt,
         model: typeof params.model === 'string' && params.model.trim() ? params.model.trim() : '',
-        effort: 'low',
+        effort: config.runtime === 'codex' ? 'low' : '',
         workspace: ws.name,
         hasAttachment: false,
         attachments: [],
@@ -131,7 +131,7 @@ export async function handleDaemonRpc(frame, ctx) {
       const outcome = await harness.runTurn(
         ephemeralEvent,
         {},
-        { ...config, execTimeoutMs: Math.min(config.execTimeoutMs || 120_000, 75_000) },
+        { ...config, execTimeoutMs: Math.min(config.execTimeoutMs || 150_000, 120_000) },
         undefined,
         {
           cwd: ws.path,
@@ -147,6 +147,76 @@ export async function handleDaemonRpc(frame, ctx) {
         model: outcome.modelUsed || config.workerLabel,
         workerLabel: config.workerLabel,
         runtime: config.runtime,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+
+    case 'tenant_turn': {
+      const prompt = String(params.prompt || '').trim();
+      if (!prompt) throw new Error('prompt is required');
+      const blockedPaths = Array.isArray(params.blockedPaths)
+        ? params.blockedPaths.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+        : ['inote/personal', 'personal', '.env', '.ssh'];
+      const ws = resolveWorkspaceDir(String(params.workspace || ''), workspaces, config.workdir);
+      const startedAt = Date.now();
+      const rawAtts = Array.isArray(params.attachments) ? params.attachments : [];
+      const eventForDl = {
+        messageId: `tenant-${Date.now()}`,
+        hasAttachment: rawAtts.length > 0,
+        attachments: rawAtts,
+      };
+      let localAttachments = [];
+      let inboxDir = '';
+      if (rawAtts.length > 0) {
+        try {
+          const dl = await downloadInboundAttachments(config.gatewayUrl, config.bridgeToken, eventForDl);
+          localAttachments = dl.files;
+          inboxDir = dl.inboxDir;
+        } catch {
+          // Best-effort attachment download
+        }
+      }
+      const attHint =
+        localAttachments.length > 0
+          ? `\n\n【用户随本条消息附带的本地临时文件（只读查看）】\n${localAttachments.map((f, i) => `${i + 1}. ${f.name} -> ${f.path}`).join('\n')}`
+          : '';
+      const rawPrompt = `${prompt}${attHint}`;
+      const ephemeralEvent = {
+        messageId: eventForDl.messageId,
+        sessionId: `tenant-${String(params.sessionId || Date.now())}`,
+        sessionName: String(params.sessionName || 'family-chat'),
+        text: rawPrompt,
+        _rawPrompt: rawPrompt,
+        model: typeof params.model === 'string' && params.model.trim() ? params.model.trim() : '',
+        effort: typeof params.effort === 'string' && params.effort.trim() ? params.effort.trim() : '',
+        workspace: ws.name,
+        hasAttachment: localAttachments.length > 0,
+        attachments: rawAtts,
+      };
+      const outcome = await harness.runTurn(
+        ephemeralEvent,
+        {},
+        { ...config, execTimeoutMs: Math.min(config.execTimeoutMs || 180_000, 150_000) },
+        undefined,
+        {
+          cwd: ws.path,
+          workspaceName: ws.name,
+          localAttachments,
+          inboxDir,
+        },
+      );
+      if (!outcome.ok || !outcome.replyText) {
+        throw new Error(outcome.error || '节点执行未返回有效回复');
+      }
+      // Redact any accidental mention of bridgeToken and echo blocked guardrail list metadata
+      return {
+        text: redactSecrets(outcome.replyText, [config.bridgeToken]),
+        model: outcome.modelUsed || '',
+        effort: outcome.effortUsed || '',
+        workspace: ws.name,
+        workerLabel: config.workerLabel,
+        runtime: config.runtime,
+        blockedPathsCount: blockedPaths.length,
         latencyMs: Date.now() - startedAt,
       };
     }

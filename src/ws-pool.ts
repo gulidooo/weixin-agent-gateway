@@ -101,9 +101,13 @@ export interface WsRpcResult {
 export interface WsInboundResult {
   kind: 'ping' | 'ack' | 'nack' | 'result' | 'capabilities' | 'progress' | 'status' | 'rpc_result' | 'ignored';
   workerId?: string;
+  workerLabel?: string;
+  runtime?: string;
   sessionId?: string;
   deliveryId?: string;
   messageId?: string;
+  rpcId?: string;
+  rpcData?: unknown;
   ok?: boolean;
   repliedViaMcp?: boolean;
   ready?: boolean;
@@ -562,22 +566,33 @@ export class WsWorkerPool {
 
       case 'rpc_result': {
         const rpcId = typeof parsed.rpcId === 'string' ? parsed.rpcId : '';
+        const ok = parsed.ok === true;
+        const errText = typeof parsed.error === 'string' ? parsed.error.slice(0, 300) : undefined;
         if (rpcId) {
           const entry = this.pendingRpcs.get(rpcId);
           if (entry && entry.socket === ws) {
             clearTimeout(entry.timer);
             this.pendingRpcs.delete(rpcId);
             entry.resolve({
-              ok: parsed.ok === true,
+              ok,
               workerId: entry.workerId,
               workerLabel: entry.workerLabel,
               runtime: entry.runtime,
               ...(parsed.data !== undefined ? { data: parsed.data } : {}),
-              ...(typeof parsed.error === 'string' ? { error: parsed.error.slice(0, 300) } : {}),
+              ...(errText ? { error: errText } : {}),
             });
           }
         }
-        return { kind: 'rpc_result', workerId: meta.workerId };
+        return {
+          kind: 'rpc_result',
+          workerId: meta.workerId,
+          workerLabel: meta.label,
+          runtime: meta.runtime,
+          rpcId,
+          ok,
+          ...(parsed.data !== undefined ? { rpcData: parsed.data } : {}),
+          ...(errText ? { error: errText } : {}),
+        };
       }
 
       case 'progress': {
@@ -968,6 +983,43 @@ export class WsWorkerPool {
     clearTimeout(entry.timer);
     this.pending.delete(deliveryId);
     entry.resolve(outcome);
+  }
+
+  /**
+   * Fires an asynchronous hibernation-safe RPC frame and immediately returns the rpcId.
+   * The matching `rpc_result` arrives later in `handleMessage()` and is correlated via DO SQLite.
+   */
+  sendRpcAsync(
+    targetOrWorkerId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    now = Date.now(),
+  ): { ok: true; rpcId: string; workerId: string; workerLabel: string; runtime: string } | { ok: false; error: string } {
+    let candidates = targetOrWorkerId.trim() ? this.matchCandidates(targetOrWorkerId, now) : [];
+    if (!candidates.length && !targetOrWorkerId.trim()) {
+      for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+        const meta = readAttachment(ws);
+        if (!meta || !meta.ready || ws.readyState !== 1) continue;
+        if (now - meta.lastSeenAt > this.staleTimeoutMs) continue;
+        candidates.push({ ws, meta });
+      }
+      candidates.sort((a, b) => b.meta.priority - a.meta.priority || b.meta.lastSeenAt - a.meta.lastSeenAt);
+    }
+    const chosen = candidates[0];
+    if (!chosen) return { ok: false, error: '没有在线且就绪的本地 Mac 节点' };
+    const rpcId = 'rpc-' + crypto.randomUUID();
+    try {
+      chosen.ws.send(JSON.stringify({ type: 'rpc', rpcId, method, params, ts: now }));
+      return {
+        ok: true,
+        rpcId,
+        workerId: chosen.meta.workerId,
+        workerLabel: chosen.meta.label,
+        runtime: chosen.meta.runtime,
+      };
+    } catch {
+      return { ok: false, error: 'WebSocket 发送失败' };
+    }
   }
 
   /**
