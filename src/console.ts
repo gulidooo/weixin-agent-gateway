@@ -158,7 +158,7 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
 /* Bottom Sheet Drawer for Conversation Detail (zero iOS scroll bleed-through) */
 body.sheet-open{overflow:hidden;touch-action:none}
 .sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;animation:fadeIn .18s ease-out}
-.sheet-panel{width:100%;max-width:760px;height:84vh;max-height:86dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
+.sheet-panel{width:100%;max-width:760px;height:92vh;max-height:94dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 @keyframes slideUp{from{transform:translateY(42px);opacity:.6}to{transform:translateY(0);opacity:1}}
 .sheet-handle-bar{display:flex;justify-content:center;padding:10px 0 4px;cursor:pointer;flex:none}
