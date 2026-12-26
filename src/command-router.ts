@@ -13,7 +13,7 @@ export type ParsedGatewayCommand =
   | { type: 'workspace'; workspace?: string }
   | { type: 'view'; mode?: string }
   | { type: 'console'; revoke?: boolean }
-  | { type: 'approve_pair'; code: string; family?: boolean; label?: string }
+  | { type: 'approve_pair'; code: string }
   | { type: 'reject_pair'; code: string }
   | { type: 'clear_staged' }
   | { type: 'progress' }
@@ -104,7 +104,7 @@ export interface CommandContext {
   activeTask?: ActiveTaskInfo | null;
   onCancel?: (sessionId: string) => string[];
   onConsole?: (revoke: boolean) => string;
-  onApprovePairing?: (params: { code: string; family: boolean; label?: string }) => string;
+  onApprovePairing?: (code: string) => string;
   onRejectPairing?: (code: string) => string;
   onClearStaged?: () => number;
   now?: number;
@@ -218,19 +218,11 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
     return { type: 'console', ...(revoke ? { revoke: true } : {}) };
   }
 
-  // Pattern A Device Pairing Approval:
-  // 批准 482915 | 批准 482-915 | /approve 482915
-  // 批准家人 482915 [备注] | /approve family 482915 [备注]
-  const approveFamilyMatch = /^(?:批准家人|\/approve\s+family)\s+(\d{3}[-\s]?\d{3})(?:\s+([\s\S]+))?$/i.exec(trimmed);
-  if (approveFamilyMatch) {
-    const code = approveFamilyMatch[1]!.replace(/[\s-]+/g, '');
-    const label = approveFamilyMatch[2]?.trim();
-    return { type: 'approve_pair', code, family: true, ...(label ? { label } : {}) };
-  }
+  // Pattern A Owner Device Pairing Approval: 批准 482915 | 批准 482-915 | /approve 482915
   const approveOwnerMatch = /^(?:批准|\/approve)\s+(\d{3}[-\s]?\d{3})$/i.exec(trimmed);
   if (approveOwnerMatch) {
     const code = approveOwnerMatch[1]!.replace(/[\s-]+/g, '');
-    return { type: 'approve_pair', code, family: false };
+    return { type: 'approve_pair', code };
   }
   const rejectPairMatch = /^(?:拒绝|\/reject)\s+(\d{3}[-\s]?\d{3})$/i.exec(trimmed);
   if (rejectPairMatch) {
@@ -919,11 +911,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       if (!ctx.onApprovePairing) {
         return '设备配对审批未启用。';
       }
-      return ctx.onApprovePairing({
-        code: cmd.code,
-        family: Boolean(cmd.family),
-        label: cmd.label,
-      });
+      return ctx.onApprovePairing(cmd.code);
     }
 
     case 'reject_pair': {
@@ -1066,7 +1054,6 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '【控制与安全配对】',
         '控制台 / 面板 / /console — 打开个人移动控制台',
         '批准 <6位码> — 批准本人在 Safari 打开的设备登录请求（随后绑定 Face ID）',
-        '批准家人 <6位码> [备注] — 批准家人设备进入隔离安全工作台',
         '拒绝 <6位码> — 拒绝设备登录请求',
         '/clear — 清空已暂存的图片/文件附件篮',
         '/ps — 查看当前任务实时步骤与耗时（零打扰）',

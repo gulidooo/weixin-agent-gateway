@@ -16,21 +16,14 @@ import {CREATE_READER_DOCS,DEFAULT_READER_TTL_MS,MAX_READER_DOCS,MAX_READER_MARK
 import {CREATE_APPROVALS,DEFAULT_APPROVAL_TTL_MS,MAX_APPROVALS_STORED,MAX_APPROVAL_DIFF_BYTES,type ApprovalRecord,type ApprovalStatus} from './approval';
 import {CONSOLE_KEY_TTL_MS,CREATE_CONSOLE_KEYS} from './console';
 import {
- BOOKMARK_KEY_TTL_MS,
  CREATE_CONSOLE_MACROS,
  CREATE_CONSOLE_UPLOADS,
  CREATE_PK_RUNS,
- FAMILY_SAFE_MACROS,
  buildOfflinePromptEnhancement,
  buildPromptEnhanceMetaPrompt,
- bumpMacroUseCount,
- deleteMacro,
  getConsoleUpload,
- listMacros,
  parsePromptEnhanceResponse,
- saveMacro,
  storeConsoleUploads,
- type PkRunRecord,
  type PromptEnhanceCategory,
  type PromptEnhanceTurn,
 } from './console-features';
@@ -47,25 +40,18 @@ import {
  upsertScheduledJob,
  type ScheduleKind,
 } from './scheduler';
-import {CREATE_ROUTE_TELEMETRY,queryTelemetrySummary,recordRouteTelemetry} from './telemetry';
+import {CREATE_ROUTE_TELEMETRY,recordRouteTelemetry} from './telemetry';
 import {
  CREATE_CONSOLE_VISAS,
  CREATE_VISA_TOKENS,
- OWNER_DEFAULT_GUARDRAILS,
- buildFamilyGuardrailPrompt,
- createVisaRecord,
- findActiveVisaByIdOrLabel,
- isPathBlockedByGuardrails,
- listVisas,
+ createOwnerDeviceRecord,
+ listOwnerDevices,
  mintCookieTokenForVisa,
  revokeAllVisas,
- revokeFamilyVisas,
  revokeVisa,
  revokeVisaCookieToken,
- updateVisaGuardrails,
  validateVisaCookieToken,
  type AuthContext,
- type VisaGuardrails,
  type VisaRole,
 } from './visa';
 import {
@@ -103,19 +89,6 @@ import {
  registerJobRpcSlot,
  updateAsyncJob,
 } from './console-jobs';
-import {
- CREATE_TENANT_MESSAGES,
- CREATE_TENANT_SESSIONS,
- appendTenantMessage,
- createTenantSession,
- ensureTenantActiveSession,
- getTenantTranscript,
- listTenantSessions,
- renameTenantSession,
- searchTenantMessages,
- setTenantSessionTarget,
- switchTenantSession,
-} from './tenant-store';
 
 type Binding = { token:string; baseUrl:string; owner:string; generation:string; cursor:string };
 type TypingTicketCache = { owner:string; contextToken?:string; ticket:string; expiresAt:number };
@@ -183,8 +156,6 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_CONSOLE_RATE_LIMITS);
   ctx.storage.sql.exec(CREATE_CONSOLE_JOBS);
   ctx.storage.sql.exec(CREATE_CONSOLE_JOB_RPC_MAP);
-  ctx.storage.sql.exec(CREATE_TENANT_SESSIONS);
-  ctx.storage.sql.exec(CREATE_TENANT_MESSAGES);
   this.ensureOutboxColumns();
   this.sessions().init();
   this.context().init();
@@ -210,11 +181,12 @@ export class WeixinAccount extends DurableObject<Env> {
   try{this.ctx.storage.sql.exec("ALTER TABLE reader_docs ADD COLUMN message_id TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
   try{this.ctx.storage.sql.exec("ALTER TABLE console_keys ADD COLUMN label TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
   try{this.ctx.storage.sql.exec("ALTER TABLE console_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");}catch{/* Column already exists. */}
-  // Hard-purge legacy 365-day plaintext bookmarks & half-restricted owner_standard sessions immediately.
+  // Hard-purge legacy plaintext bookmarks and any non-owner (family / owner_standard) sessions on startup.
   try{this.ctx.storage.sql.exec("DELETE FROM console_keys WHERE kind='bookmark'");}catch{/* ignore */}
   try{
-   this.ctx.storage.sql.exec("DELETE FROM visa_tokens WHERE visa_id IN (SELECT id FROM console_visas WHERE role='owner_standard')");
-   this.ctx.storage.sql.exec("UPDATE console_visas SET status='revoked' WHERE role='owner_standard'");
+   this.ctx.storage.sql.exec("DELETE FROM visa_tokens WHERE visa_id IN (SELECT id FROM console_visas WHERE role<>'owner_master')");
+   this.ctx.storage.sql.exec("UPDATE console_visas SET status='revoked' WHERE role<>'owner_master'");
+   this.ctx.storage.sql.exec("DELETE FROM console_passkeys WHERE role<>'owner_master'");
   }catch{/* ignore */}
  }
  async fetch(request:Request):Promise<Response> {
@@ -270,12 +242,12 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.waitUntil(this.handleAsyncJobRpcResult(res.rpcId,{ok:res.ok===true,data:res.rpcData,error:res.error,workerLabel:res.workerLabel,workerId:res.workerId}));
   }
  }
- /** Completes hibernation-safe async Console jobs (prompt_enhance, multi_compare, family_chat) when WS rpc_result arrives. */
+ /** Completes hibernation-safe async Console jobs (prompt_enhance) when WS rpc_result arrives. */
  private async handleAsyncJobRpcResult(rpcId:string,outcome:{ok:boolean;data?:unknown;error?:string;workerLabel?:string;workerId?:string}) {
   const now=Date.now();
   const completed=completeJobSlot(this.ctx.storage.sql,rpcId,outcome,now);
   if(!completed)return;
-  const {job,allDone,slots}=completed;
+  const {job}=completed;
   let meta:Record<string,unknown>={};
   try{meta=JSON.parse(job.meta_json||'{}') as Record<string,unknown>;}catch{/* ignore */}
 
@@ -299,71 +271,6 @@ export class WeixinAccount extends DurableObject<Env> {
     result:{...fb,notes:`节点执行异常（${outcome.error||'未返回有效内容'}），已自动切至专业模板补全。`},
     now,
    });
-   return;
-  }
-
-  if(job.kind==='multi_compare'){
-   const pkId=String(meta.pkId||'');
-   const slotA=slots.find(s=>s.slot==='a');
-   const slotB=slots.find(s=>s.slot==='b');
-   const parseSlot=(s?:typeof slotA)=>{
-    if(!s||s.status==='running')return {status:'running',text:'',meta:{}};
-    if(s.status==='error')return {status:'error',text:s.error||'该节点执行失败',meta:{workerLabel:s.target}};
-    try{
-     const d=JSON.parse(s.result_json||'{}') as {text?:string;model?:string;effort?:string;workspace?:string;workerLabel?:string;latencyMs?:number};
-     return {status:'done',text:String(d.text||'').slice(0,24000),meta:{model:d.model||'',effort:d.effort||'',workspace:d.workspace||'',workerLabel:d.workerLabel||s.target,latencyMs:d.latencyMs??0}};
-    }catch{return {status:'error',text:'结果解析失败',meta:{workerLabel:s.target}};}
-   };
-   const a=parseSlot(slotA);
-   const b=parseSlot(slotB);
-   if(pkId){
-    this.ctx.storage.sql.exec(
-     'UPDATE pk_runs SET status_a=?,status_b=?,result_a=?,result_b=?,meta_a=?,meta_b=?,updated_at=? WHERE id=?',
-     a.status,b.status,a.text,b.text,JSON.stringify(a.meta),JSON.stringify(b.meta),now,pkId,
-    );
-   }
-   if(allDone){
-    const pk=pkId?this.ctx.storage.sql.exec<PkRunRecord>('SELECT * FROM pk_runs WHERE id=?',pkId).toArray()[0]:null;
-    updateAsyncJob(this.ctx.storage.sql,job.id,{status:'done',result:pk?{pk}:{a,b},now});
-    this.recordGatewayEvent('ok','multi_compare',`多模型对照完成：${String(meta.targetA||'A')} vs ${String(meta.targetB||'B')}`);
-   }
-   return;
-  }
-
-  if(job.kind==='family_chat'){
-   const sessionId=String(meta.sessionId||'');
-   const engineLabel=String(meta.engineLabel||outcome.workerLabel||outcome.workerId||'AI');
-   if(outcome.ok&&outcome.data&&typeof outcome.data==='object'){
-    const d=outcome.data as {text?:string;workerLabel?:string;model?:string;latencyMs?:number};
-    const replyText=String(d.text||'').trim();
-    if(replyText){
-     let readerToken='';
-     if(replyText.length>=260){
-      try{
-       const created=await this.createReaderDoc({
-        title:String(meta.sessionName||'AI 回复详情'),
-        markdown:replyText,
-        meta:{sessionId,sessionName:String(meta.sessionName||'家人对话'),workerLabel:d.workerLabel||engineLabel,model:d.model||'',readOnly:true,tenantId:job.tenant_id},
-       });
-       readerToken=created.token;
-      }catch{/* best-effort reader */}
-     }
-     const msg=appendTenantMessage(this.ctx.storage.sql,{
-      tenantId:job.tenant_id,
-      sessionId,
-      role:'assistant',
-      content:replyText,
-      engine:d.workerLabel||engineLabel,
-      readerToken,
-      now,
-     });
-     updateAsyncJob(this.ctx.storage.sql,job.id,{status:'done',result:{message:msg,readerToken,engine:d.workerLabel||engineLabel,latencyMs:d.latencyMs??0},now});
-     return;
-    }
-   }
-   const errText=outcome.error||'节点未返回有效回答，请切换其他可用引擎重试';
-   appendTenantMessage(this.ctx.storage.sql,{tenantId:job.tenant_id,sessionId,role:'assistant',content:`⚠️ 执行失败：${errText}`,engine:engineLabel,now});
-   updateAsyncJob(this.ctx.storage.sql,job.id,{status:'error',error:errText,now});
   }
  }
  webSocketClose(ws:WebSocket) {
@@ -862,7 +769,7 @@ export class WeixinAccount extends DurableObject<Env> {
           availableWorkspaces,
           activeTask,
           onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},
-          onApprovePairing:({code,family,label})=>this.approvePairingFromWechat({code,family,label,now}),
+          onApprovePairing:(code)=>this.approvePairingFromWechat(code,now),
           onRejectPairing:(code)=>this.rejectPairingFromWechat(code,now),
           onClearStaged:()=>this.clearStagedMedia(now),
           now,
@@ -1555,15 +1462,10 @@ export class WeixinAccount extends DurableObject<Env> {
   let meta:ReaderDocMeta={};
   try{const parsed=JSON.parse(row.meta);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))meta=parsed as ReaderDocMeta;}catch{/* ignore */}
   let timeline:ReaderDocRecord['timeline'];
-  if(meta.sessionId){
+  if(meta.sessionId&&!meta.readOnly){
    try{
-    if(meta.tenantId&&meta.tenantId!=='owner'){
-     const tData=getTenantTranscript(this.ctx.storage.sql,meta.tenantId,meta.sessionId,12,now);
-     timeline=tData.entries.map(e=>({role:e.role==='user'?'user':'assistant',content:e.content,createdAt:e.created_at}));
-    }else if(!meta.readOnly){
-     const ctx=this.context().get({sessionId:meta.sessionId,limit:12});
-     timeline=ctx.entries.map(e=>({role:e.role,content:e.content,createdAt:e.created_at}));
-    }
+    const ctx=this.context().get({sessionId:meta.sessionId,limit:12});
+    timeline=ctx.entries.map(e=>({role:e.role,content:e.content,createdAt:e.created_at}));
    }catch{/* Best-effort timeline hydration. */}
   }
   return {token:row.token,title:row.title,markdown:row.markdown,meta,createdAt:row.created_at,expiresAt:row.expires_at,...(timeline?{timeline}:{})};
@@ -1768,19 +1670,17 @@ export class WeixinAccount extends DurableObject<Env> {
   try{await this.push('appr-rej:'+token.slice(0,20),`❌ 已拒绝操作：${rec.title}${cleanNote?`（备注：${cleanNote}）`:''}`);}catch{/* ignore */}
   return {ok:true,status:'rejected',message:'已拒绝该操作，不会执行。'};
  }
- /** Console session & long-lived device bookmark key management (stores only SHA-256 hash in DO SQLite). */
- async mintConsoleKey(opts?:{kind?:'session'|'bookmark';label?:string}) {
+ /** Console session key management (stores only SHA-256 hash in DO SQLite). */
+ async mintConsoleKey(opts?:{label?:string}) {
   const now=Date.now();
-  const kind=opts?.kind==='bookmark'?'bookmark':'session';
-  const label=(opts?.label??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,48)||(kind==='bookmark'?'浏览器书签':'微信会话登录');
-  const ttlMs=kind==='bookmark'?BOOKMARK_KEY_TTL_MS:CONSOLE_KEY_TTL_MS;
+  const label=(opts?.label??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,48)||'微信会话登录';
   const key=generateReaderToken();
   const hash=await sha256(key);
-  const expiresAt=now+ttlMs;
+  const expiresAt=now+CONSOLE_KEY_TTL_MS;
   this.ctx.storage.sql.exec('DELETE FROM console_keys WHERE expires_at <= ?',now);
-  this.ctx.storage.sql.exec('INSERT INTO console_keys (key_hash,created_at,expires_at,label,kind) VALUES(?,?,?,?,?)',hash,now,expiresAt,label,kind);
+  this.ctx.storage.sql.exec("INSERT INTO console_keys (key_hash,created_at,expires_at,label,kind) VALUES(?,?,?,?,'session')",hash,now,expiresAt,label);
   this.ctx.storage.sql.exec("DELETE FROM console_keys WHERE kind='session' AND key_hash NOT IN (SELECT key_hash FROM console_keys WHERE kind='session' ORDER BY created_at DESC LIMIT 20)");
-  return {key,expiresAt,kind,label,id:hash.slice(0,12)};
+  return {key,expiresAt,kind:'session' as const,label,id:hash.slice(0,12)};
  }
  async revokeConsoleKeys() {
   this.ctx.storage.sql.exec('DELETE FROM console_keys');
@@ -1803,26 +1703,21 @@ export class WeixinAccount extends DurableObject<Env> {
   const remaining=Math.max(60,Math.floor((row.expires_at-now)/1000));
   return {valid:true,kind,ttlSeconds:remaining};
  }
- /** Resolves any Console cookie/key into a role-scoped AuthContext (strictly owner_master OR isolated family; legacy bookmarks rejected). */
+ /** Resolves any Console cookie/key into a single-owner AuthContext (owner_master only; legacy bookmarks rejected). */
  async resolveConsoleAuth(rawKey:string):Promise<AuthContext|null> {
   if(!rawKey)return null;
   const now=Date.now();
   const visaAuth=await validateVisaCookieToken(this.ctx.storage.sql,rawKey,now);
-  if(visaAuth){
-   if(visaAuth.role==='owner_standard')return null;
-   return visaAuth;
-  }
+  if(visaAuth)return visaAuth;
   const legacy=await this.getConsoleKeyMeta(rawKey);
   if(!legacy.valid||legacy.kind!=='session')return null;
   return {
    authenticated:true,
    visaId:'owner-wechat',
-   label:'微信高权限会话',
+   label:'微信会话',
    role:'owner_master',
    tenantId:'owner',
-   guardrails:OWNER_DEFAULT_GUARDRAILS,
    isMaster:true,
-   isFamily:false,
    ttlSeconds:legacy.ttlSeconds,
   };
  }
@@ -1880,32 +1775,19 @@ export class WeixinAccount extends DurableObject<Env> {
    label:minted.visa.label,
   };
  }
- private approvePairingFromWechat(params:{code:string;family:boolean;label?:string;now:number}):string {
-  const {code,family,label,now}=params;
+ private approvePairingFromWechat(code:string,now:number):string {
   const pending=getPendingPairing(this.ctx.storage.sql,code,now);
   const disp=formatPairingCode(code);
   if(!pending){
-   return `⚠️ 配对码 ${disp} 不存在或已过期（2 分钟有效）。请在浏览器点击「重新生成配对码」后重试。`;
+   return `⚠️ 配对码 ${disp} 不存在或已过期（2 分钟有效）。请在浏览器刷新配对码后重试。`;
   }
-  if(family){
-   const existing=label?findActiveVisaByIdOrLabel(this.ctx.storage.sql,label,'family',now):null;
-   const visa=existing??createVisaRecord(this.ctx.storage.sql,{
-    role:'family',
-    label:label||pending.device_label||'家人设备',
-    now,
-   });
-   approveDevicePairing(this.ctx.storage.sql,{code:pending.code,role:'family',visaId:visa.id,label:visa.label,now});
-   this.recordGatewayEvent('ok','security',`微信已批准家人设备「${pending.device_label}」绑定签证「${visa.label}」`);
-   return `✅ 已批准「${pending.device_label}」（${disp}）接入家人隔离签证「${visa.label}」。\n已启用 Mac 独立沙箱与目录围栏（禁止 ${visa.guardrails.blockedPaths.slice(0,4).join('、')}），可在控制台「🛂 签证」随时微调或吊销。`;
-  }
-  const visa=createVisaRecord(this.ctx.storage.sql,{
-   role:'owner_master',
-   label:pending.device_label||'主人 Safari 设备',
+  const device=createOwnerDeviceRecord(this.ctx.storage.sql,{
+   label:pending.device_label||'我的 Safari',
    now,
   });
-  approveDevicePairing(this.ctx.storage.sql,{code:pending.code,role:'owner_master',visaId:visa.id,label:visa.label,now});
-  this.recordGatewayEvent('ok','security',`微信已批准主人设备「${visa.label}」高权限登录（${disp}）`);
-  return `✅ 已批准「${visa.label}」（${disp}）登录主人控制台（高权限）。\n请切回 Safari，页面将在 2 秒内自动登录，随后点击「绑定刷脸」即可永久 Face ID 免密直进！`;
+  approveDevicePairing(this.ctx.storage.sql,{code:pending.code,role:'owner_master',visaId:device.id,label:device.label,now});
+  this.recordGatewayEvent('ok','security',`微信已批准设备「${device.label}」登录（${disp}）`);
+  return `✅ 已批准「${device.label}」（${disp}）登录控制台。\n切回浏览器将在 2 秒内自动进入，随后点「🔐 安全 → 绑定刷脸」即可永久 Face ID 免密直进。`;
  }
  private rejectPairingFromWechat(code:string,now:number):string {
   const ok=rejectDevicePairing(this.ctx.storage.sql,code,now);
@@ -1918,27 +1800,25 @@ export class WeixinAccount extends DurableObject<Env> {
   const origin=(this.env.APP_ORIGIN?.trim()||requestOrigin?.trim()||'https://weixin-agent-gateway.yyx3254.workers.dev').replace(/\/+$/,'');
   return {origin,rpId:new URL(origin).hostname};
  }
- /** WebAuthn Passkey: generate registration options (Master for Owner, or Family for their own visa). */
+ /** WebAuthn Passkey: generate registration options (single-owner only). */
  async passkeyRegisterOptions(auth:AuthContext,label?:string,requestOrigin?:string) {
   const now=Date.now();
   const {rpId}=this.resolvePasskeyOrigin(requestOrigin);
-  if(!auth.isMaster&&!auth.isFamily){
-   throw new Error('FORBIDDEN: 当前受限会话无权绑定 Face ID，请用微信批准登录或主管理员会话绑定');
-  }
-  const cleanLabel=(label||'').trim().slice(0,48)||(auth.isFamily?`${auth.label} 的 Face ID`:'主人 Face ID / Touch ID');
+  if(!auth.isMaster)throw new Error('FORBIDDEN: 无权绑定 Face ID');
+  const cleanLabel=(label||'').trim().slice(0,48)||'我的 Face ID / Touch ID';
   const challenge=createPasskeyChallenge(this.ctx.storage.sql,{
    kind:'register',
    visaId:auth.visaId,
-   role:auth.role,
-   tenantId:auth.tenantId,
+   role:'owner_master',
+   tenantId:'owner',
    label:cleanLabel,
    now,
   });
-  const existing=listPasskeys(this.ctx.storage.sql,auth.tenantId);
+  const existing=listPasskeys(this.ctx.storage.sql);
   return {
    challenge,
    rp:{name:'Weixin Agent Gateway',id:rpId},
-   user:{id:auth.tenantId==='owner'?'owner-master':auth.visaId,name:cleanLabel,displayName:cleanLabel},
+   user:{id:'owner-master',name:cleanLabel,displayName:cleanLabel},
    pubKeyCredParams:[{type:'public-key',alg:-7}],
    timeout:60000,
    attestation:'none',
@@ -1948,10 +1828,10 @@ export class WeixinAccount extends DurableObject<Env> {
  }
  async passkeyRegisterVerify(auth:AuthContext,body:{challenge?:string;attestationObject?:string;clientDataJSON?:string;publicKeySpki?:string;label?:string},requestOrigin?:string) {
   const now=Date.now();
-  if(!auth.isMaster&&!auth.isFamily)throw new Error('FORBIDDEN: 无权绑定 Passkey');
+  if(!auth.isMaster)throw new Error('FORBIDDEN: 无权绑定 Passkey');
   const challenge=String(body.challenge||'').trim();
   const pending=consumePasskeyChallenge(this.ctx.storage.sql,challenge,'register',now);
-  if(!pending||pending.tenantId!==auth.tenantId)throw new Error('绑定会话已过期，请重试');
+  if(!pending)throw new Error('绑定会话已过期，请重试');
   const {origin,rpId}=this.resolvePasskeyOrigin(requestOrigin);
   const extracted=await extractPasskeyFromAttestation({
    attestationObjectB64:String(body.attestationObject||''),
@@ -1963,17 +1843,15 @@ export class WeixinAccount extends DurableObject<Env> {
   });
   const lbl=(body.label||pending.label||'本机 Passkey').trim().slice(0,48);
   this.ctx.storage.sql.exec(
-   'INSERT OR REPLACE INTO console_passkeys (credential_id,visa_id,role,tenant_id,label,public_key_jwk,sign_count,created_at,last_used_at) VALUES(?,?,?,?,?,?,?,?,NULL)',
+   "INSERT OR REPLACE INTO console_passkeys (credential_id,visa_id,role,tenant_id,label,public_key_jwk,sign_count,created_at,last_used_at) VALUES(?,?,'owner_master','owner',?,?,?,?,NULL)",
    extracted.credentialId,
    pending.visaId,
-   pending.role,
-   pending.tenantId,
    lbl,
    JSON.stringify(extracted.publicKeyJwk),
    extracted.signCount,
    now,
   );
-  this.recordGatewayEvent('ok','security',`已绑定 Passkey（Face ID / Touch ID）：${lbl}（${pending.role}）`);
+  this.recordGatewayEvent('ok','security',`已绑定 Passkey（Face ID / Touch ID）：${lbl}`);
   return {ok:true,credentialId:extracted.credentialId,label:lbl};
  }
  async passkeyAuthOptions(requestOrigin?:string) {
@@ -1997,7 +1875,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const pending=consumePasskeyChallenge(this.ctx.storage.sql,challenge,'auth',now);
   if(!pending)throw new Error('认证挑战已过期，请重新点击刷脸登录');
   const credId=String(body.credentialId||'').trim();
-  const pkRow=this.ctx.storage.sql.exec<PasskeyRow>('SELECT * FROM console_passkeys WHERE credential_id=?',credId).toArray()[0];
+  const pkRow=this.ctx.storage.sql.exec<PasskeyRow>("SELECT * FROM console_passkeys WHERE credential_id=? AND role='owner_master'",credId).toArray()[0];
   if(!pkRow)throw new Error('该设备的 Face ID 未绑定或已被作废');
   const {origin,rpId}=this.resolvePasskeyOrigin(requestOrigin);
   const verified=await verifyPasskeyAssertion({
@@ -2016,11 +1894,13 @@ export class WeixinAccount extends DurableObject<Env> {
   }
   this.ctx.storage.sql.exec('UPDATE console_passkeys SET sign_count=?,last_used_at=? WHERE credential_id=?',verified.signCount,now,pkRow.credential_id);
 
-  if(pkRow.role==='family'||pkRow.visa_id.startsWith('visa-')){
-   const minted=await mintCookieTokenForVisa(this.ctx.storage.sql,pkRow.visa_id,now);
-   return {ok:true,sessionToken:minted.sessionToken,ttlSeconds:minted.ttlSeconds,role:minted.visa.role,label:minted.visa.label};
+  if(pkRow.visa_id.startsWith('visa-')){
+   try{
+    const minted=await mintCookieTokenForVisa(this.ctx.storage.sql,pkRow.visa_id,now);
+    return {ok:true,sessionToken:minted.sessionToken,ttlSeconds:minted.ttlSeconds,role:minted.visa.role,label:minted.visa.label};
+   }catch{/* Fall through to fresh owner session key if linked device record expired. */}
   }
-  const minted=await this.mintConsoleKey({kind:'session',label:`Face ID · ${pkRow.label}`});
+  const minted=await this.mintConsoleKey({label:`Face ID · ${pkRow.label}`});
   return {ok:true,sessionToken:minted.key,ttlSeconds:Math.floor(CONSOLE_KEY_TTL_MS/1000),role:'owner_master' as VisaRole,label:pkRow.label};
  }
  listConsoleKeys(now=Date.now()) {
@@ -2050,9 +1930,6 @@ export class WeixinAccount extends DurableObject<Env> {
  }
  async getConsoleSessionTranscript(params:{sessionId?:string;limit?:number;beforeId?:number;aroundId?:number;auth?:AuthContext}) {
   const now=Date.now();
-  if(params.auth?.isFamily){
-   return getTenantTranscript(this.ctx.storage.sql,params.auth.tenantId,params.sessionId,params.limit??60,now);
-  }
   const data=this.context().getTranscript({...params,now});
   // Attach any non-expired interactive HTML reader token matched by message_id so long replies link directly to /r/<token>
   const msgIds=Array.from(new Set(data.entries.map(e=>e.message_id).filter((id):id is string=>Boolean(id))));
@@ -2073,9 +1950,6 @@ export class WeixinAccount extends DurableObject<Env> {
   };
  }
  async searchConsoleConversations(params:{query:string;sessionId?:string;role?:string;limit?:number;auth?:AuthContext}) {
-  if(params.auth?.isFamily){
-   return searchTenantMessages(this.ctx.storage.sql,params.auth.tenantId,params.query,params.role,params.sessionId,params.limit??30);
-  }
   const role=params.role==='user'||params.role==='assistant'?params.role:undefined;
   return this.context().searchDetailed({
    query:params.query,
@@ -2088,48 +1962,12 @@ export class WeixinAccount extends DurableObject<Env> {
   const effectiveAuth:AuthContext=auth??{
    authenticated:true,
    visaId:'owner-master',
-   label:'主人高权限会话',
+   label:'主人会话',
    role:'owner_master',
    tenantId:'owner',
-   guardrails:OWNER_DEFAULT_GUARDRAILS,
    isMaster:true,
-   isFamily:false,
    ttlSeconds:Math.floor(CONSOLE_KEY_TTL_MS/1000),
   };
-  if(effectiveAuth.isFamily){
-   const workers=this.wsPool().listWorkers(now).filter(w=>w.ready);
-   const allow=effectiveAuth.guardrails.allowedEngines;
-   const allowedWorkers=allow.length>0
-    ?workers.filter(w=>allow.some(a=>a.toLowerCase()===w.workerId.toLowerCase()||a.toLowerCase()===w.runtime.toLowerCase()))
-    :workers;
-   const tSessions=listTenantSessions(this.ctx.storage.sql,effectiveAuth.tenantId,now);
-   const tActive=ensureTenantActiveSession(this.ctx.storage.sql,effectiveAuth.tenantId,now);
-   const tTranscript=getTenantTranscript(this.ctx.storage.sql,effectiveAuth.tenantId,tActive.id,60,now);
-   return {
-    connected:true,
-    auth:{
-     visaId:effectiveAuth.visaId,
-     label:effectiveAuth.label,
-     role:effectiveAuth.role,
-     tenantId:effectiveAuth.tenantId,
-     isMaster:false,
-     isFamily:true,
-     guardrails:effectiveAuth.guardrails,
-    },
-    activeSession:{id:tActive.id,name:tActive.name,status:'active',target:tActive.target,messageCount:tActive.message_count,updatedAt:tActive.updated_at},
-    activeTranscript:tTranscript,
-    sessions:tSessions.map(ts=>({id:ts.id,name:ts.name,status:ts.active?'active':'paused',target:ts.target,messageCount:ts.message_count,updatedAt:ts.updated_at})),
-    routes:allowedWorkers.map(w=>({
-     id:w.workerId,
-     label:w.label||w.workerId,
-     sub:`${w.runtime} · 在线就绪`,
-     active:tActive.target?tActive.target.toLowerCase()===w.workerId.toLowerCase():allowedWorkers[0]?.workerId===w.workerId,
-     ready:true,
-    })),
-    macros:effectiveAuth.guardrails.allowMacros?[...FAMILY_SAFE_MACROS]:[],
-    passkeys:listPasskeys(this.ctx.storage.sql,effectiveAuth.tenantId),
-   };
-  }
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession(now);
   const {availableTargets,effectiveDefaultTarget,workers}=this.availableRouteTargets(now);
@@ -2281,27 +2119,22 @@ export class WeixinAccount extends DurableObject<Env> {
     label:effectiveAuth.label,
     role:effectiveAuth.role,
     tenantId:effectiveAuth.tenantId,
-    isMaster:effectiveAuth.isMaster,
-    isFamily:false,
-    guardrails:effectiveAuth.guardrails,
+    isMaster:true,
    },
    scheduledJobs:listScheduledJobs(this.ctx.storage.sql),
    scheduledJobRuns:listScheduledJobRuns(this.ctx.storage.sql,15),
-   visas:effectiveAuth.isMaster?listVisas(this.ctx.storage.sql,now):[],
-   passkeys:effectiveAuth.isMaster?listPasskeys(this.ctx.storage.sql):[],
-   pendingPairings:effectiveAuth.isMaster?listPendingPairings(this.ctx.storage.sql,now):[],
+   visas:listOwnerDevices(this.ctx.storage.sql,now),
+   passkeys:listPasskeys(this.ctx.storage.sql),
+   pendingPairings:listPendingPairings(this.ctx.storage.sql,now),
    appOrigin:(this.env.APP_ORIGIN?.trim()||'https://weixin-agent-gateway.yyx3254.workers.dev').replace(/\/+$/,''),
   };
  }
- /** Starts hibernation-safe async Console jobs (prompt_enhance, multi_compare, family_chat) and returns jobId immediately. */
+ /** Starts hibernation-safe async Console jobs (prompt_enhance) and returns jobId immediately. */
  async startAsyncConsoleJob(body:Record<string,unknown>,auth?:AuthContext) {
   const now=Date.now();
-  const effectiveAuth:AuthContext=auth??{authenticated:true,visaId:'owner-master',label:'主人',role:'owner_master',tenantId:'owner',guardrails:OWNER_DEFAULT_GUARDRAILS,isMaster:true,isFamily:false,ttlSeconds:3600};
+  const effectiveAuth:AuthContext=auth??{authenticated:true,visaId:'owner-master',label:'主人',role:'owner_master',tenantId:'owner',isMaster:true,ttlSeconds:3600};
   const op=typeof body.op==='string'?body.op.trim():'';
   if(op==='prompt_enhance'){
-   if(effectiveAuth.isFamily&&!effectiveAuth.guardrails.allowPromptEnhance){
-    throw new Error('FORBIDDEN: 当前签证未开放提示词增强功能');
-   }
    const draft=typeof body.draft==='string'?body.draft.trim():'';
    const currentPrompt=typeof body.currentPrompt==='string'?body.currentPrompt.trim():'';
    const refinement=typeof body.refinement==='string'?body.refinement.trim():'';
@@ -2313,32 +2146,15 @@ export class WeixinAccount extends DurableObject<Env> {
       .map(h=>({role:h.role as 'user'|'assistant',content:String(h.content)}))
     :[] as PromptEnhanceTurn[];
    if(!draft&&!(currentPrompt&&refinement))throw new Error('请先输入你的想法或修改意见');
-   if(effectiveAuth.isFamily){
-    const combinedProbe=`${draft}\n${currentPrompt}\n${refinement}`;
-    for(const rule of effectiveAuth.guardrails.blockedPaths){
-     if(isPathBlockedByGuardrails(combinedProbe,[rule])){
-      throw new Error(`FORBIDDEN: 安全围栏已拦截对受保护目录「${rule}」的访问请求`);
-     }
-    }
-   }
    const metaPrompt=buildPromptEnhanceMetaPrompt({draft,category,currentPrompt:currentPrompt||undefined,refinement:refinement||undefined,history});
-   const allReadyWorkers=this.wsPool().listWorkers(now).filter(w=>w.ready);
-   const allowedPool=effectiveAuth.isFamily&&effectiveAuth.guardrails.allowedEngines.length>0
-    ?allReadyWorkers.filter(w=>effectiveAuth.guardrails.allowedEngines.some(a=>a.toLowerCase()===w.workerId.toLowerCase()||a.toLowerCase()===w.runtime.toLowerCase()))
-    :allReadyWorkers;
+   const readyWorkers=this.wsPool().listWorkers(now).filter(w=>w.ready);
    const preferredTarget=typeof body.preferredTarget==='string'?body.preferredTarget.trim():'';
-   const validPreferred=preferredTarget&&allowedPool.some(w=>w.workerId.toLowerCase()===preferredTarget.toLowerCase()||w.runtime.toLowerCase()===preferredTarget.toLowerCase())
+   const validPreferred=preferredTarget&&readyWorkers.some(w=>w.workerId.toLowerCase()===preferredTarget.toLowerCase()||w.runtime.toLowerCase()===preferredTarget.toLowerCase())
     ?preferredTarget
     :'';
-   if(effectiveAuth.isFamily&&preferredTarget&&!validPreferred){
-    throw new Error('FORBIDDEN: 所选引擎不在您的签证允许范围内');
-   }
-   const picked=validPreferred||allowedPool.find(w=>w.runtime==='codex')?.workerId||allowedPool.find(w=>w.runtime==='agy')?.workerId||allowedPool[0]?.workerId||'';
+   const picked=validPreferred||readyWorkers.find(w=>w.runtime==='codex')?.workerId||readyWorkers.find(w=>w.runtime==='agy')?.workerId||readyWorkers[0]?.workerId||'';
    if(picked){
-    const sent=this.wsPool().sendRpcAsync(picked,'prompt_enhance',{
-     metaPrompt,
-     ...(effectiveAuth.isFamily?{sandboxedTenant:true,blockedPaths:effectiveAuth.guardrails.blockedPaths}:{}),
-    },now);
+    const sent=this.wsPool().sendRpcAsync(picked,'prompt_enhance',{metaPrompt},now);
     if(sent.ok){
      const job=createAsyncJob(this.ctx.storage.sql,{
       tenantId:effectiveAuth.tenantId,
@@ -2354,69 +2170,10 @@ export class WeixinAccount extends DurableObject<Env> {
    const fb=buildOfflinePromptEnhancement({draft,category,currentPrompt:currentPrompt||undefined,refinement:refinement||undefined});
    return {ok:true,status:'done',result:fb};
   }
-
-  if(op==='family_chat'){
-   if(!effectiveAuth.isFamily)throw new Error('仅家人签证使用此隔离通道');
-   const rawText=typeof body.text==='string'?body.text.trim().slice(0,8000):'';
-   const rawFiles=Array.isArray(body.files)?body.files as Array<{name:string;mimeType:string;base64:string}>:[];
-   if(!rawText&&rawFiles.length===0)throw new Error('请输入问题或先选图片');
-   if(rawFiles.length>0&&!effectiveAuth.guardrails.allowMediaUpload)throw new Error('FORBIDDEN: 当前签证未开放上传图片/文件');
-   for(const rule of effectiveAuth.guardrails.blockedPaths){
-    if(isPathBlockedByGuardrails(rawText,[rule])){
-     throw new Error(`FORBIDDEN: 安全围栏已拦截对受保护目录「${rule}」的访问请求`);
-    }
-   }
-   const tSess=ensureTenantActiveSession(this.ctx.storage.sql,effectiveAuth.tenantId,now);
-   const readyWorkers=this.wsPool().listWorkers(now).filter(w=>w.ready);
-   const allow=effectiveAuth.guardrails.allowedEngines;
-   const allowedWorkers=allow.length>0
-    ?readyWorkers.filter(w=>allow.some(a=>a.toLowerCase()===w.workerId.toLowerCase()||a.toLowerCase()===w.runtime.toLowerCase()))
-    :readyWorkers;
-   const requestedEngine=typeof body.target==='string'&&body.target.trim()?body.target.trim():tSess.target;
-   const chosen=allowedWorkers.find(w=>w.workerId.toLowerCase()===requestedEngine.toLowerCase()||w.runtime.toLowerCase()===requestedEngine.toLowerCase())||allowedWorkers[0];
-   if(!chosen)throw new Error('当前没有在线且在签证允许范围内的 AI 节点，请稍后再试');
-
-   const storedUploads=rawFiles.length>0?storeConsoleUploads(this.ctx.storage.sql,rawFiles,now):[];
-   const visibleUser=storedUploads.length>0?`${rawText||'请分析这些图片/文件'}\n[附件：${storedUploads.map(u=>u.name).join('、')}]`:rawText;
-   appendTenantMessage(this.ctx.storage.sql,{tenantId:effectiveAuth.tenantId,sessionId:tSess.id,role:'user',content:visibleUser,engine:chosen.label||chosen.workerId,now});
-   let effectiveSessionName=tSess.name;
-   if(rawText&&(tSess.name==='默认对话'||tSess.name.startsWith('新对话 '))){
-    const autoTitle=rawText.replace(/\s+/g,' ').trim().slice(0,18);
-    if(autoTitle.length>=2){
-     try{
-      renameTenantSession(this.ctx.storage.sql,effectiveAuth.tenantId,tSess.id,autoTitle,now);
-      effectiveSessionName=autoTitle;
-     }catch{/* best-effort auto title */}
-    }
-   }
-
-   const recentHist=getTenantTranscript(this.ctx.storage.sql,effectiveAuth.tenantId,tSess.id,10,now).entries.slice(-7,-1);
-   const histBlock=recentHist.length>0
-    ?`【本会话近期对话记录】\n${recentHist.map(e=>`${e.role==='user'?'用户':'助手'}：${e.content.slice(0,400)}`).join('\n')}\n\n`
-    :'';
-   const guardedPrompt=buildFamilyGuardrailPrompt(`${histBlock}${rawText||'请分析并回答附件中的内容'}`,effectiveAuth.label,effectiveAuth.guardrails);
-   const sent=this.wsPool().sendRpcAsync(chosen.workerId,'tenant_turn',{
-    prompt:guardedPrompt,
-    sessionId:tSess.id,
-    sessionName:effectiveSessionName,
-    blockedPaths:effectiveAuth.guardrails.blockedPaths,
-    attachments:storedUploads.map(u=>({messageId:u.id,index:0,kind:u.kind,name:u.name,mimeType:u.mimeType,size:u.size})),
-   },now);
-   if(!sent.ok)throw new Error(sent.error);
-   const job=createAsyncJob(this.ctx.storage.sql,{
-    tenantId:effectiveAuth.tenantId,
-    kind:'family_chat',
-    status:'running',
-    meta:{sessionId:tSess.id,sessionName:effectiveSessionName,engineLabel:sent.workerLabel},
-    now,
-   });
-   registerJobRpcSlot(this.ctx.storage.sql,{rpcId:sent.rpcId,jobId:job.id,slot:'a',target:sent.workerLabel,now});
-   return {ok:true,jobId:job.id,status:'running',engine:sent.workerLabel,sessionId:tSess.id};
-  }
   throw new Error('未知异步任务类型');
  }
  async pollAsyncConsoleJob(jobId:string,auth?:AuthContext) {
-  const effectiveAuth:AuthContext=auth??{authenticated:true,visaId:'owner-master',label:'主人',role:'owner_master',tenantId:'owner',guardrails:OWNER_DEFAULT_GUARDRAILS,isMaster:true,isFamily:false,ttlSeconds:3600};
+  const effectiveAuth:AuthContext=auth??{authenticated:true,visaId:'owner-master',label:'主人',role:'owner_master',tenantId:'owner',isMaster:true,ttlSeconds:3600};
   const row=getAsyncJob(this.ctx.storage.sql,jobId,effectiveAuth.tenantId,effectiveAuth.isMaster);
   if(!row)throw new Error('任务不存在或无权查看');
   if(row.status==='running'&&Date.now()-row.updated_at>160_000){
@@ -2427,32 +2184,13 @@ export class WeixinAccount extends DurableObject<Env> {
   try{result=JSON.parse(row.result_json||'{}') as Record<string,unknown>;}catch{/* ignore */}
   return {ok:true,jobId:row.id,kind:row.kind,status:row.status,result,error:row.error||undefined};
  }
- /** Direct RPC operations for /console (fast workspace browsing & session reader export; LLM ops exclusively use startAsyncConsoleJob). */
+ /** Direct RPC operations for /console (session reader export; LLM ops exclusively use startAsyncConsoleJob). */
  async executeConsoleRpc(body:Record<string,unknown>,auth?:AuthContext) {
   const now=Date.now();
-  const effectiveAuth:AuthContext=auth??{authenticated:true,visaId:'owner-master',label:'主人',role:'owner_master',tenantId:'owner',guardrails:OWNER_DEFAULT_GUARDRAILS,isMaster:true,isFamily:false,ttlSeconds:3600};
+  void auth;
   const op=typeof body.op==='string'?body.op.trim():'';
-  if(effectiveAuth.isFamily&&op!=='export_session_reader'){
-   throw new Error('FORBIDDEN: 家人签证无权访问主人工作区或高级节点接口');
-  }
   switch(op){
    case 'export_session_reader':{
-    if(effectiveAuth.isFamily){
-     const sid=typeof body.sessionId==='string'&&body.sessionId.trim()?body.sessionId.trim():undefined;
-     const data=getTenantTranscript(this.ctx.storage.sql,effectiveAuth.tenantId,sid,200,now);
-     const parts:string[]=[`# ${data.session.name}`,''];
-     for(const e of data.entries){
-      const bj=new Date(e.created_at+8*3600*1000).toISOString().slice(0,16).replace('T',' ');
-      parts.push(`## 第 ${e.turnNumber} 轮 · ${e.role==='user'?'我':'AI 回复'}（${bj}）`,'',e.content||'','');
-     }
-     const created=await this.createReaderDoc({
-      title:`对话归档 · ${data.session.name}`,
-      markdown:parts.join('\n'),
-      meta:{sessionId:data.session.id,sessionName:data.session.name,workerLabel:'家人对话导出',readOnly:true,tenantId:effectiveAuth.tenantId},
-     });
-     const origin=(this.env.APP_ORIGIN?.trim()||'https://weixin-agent-gateway.yyx3254.workers.dev').replace(/\/+$/,'');
-     return {ok:true,token:created.token,path:`/r/${created.token}`,url:`${origin}/r/${created.token}`};
-    }
     const sid=typeof body.sessionId==='string'&&body.sessionId.trim()?body.sessionId.trim():this.sessions().getActiveSession(now).id;
     const data=this.context().getTranscript({sessionId:sid,limit:200,now});
     const parts:string[]=[`# ${data.session.name}`,''];
@@ -2477,56 +2215,8 @@ export class WeixinAccount extends DurableObject<Env> {
  }
  async executeConsoleAction(body:Record<string,unknown>,auth?:AuthContext) {
   const now=Date.now();
-  const effectiveAuth:AuthContext=auth??{authenticated:true,visaId:'owner-master',label:'主人',role:'owner_master',tenantId:'owner',guardrails:OWNER_DEFAULT_GUARDRAILS,isMaster:true,isFamily:false,ttlSeconds:3600};
+  const effectiveAuth:AuthContext=auth??{authenticated:true,visaId:'owner-master',label:'主人',role:'owner_master',tenantId:'owner',isMaster:true,ttlSeconds:3600};
   const action=typeof body.action==='string'?body.action:'';
-
-  const MASTER_ONLY_ACTIONS=new Set([
-   'mint_visa','update_visa','revoke_visa','revoke_family_visas','revoke_all_visas',
-   'approve_pairing','reject_pairing',
-   'revoke_bookmark','revoke_all_keys',
-   'gateway_settings','kick_worker','flush_outbox','clear_outbox',
-   'save_job','toggle_job','delete_job','run_job_now',
-  ]);
-  if(MASTER_ONLY_ACTIONS.has(action)&&!effectiveAuth.isMaster){
-   throw new Error('FORBIDDEN: 需要主人高权限会话（微信「控制台」/ Face ID / 令牌登录）才能管理签证与系统安全');
-  }
-  const FAMILY_ALLOWED_ACTIONS=new Set(['family_new','family_use','family_rename','family_route','delete_passkey']);
-  if(effectiveAuth.isFamily&&!FAMILY_ALLOWED_ACTIONS.has(action)){
-   throw new Error('FORBIDDEN: 家人签证受安全围栏限制，无权执行此操作');
-  }
-
-  if(effectiveAuth.isFamily){
-   let fMsg='已完成';
-   if(action==='family_new'){
-    const name=typeof body.name==='string'?body.name.trim():undefined;
-    const cur=ensureTenantActiveSession(this.ctx.storage.sql,effectiveAuth.tenantId,now);
-    const created=createTenantSession(this.ctx.storage.sql,effectiveAuth.tenantId,name,cur.target,now);
-    fMsg=`已新建对话「${created.name}」`;
-   }else if(action==='family_use'){
-    const sid=typeof body.sessionId==='string'?body.sessionId.trim():'';
-    const sw=switchTenantSession(this.ctx.storage.sql,effectiveAuth.tenantId,sid,now);
-    fMsg=`已切换至「${sw.name}」`;
-   }else if(action==='family_rename'){
-    const sid=typeof body.sessionId==='string'?body.sessionId.trim():'';
-    const name=typeof body.name==='string'?body.name.trim():'';
-    const rn=renameTenantSession(this.ctx.storage.sql,effectiveAuth.tenantId,sid,name,now);
-    fMsg=`已重命名为「${rn.name}」`;
-   }else if(action==='family_route'){
-    const target=typeof body.target==='string'?body.target.trim():'';
-    const allow=effectiveAuth.guardrails.allowedEngines;
-    if(allow.length>0&&!allow.some(a=>a.toLowerCase()===target.toLowerCase())){
-     throw new Error('FORBIDDEN: 该引擎不在您的签证允许范围内');
-    }
-    const cur=ensureTenantActiveSession(this.ctx.storage.sql,effectiveAuth.tenantId,now);
-    setTenantSessionTarget(this.ctx.storage.sql,effectiveAuth.tenantId,cur.id,target,now);
-    fMsg=`已切换 AI 引擎为 ${target}`;
-   }else if(action==='delete_passkey'){
-    const credId=typeof body.credentialId==='string'?body.credentialId:'';
-    if(!deletePasskey(this.ctx.storage.sql,credId,effectiveAuth.tenantId))throw new Error('Passkey 不存在');
-    fMsg='已解绑该设备的 Face ID';
-   }
-   return {ok:true,message:fMsg,state:await this.getConsoleState(Date.now(),effectiveAuth)};
-  }
 
   const active=this.sessions().getActiveSession(now);
   let message='已完成';
@@ -2759,43 +2449,15 @@ export class WeixinAccount extends DurableObject<Env> {
     message=`已中止原任务并按新指令派发至 ${res.target}`;
     break;
    }
-   case 'mint_visa':{
-    const roleRaw=typeof body.role==='string'?body.role.trim():'family';
-    const role:VisaRole=roleRaw==='owner_master'?'owner_master':'family';
-    const label=typeof body.label==='string'?body.label.trim():'';
-    const ttlDays=typeof body.ttlDays==='number'?body.ttlDays:Number(body.ttlDays)||undefined;
-    const gr=body.guardrails&&typeof body.guardrails==='object'?body.guardrails as Partial<VisaGuardrails>:undefined;
-    const visa=createVisaRecord(this.ctx.storage.sql,{label,role,guardrails:gr,ttlDays,now});
-    this.recordGatewayEvent('ok','security',`创建签证规则「${visa.label}」（${visa.role}）`);
-    return {
-     ok:true,
-     message:`已创建签证「${visa.label}」（零密钥链接）。请让目标设备打开公开地址 /console 点「请求设备登录」后在此一键批准绑定。`,
-     visa,
-     state:await this.getConsoleState(Date.now(),effectiveAuth),
-    };
-   }
    case 'approve_pairing':{
     const code=typeof body.code==='string'?body.code.trim():'';
     const pending=getPendingPairing(this.ctx.storage.sql,code,now);
     if(!pending)throw new Error('该设备配对请求不存在或已过期');
-    const mode=typeof body.mode==='string'?body.mode.trim():'owner_master';
-    const targetVisaId=typeof body.visaId==='string'?body.visaId.trim():'';
-    let visa;
-    if(targetVisaId){
-     const found=findActiveVisaByIdOrLabel(this.ctx.storage.sql,targetVisaId,undefined,now);
-     if(!found)throw new Error('所选签证不存在或已暂停');
-     visa=found;
-    }else if(mode==='family'){
-     const customLabel=typeof body.label==='string'&&body.label.trim()?body.label.trim():pending.device_label;
-     visa=createVisaRecord(this.ctx.storage.sql,{role:'family',label:customLabel,now});
-    }else{
-     const role:VisaRole='owner_master';
-     const customLabel=typeof body.label==='string'&&body.label.trim()?body.label.trim():pending.device_label;
-     visa=createVisaRecord(this.ctx.storage.sql,{role,label:customLabel,now});
-    }
-    approveDevicePairing(this.ctx.storage.sql,{code:pending.code,role:visa.role,visaId:visa.id,label:visa.label,now});
-    this.recordGatewayEvent('ok','security',`控制台已批准设备「${pending.device_label}」绑定「${visa.label}」（${visa.role}）`);
-    message=`已批准「${pending.device_label}」（${formatPairingCode(pending.code)}）接入「${visa.label}」`;
+    const customLabel=typeof body.label==='string'&&body.label.trim()?body.label.trim():pending.device_label;
+    const device=createOwnerDeviceRecord(this.ctx.storage.sql,{label:customLabel,now});
+    approveDevicePairing(this.ctx.storage.sql,{code:pending.code,role:'owner_master',visaId:device.id,label:device.label,now});
+    this.recordGatewayEvent('ok','security',`控制台已批准设备「${device.label}」登录（${formatPairingCode(pending.code)}）`);
+    message=`已批准「${device.label}」（${formatPairingCode(pending.code)}）登录`;
     break;
    }
    case 'reject_pairing':{
@@ -2805,29 +2467,12 @@ export class WeixinAccount extends DurableObject<Env> {
     message=`已拒绝配对请求 ${formatPairingCode(code)}`;
     break;
    }
-   case 'update_visa':{
-    const visaId=typeof body.id==='string'?body.id.trim():'';
-    const status=body.status==='paused'?'paused':body.status==='active'?'active':undefined;
-    const label=typeof body.label==='string'?body.label:undefined;
-    const guardrails=body.guardrails&&typeof body.guardrails==='object'?body.guardrails as Partial<VisaGuardrails>:undefined;
-    const updated=updateVisaGuardrails(this.ctx.storage.sql,visaId,{label,status,guardrails},now);
-    this.recordGatewayEvent('info','security',`更新签证「${updated.label}」状态=${updated.status}`);
-    message=`已更新签证「${updated.label}」`;
-    break;
-   }
    case 'revoke_visa':{
     const visaId=typeof body.id==='string'?body.id.trim():'';
-    if(!revokeVisa(this.ctx.storage.sql,visaId))throw new Error('签证不存在');
+    if(!revokeVisa(this.ctx.storage.sql,visaId))throw new Error('设备记录不存在');
     this.ctx.storage.sql.exec('DELETE FROM console_passkeys WHERE visa_id=?',visaId);
-    this.recordGatewayEvent('warn','security',`已吊销签证 ${visaId}`);
-    message='已吊销该签证及关联登录态与 Face ID';
-    break;
-   }
-   case 'revoke_family_visas':{
-    const cnt=revokeFamilyVisas(this.ctx.storage.sql);
-    this.ctx.storage.sql.exec("DELETE FROM console_passkeys WHERE role='family'");
-    this.recordGatewayEvent('warn','security',`已吊销全部家人签证（${cnt} 张）与家人 Face ID`);
-    message=cnt>0?`已吊销全部 ${cnt} 张家人签证及关联 Face ID`:'当前没有生效中的家人签证';
+    this.recordGatewayEvent('warn','security',`已吊销设备会话 ${visaId}`);
+    message='已吊销该设备登录态及关联 Face ID';
     break;
    }
    case 'revoke_all_visas':{
@@ -2837,11 +2482,9 @@ export class WeixinAccount extends DurableObject<Env> {
     await this.revokeConsoleKeys();
     if(includePasskeys){
      this.ctx.storage.sql.exec('DELETE FROM console_passkeys');
-    }else{
-     this.ctx.storage.sql.exec("DELETE FROM console_passkeys WHERE role='family'");
     }
-    this.recordGatewayEvent('warn','security',includePasskeys?'已核按钮清零：吊销全部签证、旧会话与全部 Face ID':'已吊销全部签证与旧会话（保留主人 Face ID）');
-    message=includePasskeys?'已吊销全部签证、会话与所有 Face ID 凭据':'已吊销全部签证与会话（主人已绑定的 Face ID 已保留）';
+    this.recordGatewayEvent('warn','security',includePasskeys?'已清零全部设备会话与 Face ID':'已清零全部设备会话（保留 Face ID）');
+    message=includePasskeys?'已清零全部设备会话与 Face ID 凭据':'已清零全部设备会话';
     break;
    }
    case 'delete_passkey':{
@@ -2994,8 +2637,6 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_CONSOLE_RATE_LIMITS);
    this.ctx.storage.sql.exec(CREATE_CONSOLE_JOBS);
    this.ctx.storage.sql.exec(CREATE_CONSOLE_JOB_RPC_MAP);
-   this.ctx.storage.sql.exec(CREATE_TENANT_SESSIONS);
-   this.ctx.storage.sql.exec(CREATE_TENANT_MESSAGES);
    this.ensureOutboxColumns();
    this.sessions().init();
    this._context=new ContextStore(this.ctx.storage.sql);

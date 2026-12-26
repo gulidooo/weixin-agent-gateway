@@ -192,9 +192,8 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
   const bearerOwner=await ownerAuthenticated(request,env.BRIDGE_TOKEN ?? '');
   const bearerAgent=await ownerAuthenticated(request,env.AGENT_TOKEN ?? '');
   const authCtx=cookieAuth ?? (bearerOwner || bearerAgent ? {
-   authenticated:true,visaId:'owner-bearer',label:'Bearer 主人令牌',role:'owner_master' as const,tenantId:'owner',
-   guardrails:{allowedEngines:[],blockedPaths:[],allowPromptEnhance:true,allowMediaUpload:true,allowMacros:true,restrictSensitiveTools:false},
-   isMaster:true,isFamily:false,ttlSeconds:3600,
+   authenticated:true,visaId:'owner-bearer',label:'Bearer 主人令牌',role:'owner_master' as const,tenantId:'owner' as const,
+   isMaster:true as const,ttlSeconds:3600,
   } : null);
   if(!authCtx){
    return Response.json({error:'Unauthorized'},{status:401,headers:{'Cache-Control':'no-store'}});
