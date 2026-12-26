@@ -155,8 +155,19 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
 .auth-err{color:var(--danger);margin-top:10px}
 .summary-box{padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--muted)}
 
-/* Conversation Detail & Global Search */
-.detail-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid var(--border)}
+/* Bottom Sheet Drawer for Conversation Detail (zero iOS scroll bleed-through) */
+body.sheet-open{overflow:hidden;touch-action:none}
+.sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;animation:fadeIn .18s ease-out}
+.sheet-panel{width:100%;max-width:760px;height:84vh;max-height:86dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes slideUp{from{transform:translateY(42px);opacity:.6}to{transform:translateY(0);opacity:1}}
+.sheet-handle-bar{display:flex;justify-content:center;padding:10px 0 4px;cursor:pointer;flex:none}
+.sheet-handle{width:40px;height:4px;border-radius:999px;background:var(--border)}
+.sheet-head{padding:8px 16px 14px;border-bottom:1px solid var(--border);flex:none}
+.sheet-head-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px}
+.sheet-close{border:1px solid var(--border);background:var(--bg);color:var(--muted);width:32px;height:32px;border-radius:999px;font-size:15px;font-weight:700;cursor:pointer;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.sheet-close:active{opacity:.7}
+.sheet-body{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:14px 16px calc(24px + env(safe-area-inset-bottom))}
 .detail-title{font-size:16px;font-weight:800;line-height:1.3}
 .detail-meta{font-size:12px;color:var(--muted);margin-top:3px}
 .detail-ops{display:flex;gap:7px;flex-wrap:wrap}
@@ -341,7 +352,7 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       </div>
     </section>
 
-    <!-- TAB 4: 会话 -->
+    <!-- TAB 4: 会话（仅 2 个并列二级页：全部会话 | 全局检索；对话详情以底部抽屉弹出） -->
     <section id="panel-sessions-list" class="tab-panel" hidden>
       <div class="card">
         <div class="card-title"><span>💬 会话管理</span><span class="muted" id="sessCountHint"></span></div>
@@ -350,32 +361,6 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
           <button type="button" class="btn btn-primary" id="newSessBtn">+ 新建</button>
         </div>
         <div class="sess-list" id="sessList"></div>
-      </div>
-    </section>
-
-    <section id="panel-sessions-detail" class="tab-panel" hidden>
-      <div class="card">
-        <div class="detail-head">
-          <div>
-            <div class="detail-title" id="detailTitle">对话详情</div>
-            <div class="detail-meta" id="detailMeta"></div>
-          </div>
-          <div class="detail-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
-            <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
-            <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
-          </div>
-        </div>
-        <div id="detailSummaryBox" class="detail-summary" hidden>
-          <div class="detail-summary-lbl">📝 跨端滚动记忆摘要</div>
-          <div id="detailSummaryText"></div>
-        </div>
-        <div id="detailMoreWrap" class="detail-more-wrap" hidden>
-          <button type="button" class="btn btn-sm" id="detailLoadMoreBtn">↑ 加载更早消息</button>
-        </div>
-        <div class="turn-list" id="detailTurnList">
-          <div class="muted">正在加载对话记录…</div>
-        </div>
       </div>
     </section>
 
@@ -393,10 +378,44 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
           <button type="button" class="filter-pill" id="searchScopeBtn">范围：全部会话</button>
         </div>
         <div class="search-results" id="searchResults">
-          <div class="muted">输入关键词后点搜索，命中结果可直接定位到对应会话的精确轮次。</div>
+          <div class="muted">输入关键词后点搜索，命中结果会以底部抽屉打开对应会话并精准定位那一轮。</div>
         </div>
       </div>
     </section>
+  </div>
+</div>
+
+<!-- Bottom Sheet Drawer: Conversation Detail -->
+<div id="detailBackdrop" class="sheet-backdrop" hidden>
+  <div id="detailSheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div id="sheetHandleBar" class="sheet-handle-bar" title="关闭"><div class="sheet-handle"></div></div>
+    <div class="sheet-head">
+      <div class="sheet-head-top">
+        <div>
+          <div class="detail-title" id="detailTitle">对话详情</div>
+          <div class="detail-meta" id="detailMeta"></div>
+        </div>
+        <button type="button" class="sheet-close" id="detailCloseBtn" aria-label="关闭">✕</button>
+      </div>
+      <div class="detail-ops">
+        <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
+        <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
+        <button type="button" class="btn btn-sm" id="detailJumpBottomBtn">↓ 最新</button>
+        <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
+      </div>
+    </div>
+    <div id="detailSheetBody" class="sheet-body">
+      <div id="detailSummaryBox" class="detail-summary" hidden>
+        <div class="detail-summary-lbl">📝 跨端滚动记忆摘要</div>
+        <div id="detailSummaryText"></div>
+      </div>
+      <div id="detailMoreWrap" class="detail-more-wrap" hidden>
+        <button type="button" class="btn btn-sm" id="detailLoadMoreBtn">↑ 加载更早消息</button>
+      </div>
+      <div class="turn-list" id="detailTurnList">
+        <div class="muted">正在加载对话记录…</div>
+      </div>
+    </div>
   </div>
 </div>
 <div class="toast" id="toast" hidden></div>
@@ -423,7 +442,6 @@ const NAV_SCHEMA = {
   ],
   sessions: [
     { id: 'list', label: '全部会话', panel: 'panel-sessions-list' },
-    { id: 'detail', label: '对话详情', panel: 'panel-sessions-detail' },
     { id: 'search', label: '全局检索', panel: 'panel-sessions-search' },
   ],
 };
@@ -487,12 +505,6 @@ function renderNav() {
   const targetPanel = subs.find((x) => x.id === curSub)?.panel || '';
   for (const panel of document.querySelectorAll('.tab-panel')) {
     panel.hidden = panel.id !== targetPanel;
-  }
-  if (activeTab === 'sessions' && curSub === 'detail' && isAuthed) {
-    const targetSid = detailSessionId || lastState?.activeSession?.id || '';
-    if (targetSid && (!detailData || detailData.session?.id !== targetSid)) {
-      loadSessionDetail(targetSid).catch(() => {});
-    }
   }
 }
 
@@ -711,14 +723,22 @@ function renderSessionDetail() {
   if (targetCard) {
     setTimeout(() => {
       try { targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
-    }, 60);
+    }, 80);
+  } else if (!detailPreserveScroll) {
+    setTimeout(() => {
+      const bodyEl = document.getElementById('detailSheetBody');
+      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+    }, 40);
   }
 }
+
+let detailPreserveScroll = false;
 
 async function loadSessionDetail(sessionId, opts = {}) {
   const sid = sessionId || detailSessionId || lastState?.activeSession?.id || '';
   if (!sid) return;
   detailSessionId = sid;
+  detailPreserveScroll = Boolean(opts.prepend);
   if (opts.highlightId !== undefined) detailHighlightId = opts.highlightId;
   const qs = new URLSearchParams({ sessionId: sid, limit: '60' });
   if (opts.beforeId) qs.set('beforeId', String(opts.beforeId));
@@ -737,16 +757,23 @@ async function loadSessionDetail(sessionId, opts = {}) {
   renderSessionDetail();
 }
 
+function closeDetailSheet() {
+  document.getElementById('detailBackdrop').hidden = true;
+  document.body.classList.remove('sheet-open');
+}
+
 function openSessionDetailTab(sessionId, highlightId = 0) {
-  activeTab = 'sessions';
-  activeSub.sessions = 'detail';
   detailSessionId = sessionId;
   detailHighlightId = highlightId;
-  try {
-    sessionStorage.setItem('wx_console_tab', activeTab);
-    sessionStorage.setItem('wx_console_sub', JSON.stringify(activeSub));
-  } catch {}
-  renderNav();
+  const backdrop = document.getElementById('detailBackdrop');
+  backdrop.hidden = false;
+  document.body.classList.add('sheet-open');
+  const listEl = document.getElementById('detailTurnList');
+  clearEl(listEl);
+  const loading = document.createElement('div');
+  loading.className = 'muted';
+  loading.textContent = '正在加载对话记录…';
+  listEl.appendChild(loading);
   loadSessionDetail(sessionId, highlightId ? { aroundId: highlightId, highlightId } : { highlightId: 0 }).catch((err) => {
     if (err.message !== 'unauthorized') toast('加载对话失败：' + err.message);
   });
@@ -1534,6 +1561,18 @@ document.getElementById('dispatchBtn').addEventListener('click', () => {
   if (!text) { toast('请输入要发送的任务'); return; }
   input.value = '';
   runAction('dispatch', { text });
+});
+document.getElementById('detailCloseBtn').addEventListener('click', () => closeDetailSheet());
+document.getElementById('sheetHandleBar').addEventListener('click', () => closeDetailSheet());
+document.getElementById('detailBackdrop').addEventListener('click', (ev) => {
+  if (ev.target === ev.currentTarget) closeDetailSheet();
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !document.getElementById('detailBackdrop').hidden) closeDetailSheet();
+});
+document.getElementById('detailJumpBottomBtn').addEventListener('click', () => {
+  const bodyEl = document.getElementById('detailSheetBody');
+  if (bodyEl) bodyEl.scrollTo({ top: bodyEl.scrollHeight, behavior: 'smooth' });
 });
 document.getElementById('detailActivateBtn').addEventListener('click', () => {
   if (detailSessionId) runAction('use', { sessionId: detailSessionId });
