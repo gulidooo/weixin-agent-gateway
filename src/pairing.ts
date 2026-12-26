@@ -266,16 +266,10 @@ export async function pollDevicePairing(
   if (row.status === 'approved') {
     // Burn immediately so it can only ever be claimed once by the exact requesting browser
     sql.exec("UPDATE console_pairings SET status='claimed' WHERE code=? AND status='approved'", row.code);
-    const role: VisaRole =
-      row.approved_role === 'owner_master'
-        ? 'owner_master'
-        : row.approved_role === 'owner_standard'
-          ? 'owner_standard'
-          : 'family';
     return {
       status: 'approved',
       visaId: row.approved_visa_id,
-      role,
+      role: 'owner_master' as VisaRole,
       label: row.approved_label || row.device_label,
     };
   }

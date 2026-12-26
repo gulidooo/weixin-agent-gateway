@@ -356,15 +356,15 @@ export function consumePasskeyChallenge(
   return { visaId: row.visa_id, role: row.role, tenantId: row.tenant_id, label: row.label };
 }
 
-export function listPasskeys(sql: SqlStorage, filterTenantId?: string): PasskeySummary[] {
-  const rows = filterTenantId
-    ? sql.exec<PasskeyRow>('SELECT * FROM console_passkeys WHERE tenant_id=? ORDER BY created_at DESC LIMIT 20', filterTenantId).toArray()
-    : sql.exec<PasskeyRow>('SELECT * FROM console_passkeys ORDER BY created_at DESC LIMIT 30').toArray();
+export function listPasskeys(sql: SqlStorage): PasskeySummary[] {
+  const rows = sql
+    .exec<PasskeyRow>("SELECT * FROM console_passkeys WHERE role='owner_master' ORDER BY created_at DESC LIMIT 30")
+    .toArray();
   return rows.map((r) => ({
     credentialId: r.credential_id,
     visaId: r.visa_id,
-    role: (r.role === 'owner_master' ? 'owner_master' : r.role === 'owner_standard' ? 'owner_standard' : 'family') as VisaRole,
-    tenantId: r.tenant_id,
+    role: 'owner_master',
+    tenantId: 'owner',
     label: r.label,
     createdAt: r.created_at,
     lastUsedAt: r.last_used_at,

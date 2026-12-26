@@ -1149,19 +1149,6 @@ const AGY_SESSION_MCP_SETTINGS = JSON.stringify({
   },
 });
 
-const AGY_TENANT_SANDBOX_SETTINGS = JSON.stringify({
-  permissions: {
-    allow: [],
-    deny: [
-      'mcp(weixin/*)',
-      'run_command',
-      'write_file',
-      'edit_file',
-      'read_file',
-    ],
-  },
-});
-
 export async function runAgyTurn(
   event,
   sessionState,
@@ -1171,7 +1158,6 @@ export async function runAgyTurn(
 ) {
   const effectiveCwd = opts.cwd || config.workdir;
   const workspaceName = opts.workspaceName || '';
-  const isTenantSandbox = opts.sandboxedTenant === true;
   const prompt = buildAgentPrompt(
     event,
     config.workerLabel,
@@ -1181,19 +1167,7 @@ export async function runAgyTurn(
   );
   const effectiveModel = (event.model || config.agyModel || '').trim();
   const buildArgs = (conversationId) => {
-    const args = [
-      '-p',
-      prompt,
-      '--output-format',
-      'stream-json',
-      '--settings',
-      isTenantSandbox ? AGY_TENANT_SANDBOX_SETTINGS : AGY_SESSION_MCP_SETTINGS,
-    ];
-    if (isTenantSandbox) {
-      args.push('--mode', 'plan', '--sandbox', '--disable-slash-commands');
-      if (effectiveModel) args.push('--model', effectiveModel);
-      return args;
-    }
+    const args = ['-p', prompt, '--output-format', 'stream-json', '--settings', AGY_SESSION_MCP_SETTINGS];
     if (config.agyMode) args.push('--mode', config.agyMode);
     if (config.agySandbox) args.push('--sandbox');
     if (effectiveModel) args.push('--model', effectiveModel);
@@ -1577,8 +1551,7 @@ export async function runCodexTurn(event, sessionState, config, runner = spawnCo
   );
   const effectiveModel = (event.model || config.codexModel || '').trim();
   const effectiveEffort = (event.effort || config.codexEffort || '').trim().toLowerCase();
-  const isTenantSandbox = opts.sandboxedTenant === true;
-  const sandboxMode = isTenantSandbox ? 'read-only' : (config.codexSandbox || 'workspace-write').trim();
+  const sandboxMode = (config.codexSandbox || 'workspace-write').trim();
 
   const buildFreshArgs = () => {
     const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', sandboxMode, '-c', 'approval_policy="never"', '-C', effectiveCwd];
@@ -1850,20 +1823,11 @@ export async function runPiTurn(event, sessionState, config, runner = spawnComma
   );
   const effectiveModel = (event.model || config.piModel || '').trim();
   const effectiveEffort = (event.effort || config.piEffort || '').trim().toLowerCase();
-  const isTenantSandbox = opts.sandboxedTenant === true;
-  const baseSessionId = isTenantSandbox
-    ? ''
-    : sessionState.piSessionId ||
-      `wx-${String(event.sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48)}`;
+  const baseSessionId =
+    sessionState.piSessionId ||
+    `wx-${String(event.sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48)}`;
 
   const buildArgs = (sid) => {
-    if (isTenantSandbox) {
-      const args = ['-p', '--mode', 'json', '--no-session', '--no-tools', '--no-extensions'];
-      if (effectiveModel) args.push('--model', effectiveModel);
-      if (effectiveEffort) args.push('--thinking', effectiveEffort);
-      args.push('--', ...imageArgs, prompt);
-      return args;
-    }
     const args = ['-p', '--mode', 'json', '--approve'];
     if (sid) args.push('--session-id', sid);
     else args.push('--no-session');

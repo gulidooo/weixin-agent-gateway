@@ -213,14 +213,6 @@ textarea{resize:vertical;min-height:84px;line-height:1.55}
 .passkey-btn{width:100%;padding:12px 16px;font-size:15px;margin-bottom:14px}
 .live-pill-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;border-radius:14px;background:var(--accent-soft);border:1px solid var(--accent);margin-bottom:14px;cursor:pointer}
 .live-pill-text{font-size:13px;font-weight:700;color:var(--accent);min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.compare-inline{padding:12px;border-radius:13px;background:var(--bg);border:1px solid var(--border);margin-top:4px}
-.family-chat-list{display:flex;flex-direction:column;gap:11px;min-height:160px;max-height:54vh;overflow-y:auto;padding-bottom:6px}
-.guardrail-pill{padding:9px 12px;border-radius:12px;background:var(--ok-soft);border:1px solid var(--ok);font-size:12.5px;margin-bottom:12px;color:var(--text)}
-.visa-card{border:1px solid var(--border);border-radius:14px;padding:13px 14px;background:var(--bg);display:flex;flex-direction:column;gap:8px}
-.visa-card.paused{opacity:.68}
-.check-chips{display:flex;flex-wrap:wrap;gap:7px}
-.check-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--card);border-radius:999px;padding:5px 11px;font-size:12.5px;cursor:pointer}
-.check-chip.active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:700}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:11px 16px;border-radius:14px;font-size:13px;line-height:1.48;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:88vw;text-align:center}
 body.sheet-peek .toast{bottom:calc(98px + env(safe-area-inset-bottom))}
 .muted{color:var(--muted);font-size:12.5px}
@@ -334,10 +326,7 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       <div id="pairActiveBox" class="form-stack" hidden>
         <div class="pair-code" id="pairCodeText">000-000</div>
         <div class="pair-hint" id="pairCountdownText">等待批准（2 分钟有效）</div>
-        <div class="pair-hint">
-          <div>👑 本人：微信发 <strong>批准 <span id="pairCodeOwnerHint"></span></strong></div>
-          <div>👨‍👩‍👧 家人：主人发 <strong>批准家人 <span id="pairCodeFamilyHint"></span></strong></div>
-        </div>
+        <div class="pair-hint">微信回复 <strong>批准 <span id="pairCodeOwnerHint"></span></strong></div>
         <div class="pipe-ops">
           <button type="button" class="btn btn-sm" id="cancelPairBtn">取消</button>
           <button type="button" class="btn btn-sm" id="regenPairBtn">刷新码</button>
@@ -354,79 +343,12 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     <p id="authErr" class="auth-err"></p>
   </div>
 
-  <!-- FAMILY ISOLATED VIEW (2 clean tabs: 对话 | 会话) -->
-  <div id="familyView" hidden>
-    <div class="head">
-      <h1><span class="dot on"></span><span id="familyHeaderTitle">家庭 AI 助手</span></h1>
-      <div class="head-btns">
-        <button type="button" class="btn" id="familyPasskeyBtn">🔐 刷脸</button>
-        <button type="button" class="btn" id="familyRefreshBtn">刷新</button>
-        <button type="button" class="btn" id="familyLogoutBtn">退出</button>
-      </div>
-    </div>
-    <div id="familyActivateBanner" class="bookmark-banner" hidden></div>
-    <div id="familyGuardrailBanner" class="guardrail-pill">🛡️ 家人私密空间 · 独立沙箱</div>
-    <div class="nav-sticky">
-      <div class="nav-l2" id="familyNav">
-        <button type="button" class="nav-l2-btn active" data-ftab="chat">💬 对话</button>
-        <button type="button" class="nav-l2-btn" data-ftab="sessions">🗂️ 会话</button>
-      </div>
-    </div>
-
-    <section id="panel-family-chat" class="ftab-panel">
-      <div class="card">
-        <div class="card-title">
-          <span id="familySessTitle">默认对话</span>
-          <button type="button" class="btn btn-sm" id="familyQuickNewBtn">+ 新对话</button>
-        </div>
-        <div class="card-title"><span>⚡ 选择引擎</span><span class="muted" id="familyEngineHint"></span></div>
-        <div class="chips" id="familyRouteChips"></div>
-        <div class="sec-block">
-          <div class="family-chat-list" id="familyChatHost">
-            <div class="muted">输入问题开始对话</div>
-          </div>
-        </div>
-        <div class="sec-block form-stack">
-          <div class="row">
-            <input type="text" id="familyInput" maxlength="4000" placeholder="输入问题…">
-            <button type="button" class="btn btn-primary" id="familySendBtn">发送</button>
-          </div>
-          <div class="pipe-ops">
-            <input type="file" id="familyFileInput" class="file-input-hidden" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.docx">
-            <button type="button" class="btn btn-sm" id="familyPickFileBtn">📎 附件</button>
-            <button type="button" class="btn btn-sm btn-primary" id="familyEnhanceBtn">✨ 增强</button>
-          </div>
-          <div id="familyFilesChips" class="att-chips" hidden></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="panel-family-sessions" class="ftab-panel" hidden>
-      <div class="card">
-        <div class="card-title"><span>🗂️ 历史会话</span><span class="muted" id="familySessCount"></span></div>
-        <div class="row sess-create-bar">
-          <input type="text" id="familyNewSessInput" maxlength="48" placeholder="新对话名称">
-          <button type="button" class="btn btn-primary" id="familyNewSessBtn">+ 新建</button>
-        </div>
-        <div class="sess-list" id="familySessList"></div>
-      </div>
-      <div class="card">
-        <div class="card-title"><span>🔍 搜索记录</span></div>
-        <div class="row search-bar">
-          <input type="text" id="familySearchInput" maxlength="80" placeholder="搜索关键词…">
-          <button type="button" class="btn btn-primary" id="familySearchBtn">搜索</button>
-        </div>
-        <div class="search-results" id="familySearchHost"></div>
-      </div>
-    </section>
-  </div>
-
   <!-- OWNER CLEAN 3-TAB CONSOLE (工作台 | 会话 | 设置) -->
   <div id="appView" hidden>
     <div class="head">
       <h1><span class="dot" id="connDot"></span>控制台</h1>
       <div class="head-btns">
-        <button type="button" class="btn btn-primary" id="visaCenterBtn">🛂 签证</button>
+        <button type="button" class="btn btn-primary" id="visaCenterBtn">🔐 安全</button>
         <button type="button" class="btn" id="liveToggleBtn">实时: 开</button>
         <button type="button" class="btn" id="refreshBtn">刷新</button>
         <button type="button" class="btn" id="logoutBtn">退出</button>
@@ -767,7 +689,6 @@ try {
 
 const authView = document.getElementById('authView');
 const appView = document.getElementById('appView');
-const familyView = document.getElementById('familyView');
 const authErr = document.getElementById('authErr');
 const unlockInput = document.getElementById('unlockInput');
 const unlockBtn = document.getElementById('unlockBtn');
@@ -1684,20 +1605,16 @@ function syncPolling(busy) {
   pollTimer = setInterval(() => { loadState(true).catch(() => {}); }, desired);
 }
 
-let isFamilyMode = false;
-
 function renderAuthGate() {
   if (!isAuthed) {
     stopPolling();
     authView.hidden = false;
     appView.hidden = true;
-    familyView.hidden = true;
     checkPasskeyAvailability();
     return;
   }
   authView.hidden = true;
-  appView.hidden = isFamilyMode;
-  familyView.hidden = !isFamilyMode;
+  appView.hidden = false;
 }
 
 function renderPipeline(s) {
@@ -1949,20 +1866,11 @@ function renderPipeline(s) {
 
 function renderState(s) {
   lastState = s;
-  if (s && s.auth && s.auth.isFamily) {
-    isFamilyMode = true;
-    renderAuthGate();
-    renderFamilyState(s);
-    return;
-  }
-  isFamilyMode = false;
   renderAuthGate();
-  const isMaster = s?.auth?.isMaster !== false;
   const visaBtn = document.getElementById('visaCenterBtn');
   if (visaBtn) {
-    visaBtn.hidden = !isMaster;
     const pCnt = (s.pendingPairings || []).length;
-    visaBtn.textContent = pCnt > 0 ? '🛂 签证 (' + pCnt + ')' : '🛂 签证';
+    visaBtn.textContent = pCnt > 0 ? '🔐 安全 (' + pCnt + ')' : '🔐 安全';
   }
   const dot = document.getElementById('connDot');
   dot.className = 'dot' + (s.connected ? ' on' : '');
@@ -1974,10 +1882,10 @@ function renderState(s) {
   const readyCount = (s.workers || []).filter((w) => w.ready !== false).length;
   document.getElementById('workerCount').textContent = '就绪 ' + readyCount + '/' + (s.workers || []).length + ' 台';
 
-  // Pending approvals + Live Pattern A Device Pairing Requests (Master only)
+  // Pending approvals + Live Pattern A Device Pairing Requests
   const apprHost = document.getElementById('approvalsHost');
   clearEl(apprHost);
-  if (isMaster && Array.isArray(s.pendingPairings) && s.pendingPairings.length > 0) {
+  if (Array.isArray(s.pendingPairings) && s.pendingPairings.length > 0) {
     for (const pr of s.pendingPairings) {
       const box = document.createElement('div');
       box.className = 'banner banner-appr';
@@ -1985,30 +1893,22 @@ function renderState(s) {
       top.className = 'banner-row';
       const left = document.createElement('div');
       const strong = document.createElement('strong');
-      strong.textContent = '📱 新设备等待登录批准：' + pr.displayCode + '（' + pr.deviceLabel + '）';
-      const sub = document.createElement('div');
-      sub.className = 'muted';
-      sub.textContent = '确认是本人或家人操作后点击批准，或点「🛂 签证」选择指定家人签证绑定。';
-      left.append(strong, sub);
+      strong.textContent = '📱 新设备请求登录：' + pr.displayCode + '（' + pr.deviceLabel + '）';
+      left.appendChild(strong);
       top.appendChild(left);
       const ops = document.createElement('div');
       ops.className = 'pipe-ops';
       const btnOwn = document.createElement('button');
       btnOwn.type = 'button';
       btnOwn.className = 'btn btn-sm btn-primary';
-      btnOwn.textContent = '✅ 批准为主人';
-      btnOwn.addEventListener('click', () => runAction('approve_pairing', { code: pr.code, mode: 'owner_master' }));
-      const btnFam = document.createElement('button');
-      btnFam.type = 'button';
-      btnFam.className = 'btn btn-sm';
-      btnFam.textContent = '👨‍👩‍👧 绑给家人…';
-      btnFam.addEventListener('click', () => openVisaCenterSheet());
+      btnOwn.textContent = '✅ 批准';
+      btnOwn.addEventListener('click', () => runAction('approve_pairing', { code: pr.code }));
       const btnRej = document.createElement('button');
       btnRej.type = 'button';
       btnRej.className = 'btn btn-sm btn-danger';
       btnRej.textContent = '拒绝';
       btnRej.addEventListener('click', () => runAction('reject_pairing', { code: pr.code }));
-      ops.append(btnOwn, btnFam, btnRej);
+      ops.append(btnOwn, btnRej);
       box.append(top, ops);
       apprHost.appendChild(box);
     }
@@ -2421,7 +2321,6 @@ async function beginDevicePairing() {
     activePairState = { code: data.code, displayCode: data.displayCode, pollSecret: data.pollSecret, expiresAt: data.expiresAt };
     document.getElementById('pairCodeText').textContent = data.displayCode;
     document.getElementById('pairCodeOwnerHint').textContent = data.code;
-    document.getElementById('pairCodeFamilyHint').textContent = data.code;
     document.getElementById('pairActiveBox').hidden = false;
 
     const tick = async () => {
@@ -2558,153 +2457,7 @@ async function bindDevicePasskey(customLabel) {
   }
 }
 
-// ===== Family Isolated 2-Tab View Controller =====
-let familyPendingFiles = [];
-let familyActiveTab = 'chat';
-
-function renderFamilyPendingFiles() {
-  const host = document.getElementById('familyFilesChips');
-  if (!host) return;
-  clearEl(host);
-  host.hidden = familyPendingFiles.length === 0;
-  for (let i = 0; i < familyPendingFiles.length; i++) {
-    const f = familyPendingFiles[i];
-    const chip = document.createElement('span');
-    chip.className = 'att-chip';
-    chip.textContent = (f.mimeType.startsWith('image/') ? '🖼️ ' : '📄 ') + f.name;
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'att-chip-del';
-    del.textContent = '×';
-    del.addEventListener('click', () => { familyPendingFiles.splice(i, 1); renderFamilyPendingFiles(); });
-    chip.appendChild(del);
-    host.appendChild(chip);
-  }
-}
-
-function switchFamilyTab(tab) {
-  familyActiveTab = tab === 'sessions' ? 'sessions' : 'chat';
-  for (const b of document.querySelectorAll('#familyNav .nav-l2-btn')) {
-    b.classList.toggle('active', b.dataset.ftab === familyActiveTab);
-  }
-  document.getElementById('panel-family-chat').hidden = familyActiveTab !== 'chat';
-  document.getElementById('panel-family-sessions').hidden = familyActiveTab !== 'sessions';
-}
-
-function renderFamilyState(s) {
-  const auth = s.auth || {};
-  const gr = auth.guardrails || {};
-  document.getElementById('familyHeaderTitle').textContent = '家庭 AI 助手 · ' + (auth.label || '成员');
-  if (activationNotice) {
-    const fb = document.getElementById('familyActivateBanner');
-    if (fb) { fb.textContent = activationNotice; fb.hidden = false; }
-  }
-  const blockedTxt = (gr.blockedPaths || []).length > 0 ? ' · 已屏蔽敏感目录（' + gr.blockedPaths.slice(0, 3).join(' / ') + ' 等）' : '';
-  document.getElementById('familyGuardrailBanner').textContent = '🛡️ 独立私密空间：对话仅本人可见，不推送主人微信' + blockedTxt;
-
-  document.getElementById('familyPickFileBtn').hidden = gr.allowMediaUpload === false;
-  document.getElementById('familyEnhanceBtn').hidden = gr.allowPromptEnhance === false;
-
-  // Dynamic engine selector chips (unconstrained across allowed online engines)
-  const rHost = document.getElementById('familyRouteChips');
-  clearEl(rHost);
-  const routes = s.routes || [];
-  document.getElementById('familyEngineHint').textContent = routes.length ? '在线 ' + routes.length + ' 个引擎可随时切换' : '当前暂无在线引擎';
-  for (const rt of routes) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip' + (rt.active ? ' active' : '');
-    b.textContent = rt.label;
-    if (rt.sub) { const sm = document.createElement('small'); sm.textContent = rt.sub; b.appendChild(sm); }
-    b.addEventListener('click', () => runAction('family_route', { target: rt.id }));
-    rHost.appendChild(b);
-  }
-
-  // Active isolated chat transcript
-  const sess = s.activeSession || { id: '', name: '默认对话' };
-  document.getElementById('familySessTitle').textContent = '💬 ' + sess.name;
-  const chatHost = document.getElementById('familyChatHost');
-  clearEl(chatHost);
-  const entries = (s.activeTranscript && s.activeTranscript.entries) || [];
-  if (entries.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '在下方输入问题，或点「✨ 增强提示词」把一句话变成专业脚本再发送。';
-    chatHost.appendChild(empty);
-  } else {
-    for (const e of entries) {
-      const card = document.createElement('div');
-      card.className = 'msg-card ' + (e.role === 'user' ? 'msg-user' : 'msg-assistant');
-      const head = document.createElement('div');
-      head.className = 'msg-head';
-      const rl = document.createElement('span');
-      rl.className = 'msg-role ' + (e.role === 'user' ? 'user' : 'assistant');
-      rl.textContent = e.role === 'user' ? '我' : ('AI 回复' + (e.engine ? ' · ' + e.engine : ''));
-      const tm = document.createElement('span');
-      tm.className = 'msg-time';
-      tm.textContent = fmtBjDateTime(e.created_at);
-      head.append(rl, tm);
-      const bd = document.createElement('div');
-      bd.className = 'msg-body';
-      appendRichText(bd, String(e.content || ''), '');
-      const ft = document.createElement('div');
-      ft.className = 'msg-foot';
-      if (e.readerToken) {
-        const rb = document.createElement('button');
-        rb.type = 'button';
-        rb.className = 'btn btn-sm btn-primary';
-        rb.textContent = '📖 精排阅览页';
-        rb.addEventListener('click', () => pushSheetEmbed('/r/' + encodeURIComponent(e.readerToken), '📖 精排阅览页', true));
-        ft.appendChild(rb);
-      }
-      const cp = document.createElement('button');
-      cp.type = 'button';
-      cp.className = 'btn btn-sm';
-      cp.textContent = '复制';
-      cp.addEventListener('click', () => copyTextToClipboard(String(e.content || '')));
-      ft.appendChild(cp);
-      card.append(head, bd, ft);
-      chatHost.appendChild(card);
-    }
-    chatHost.scrollTop = chatHost.scrollHeight;
-  }
-
-  // Family isolated sessions list
-  const sHost = document.getElementById('familySessList');
-  clearEl(sHost);
-  const sList = s.sessions || [];
-  document.getElementById('familySessCount').textContent = '共 ' + sList.length + ' 个对话';
-  for (const fs of sList) {
-    const row = document.createElement('div');
-    row.className = 'sess-item' + (fs.status === 'active' ? ' active' : '');
-    const main = document.createElement('div');
-    main.className = 'sess-main';
-    const nm = document.createElement('div');
-    nm.className = 'sess-name';
-    nm.textContent = fs.name;
-    const sub = document.createElement('div');
-    sub.className = 'sess-sub';
-    sub.textContent = (fs.messageCount || 0) + ' 条消息 · ' + fmtBjDateTime(fs.updatedAt);
-    main.append(nm, sub);
-    main.addEventListener('click', async () => {
-      await runAction('family_use', { sessionId: fs.id });
-      switchFamilyTab('chat');
-    });
-    const renBtn = document.createElement('button');
-    renBtn.type = 'button';
-    renBtn.className = 'btn btn-sm';
-    renBtn.textContent = '改名';
-    renBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const next = window.prompt('输入新对话名称：', fs.name);
-      if (next && next.trim()) runAction('family_rename', { sessionId: fs.id, name: next.trim() });
-    });
-    row.append(main, renBtn);
-    sHost.appendChild(row);
-  }
-}
-
-// ===== Extended 5-Phase Interactive Controllers =====
+// ===== Extended Interactive Controllers =====
 let pendingDispatchFiles = [];
 let activeLiveTaskMsgId = '';
 
@@ -2752,41 +2505,23 @@ function readFileAsBase64(file) {
 }
 
 function openVisaCenterSheet() {
-  openToolSheet('🛂 签证与刷脸', '', (body, footOps) => {
+  openToolSheet('🔐 安全与刷脸', '', (body, footOps) => {
     const wrap = document.createElement('div');
     wrap.className = 'form-stack';
 
     // 1. Pending device pairing requests (only shown when non-empty)
-    const pendingList = (!isFamilyMode && lastState?.auth?.isMaster !== false && Array.isArray(lastState?.pendingPairings))
-      ? lastState.pendingPairings
-      : [];
+    const pendingList = Array.isArray(lastState?.pendingPairings) ? lastState.pendingPairings : [];
     if (pendingList.length > 0) {
       const pWrap = document.createElement('div');
       pWrap.className = 'form-stack';
       const pTitle = document.createElement('strong');
-      pTitle.textContent = '⏳ 待审批（' + pendingList.length + '）';
+      pTitle.textContent = '⏳ 待审批设备（' + pendingList.length + '）';
       pWrap.appendChild(pTitle);
-      const familyVisas = (lastState?.visas || []).filter((v) => v.role === 'family' && v.status === 'active');
       for (const pr of pendingList) {
         const card = document.createElement('div');
         card.className = 'pair-pending-card';
         const head = document.createElement('strong');
         head.textContent = pr.displayCode + ' · ' + pr.deviceLabel;
-        const bindSel = document.createElement('select');
-        const optOwner = document.createElement('option');
-        optOwner.value = 'owner_master';
-        optOwner.textContent = '👑 批准为主人';
-        bindSel.appendChild(optOwner);
-        const optNewFam = document.createElement('option');
-        optNewFam.value = 'new_family';
-        optNewFam.textContent = '👨‍👩‍👧 新建家人签证';
-        bindSel.appendChild(optNewFam);
-        for (const fv of familyVisas) {
-          const o = document.createElement('option');
-          o.value = 'visa:' + fv.id;
-          o.textContent = '👨‍👩‍👧 绑到：' + fv.label;
-          bindSel.appendChild(o);
-        }
         const ops = document.createElement('div');
         ops.className = 'pipe-ops';
         const okBtn = document.createElement('button');
@@ -2794,13 +2529,7 @@ function openVisaCenterSheet() {
         okBtn.className = 'btn btn-sm btn-primary';
         okBtn.textContent = '批准';
         okBtn.addEventListener('click', async () => {
-          const v = bindSel.value;
-          const payload = v === 'owner_master'
-            ? { code: pr.code, mode: 'owner_master' }
-            : v === 'new_family'
-              ? { code: pr.code, mode: 'family' }
-              : { code: pr.code, visaId: v.slice(5) };
-          await runAction('approve_pairing', payload);
+          await runAction('approve_pairing', { code: pr.code });
           openVisaCenterSheet();
         });
         const noBtn = document.createElement('button');
@@ -2812,7 +2541,7 @@ function openVisaCenterSheet() {
           openVisaCenterSheet();
         });
         ops.append(okBtn, noBtn);
-        card.append(head, bindSel, ops);
+        card.append(head, ops);
         pWrap.appendChild(card);
       }
       wrap.appendChild(pWrap);
@@ -2840,7 +2569,7 @@ function openVisaCenterSheet() {
       const pkLblInp = document.createElement('input');
       pkLblInp.type = 'text';
       pkLblInp.maxLength = 48;
-      pkLblInp.value = isFamilyMode ? ((lastState?.auth?.label || '我的') + ' Face ID') : '我的 Face ID';
+      pkLblInp.value = '我的 Face ID';
       const pkBindBtn = document.createElement('button');
       pkBindBtn.type = 'button';
       pkBindBtn.className = 'btn btn-primary';
@@ -2875,158 +2604,58 @@ function openVisaCenterSheet() {
     }
     wrap.appendChild(pkCard);
 
-    // 3. Family Visas (Master only — create + manage in one clean section)
-    if (!isFamilyMode && lastState?.auth?.isMaster !== false) {
-      const famWrap = document.createElement('div');
-      famWrap.className = 'form-stack sec-block';
-      const itTitle = document.createElement('strong');
-      itTitle.textContent = '👨‍👩‍👧 家人签证（独立隔离）';
-
-      const nameInp = document.createElement('input');
-      nameInp.type = 'text';
-      nameInp.maxLength = 48;
-      nameInp.placeholder = '备注（如：老婆）';
-
-      const engHost = document.createElement('div');
-      engHost.className = 'check-chips';
-      const selectedEngines = new Set();
-      for (const w of (lastState?.workers || [])) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'check-chip';
-        const rawLbl = w.label || w.workerId;
-        chip.textContent = rawLbl.toLowerCase().includes('(' + w.runtime.toLowerCase() + ')') ? rawLbl : rawLbl + ' (' + w.runtime + ')';
-        chip.addEventListener('click', () => {
-          if (selectedEngines.has(w.workerId)) {
-            selectedEngines.delete(w.workerId);
-            chip.classList.remove('active');
-          } else {
-            selectedEngines.add(w.workerId);
-            chip.classList.add('active');
-          }
-        });
-        engHost.appendChild(chip);
-      }
-
-      const blkInp = document.createElement('input');
-      blkInp.type = 'text';
-      blkInp.placeholder = '禁止目录（逗号分隔）';
-      blkInp.value = 'inote/personal, personal, .env, .ssh';
-
-      const featRow = document.createElement('div');
-      featRow.className = 'check-chips';
-      const featFlags = { allowPromptEnhance: true, allowMediaUpload: true, allowMacros: false };
-      for (const f of [
-        { k: 'allowPromptEnhance', l: '✨ 增强' },
-        { k: 'allowMediaUpload', l: '📎 附件' },
-      ]) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'check-chip active';
-        b.textContent = f.l;
-        b.addEventListener('click', () => {
-          featFlags[f.k] = !featFlags[f.k];
-          b.classList.toggle('active', featFlags[f.k]);
-        });
-        featRow.appendChild(b);
-      }
-
-      const mintBtn = document.createElement('button');
-      mintBtn.type = 'button';
-      mintBtn.className = 'btn btn-primary';
-      mintBtn.textContent = '+ 新建家人签证';
-      mintBtn.addEventListener('click', async () => {
-        mintBtn.disabled = true;
-        try {
-          const blockedPaths = blkInp.value.split(/[,，;；\\n]+/).map((x) => x.trim()).filter(Boolean);
-          const res = await api('/api/console/action', {
-            action: 'mint_visa',
-            role: 'family',
-            label: nameInp.value.trim(),
-            guardrails: { allowedEngines: Array.from(selectedEngines), blockedPaths, ...featFlags },
-          });
-          if (res.state) renderState(res.state);
-          toast('已创建，让家人打开 /console 点请求登录即可批准绑定');
+    // 3. Paired owner devices
+    const devices = lastState?.visas || [];
+    if (devices.length > 0) {
+      const devWrap = document.createElement('div');
+      devWrap.className = 'form-stack sec-block';
+      const devTitle = document.createElement('strong');
+      devTitle.textContent = '📱 已授权设备（' + devices.length + '）';
+      const devList = document.createElement('div');
+      devList.className = 'pipe-list';
+      for (const v of devices) {
+        const row = document.createElement('div');
+        row.className = 'node-item';
+        const main = document.createElement('div');
+        main.className = 'node-main';
+        const t = document.createElement('div');
+        t.className = 'node-title';
+        t.textContent = v.label;
+        const sub = document.createElement('div');
+        sub.className = 'node-sub';
+        sub.textContent = v.lastUsedAt ? '最近使用 ' + fmtBjDateTime(v.lastUsedAt) : '已授权 ' + fmtBjDateTime(v.createdAt);
+        main.append(t, sub);
+        const rBtn = document.createElement('button');
+        rBtn.type = 'button';
+        rBtn.className = 'btn btn-sm btn-danger';
+        rBtn.textContent = '吊销';
+        rBtn.addEventListener('click', async () => {
+          await runAction('revoke_visa', { id: v.id });
           openVisaCenterSheet();
-        } catch (err) {
-          toast('创建失败：' + err.message);
-        } finally {
-          mintBtn.disabled = false;
-        }
-      });
-
-      famWrap.append(itTitle, nameInp, engHost, blkInp, featRow, mintBtn);
-
-      const visas = lastState?.visas || [];
-      if (visas.length > 0) {
-        const vList = document.createElement('div');
-        vList.className = 'pipe-list sec-block';
-        for (const v of visas) {
-          const row = document.createElement('div');
-          row.className = 'node-item';
-          const main = document.createElement('div');
-          main.className = 'node-main';
-          const t = document.createElement('div');
-          t.className = 'node-title';
-          t.textContent = (v.role === 'family' ? '👨‍👩‍👧 ' : '👑 ') + v.label + (v.status === 'paused' ? '（已暂停）' : '');
-          const sub = document.createElement('div');
-          sub.className = 'node-sub';
-          sub.textContent = v.role === 'family'
-            ? '禁：' + (v.guardrails?.blockedPaths || []).slice(0, 3).join('、')
-            : '主人设备';
-          main.append(t, sub);
-          const ops = document.createElement('div');
-          ops.className = 'pipe-ops';
-          const pBtn = document.createElement('button');
-          pBtn.type = 'button';
-          pBtn.className = 'btn btn-sm';
-          pBtn.textContent = v.status === 'paused' ? '恢复' : '暂停';
-          pBtn.addEventListener('click', async () => {
-            await runAction('update_visa', { id: v.id, status: v.status === 'paused' ? 'active' : 'paused' });
-            openVisaCenterSheet();
-          });
-          const rBtn = document.createElement('button');
-          rBtn.type = 'button';
-          rBtn.className = 'btn btn-sm btn-danger';
-          rBtn.textContent = '吊销';
-          rBtn.addEventListener('click', async () => {
-            await runAction('revoke_visa', { id: v.id });
-            openVisaCenterSheet();
-          });
-          ops.append(pBtn, rBtn);
-          row.append(main, ops);
-          vList.appendChild(row);
-        }
-        famWrap.appendChild(vList);
+        });
+        row.append(main, rBtn);
+        devList.appendChild(row);
       }
-      wrap.appendChild(famWrap);
-
-      const revFamBtn = document.createElement('button');
-      revFamBtn.type = 'button';
-      revFamBtn.className = 'btn btn-sm btn-danger';
-      revFamBtn.textContent = '吊销全部家人';
-      revFamBtn.addEventListener('click', async () => {
-        await runAction('revoke_family_visas', {});
-        openVisaCenterSheet();
-      });
-
-      let armedNuclear = false;
-      const nukeBtn = document.createElement('button');
-      nukeBtn.type = 'button';
-      nukeBtn.className = 'btn btn-sm btn-danger';
-      nukeBtn.textContent = '清零全部设备';
-      nukeBtn.addEventListener('click', async () => {
-        if (!armedNuclear) {
-          armedNuclear = true;
-          nukeBtn.textContent = '再点确认清零';
-          return;
-        }
-        await runAction('revoke_all_visas', { includePasskeys: true });
-        isAuthed = false;
-        renderAuthGate();
-      });
-      footOps.append(revFamBtn, nukeBtn);
+      devWrap.append(devTitle, devList);
+      wrap.appendChild(devWrap);
     }
+
+    let armedNuclear = false;
+    const nukeBtn = document.createElement('button');
+    nukeBtn.type = 'button';
+    nukeBtn.className = 'btn btn-sm btn-danger';
+    nukeBtn.textContent = '清零全部设备';
+    nukeBtn.addEventListener('click', async () => {
+      if (!armedNuclear) {
+        armedNuclear = true;
+        nukeBtn.textContent = '再点确认清零';
+        return;
+      }
+      await runAction('revoke_all_visas', { includePasskeys: true });
+      isAuthed = false;
+      renderAuthGate();
+    });
+    footOps.appendChild(nukeBtn);
 
     body.appendChild(wrap);
   }, 'full');
@@ -3177,18 +2806,12 @@ function openPromptEnhanceSheet(initialDraft = '') {
     const sendBtn = document.createElement('button');
     sendBtn.type = 'button';
     sendBtn.className = 'btn btn-sm btn-primary';
-    sendBtn.textContent = isFamilyMode ? '🚀 填入并发送' : '🚀 直接派发';
+    sendBtn.textContent = '🚀 直接派发';
     sendBtn.addEventListener('click', async () => {
       const finalPrompt = (resArea.value || draftInp.value || '').trim();
       if (!finalPrompt) { toast('请先生成或填写提示词'); return; }
-      if (isFamilyMode) {
-        document.getElementById('familyInput').value = finalPrompt;
-        closeDetailSheet();
-        document.getElementById('familySendBtn').click();
-      } else {
-        await runAction('dispatch', { text: finalPrompt });
-        closeDetailSheet();
-      }
+      await runAction('dispatch', { text: finalPrompt });
+      closeDetailSheet();
     });
 
     const fillBtn = document.createElement('button');
@@ -3198,7 +2821,7 @@ function openPromptEnhanceSheet(initialDraft = '') {
     fillBtn.addEventListener('click', () => {
       const finalPrompt = (resArea.value || draftInp.value || '').trim();
       if (!finalPrompt) return;
-      document.getElementById(isFamilyMode ? 'familyInput' : 'dispatchInput').value = finalPrompt;
+      document.getElementById('dispatchInput').value = finalPrompt;
       setSheetDetent('peek');
       toast('已填入输入框');
     });
@@ -3563,97 +3186,6 @@ document.getElementById('openPromptEnhanceBtn').addEventListener('click', () => 
   openPromptEnhanceSheet((document.getElementById('dispatchInput').value || '').trim());
 });
 document.getElementById('visaCenterBtn').addEventListener('click', () => openVisaCenterSheet());
-// Family View bindings
-for (const fb of document.querySelectorAll('#familyNav .nav-l2-btn')) {
-  fb.addEventListener('click', () => switchFamilyTab(fb.dataset.ftab));
-}
-document.getElementById('familyPasskeyBtn').addEventListener('click', () => openVisaCenterSheet());
-document.getElementById('familyRefreshBtn').addEventListener('click', () => loadState());
-document.getElementById('familyLogoutBtn').addEventListener('click', async () => {
-  try { await api('/api/console/logout', {}); } catch {}
-  isAuthed = false;
-  isFamilyMode = false;
-  renderAuthGate();
-});
-document.getElementById('familyQuickNewBtn').addEventListener('click', () => runAction('family_new', {}));
-document.getElementById('familyNewSessBtn').addEventListener('click', () => {
-  const inp = document.getElementById('familyNewSessInput');
-  const nm = (inp.value || '').trim();
-  inp.value = '';
-  runAction('family_new', { name: nm });
-  switchFamilyTab('chat');
-});
-document.getElementById('familyEnhanceBtn').addEventListener('click', () => {
-  openPromptEnhanceSheet((document.getElementById('familyInput').value || '').trim());
-});
-document.getElementById('familyPickFileBtn').addEventListener('click', () => {
-  document.getElementById('familyFileInput').click();
-});
-document.getElementById('familyFileInput').addEventListener('change', async (ev) => {
-  const files = Array.from(ev.target.files || []);
-  ev.target.value = '';
-  for (const file of files) {
-    if (familyPendingFiles.length >= 6) { toast('单次最多 6 个附件'); break; }
-    if (file.size > 2 * 1024 * 1024) { toast('文件超过 2 MB 上限'); continue; }
-    try {
-      const b64 = await readFileAsBase64(file);
-      familyPendingFiles.push({ name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, base64: b64 });
-    } catch {}
-  }
-  renderFamilyPendingFiles();
-});
-document.getElementById('familySendBtn').addEventListener('click', async () => {
-  const inp = document.getElementById('familyInput');
-  const btn = document.getElementById('familySendBtn');
-  const text = (inp.value || '').trim();
-  if (!text && familyPendingFiles.length === 0) { toast('请输入问题或选图'); return; }
-  const files = familyPendingFiles.map((f) => ({ name: f.name, mimeType: f.mimeType, base64: f.base64 }));
-  inp.value = '';
-  familyPendingFiles = [];
-  renderFamilyPendingFiles();
-  btn.disabled = true;
-  btn.textContent = '思考中…';
-  try {
-    let ticks = 0;
-    await startAndPollJob({ op: 'family_chat', text, files }, () => {
-      ticks++;
-      btn.textContent = '生成中 ' + Math.round(ticks * 1.2) + 's';
-    });
-    await loadState(true);
-  } catch (err) {
-    toast(err.message || '发送失败');
-    await loadState(true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '发送';
-  }
-});
-document.getElementById('familySearchBtn').addEventListener('click', async () => {
-  const q = (document.getElementById('familySearchInput').value || '').trim();
-  const host = document.getElementById('familySearchHost');
-  if (!q) { toast('请输入关键词'); return; }
-  clearEl(host);
-  try {
-    const res = await api('/api/console/search?q=' + encodeURIComponent(q));
-    const matches = res.matches || [];
-    if (matches.length === 0) {
-      const m = document.createElement('div'); m.className = 'muted'; m.textContent = '未在您的历史记录中找到匹配内容。'; host.appendChild(m); return;
-    }
-    for (const m of matches) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'search-hit';
-      btn.textContent = '[' + (m.session_name || '对话') + '] ' + String(m.content || '').slice(0, 140);
-      btn.addEventListener('click', async () => {
-        await runAction('family_use', { sessionId: m.session_id });
-        switchFamilyTab('chat');
-      });
-      host.appendChild(btn);
-    }
-  } catch (err) {
-    toast('检索失败：' + err.message);
-  }
-});
 document.getElementById('toggleJobFormBtn').addEventListener('click', () => {
   const box = document.getElementById('jobFormBox');
   box.hidden = !box.hidden;

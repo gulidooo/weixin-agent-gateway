@@ -76,43 +76,29 @@ test('Phase 1 & 3 unit: PWA manifest/icon, prompt enhancer parsing/offline fallb
   assert.equal(nextInterval, satMorningUtc + 30 * 60_000);
 });
 
-test('Daemon RPC unit: family tenant_turn hard sandbox & removed file-browser RPCs rejected', async () => {
+test('Daemon RPC unit: prompt_enhance works & removed RPCs (ws_browse/ws_read/ephemeral_run/tenant_turn) are rejected', async () => {
   // @ts-expect-error ESM .mjs daemon helper has no .d.ts
   const { handleDaemonRpc } = await import('../clients/local-daemon/rpc-handlers.mjs');
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'wx-ws-rpc-'));
   try {
-    // Removed file-browser / git RPCs are rejected cleanly (attack surface eliminated)
     const baseCtx = {
       config: { workdir: tmpDir, workerLabel: 'Test-Mac', runtime: 'agy', bridgeToken: 'my-secret-tok-123456' },
-      harness: { runTurn: async () => ({ ok: true, replyText: 'ok' }) },
+      harness: {
+        runTurn: async () => ({ ok: true, replyText: '{"enhancedPrompt":"专业分镜","notes":"ok","suggestions":["15秒"]}' }),
+      },
       capabilities: { workspaces: [{ name: 'demo', label: 'demo', path: tmpDir }] },
     };
     await assert.rejects(() => handleDaemonRpc({ method: 'ws_browse', params: { workspace: 'demo' } }, baseCtx), /Unsupported RPC/);
     await assert.rejects(() => handleDaemonRpc({ method: 'ws_read', params: { workspace: 'demo', subpath: '.env' } }, baseCtx), /Unsupported RPC/);
     await assert.rejects(() => handleDaemonRpc({ method: 'ephemeral_run', params: { prompt: 'hi' } }, baseCtx), /Unsupported RPC/);
+    await assert.rejects(() => handleDaemonRpc({ method: 'tenant_turn', params: { prompt: 'hi' } }, baseCtx), /Unsupported RPC/);
 
-    // P0-2 Hard Sandbox test: tenant_turn MUST run in ~/.weixin-agent-gateway/family-sandbox with sandboxedTenant=true, NEVER Owner's workspace!
-    let capturedOpts: Record<string, unknown> = {};
-    const tenantCtx = {
-      config: { workdir: tmpDir, workerLabel: 'Test-Mac', runtime: 'codex', bridgeToken: 'my-secret-tok-123456' },
-      harness: {
-        runTurn: async (_ev: unknown, _st: unknown, _cfg: unknown, _run: unknown, opts: Record<string, unknown>) => {
-          capturedOpts = opts;
-          return { ok: true, replyText: '沙箱安全回复 my-secret-tok-123456' };
-        },
-      },
-      capabilities: { workspaces: [{ name: 'demo', label: 'demo', path: tmpDir }] },
-    };
-    const tRes = (await handleDaemonRpc(
-      { method: 'tenant_turn', params: { prompt: '你好', workspace: 'demo', blockedPaths: ['inote/personal'] } },
-      tenantCtx,
-    )) as { text: string; workspace: string; sandboxed: boolean };
-    assert.equal(tRes.workspace, 'family-sandbox');
-    assert.equal(tRes.sandboxed, true);
-    assert.equal(capturedOpts.sandboxedTenant, true);
-    assert.match(String(capturedOpts.cwd || ''), /family-sandbox$/);
-    assert.ok(!String(capturedOpts.cwd || '').includes(tmpDir));
-    assert.ok(!tRes.text.includes('my-secret-tok-123456'));
+    const enhRes = (await handleDaemonRpc(
+      { method: 'prompt_enhance', params: { metaPrompt: '增强提示词' } },
+      baseCtx,
+    )) as { rawText: string; workerLabel: string };
+    assert.match(enhRes.rawText, /专业分镜/);
+    assert.equal(enhRes.workerLabel, 'Test-Mac');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

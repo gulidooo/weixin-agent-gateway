@@ -1,8 +1,5 @@
 // Hibernation-safe Asynchronous Console Jobs (DO SQLite + WS RPC fire-and-collect).
-// Eliminates Safari / Cloudflare HTTP timeout on long LLM operations:
-// - prompt_enhance (Interactive Prompt Enhancer)
-// - multi_compare (Multi-Model Parallel Comparison, formerly "PK")
-// - family_chat (Isolated Family Tenant Chat turn with zero WeChat pollution)
+// Eliminates Safari / Cloudflare HTTP timeout on long LLM operations (prompt_enhance).
 
 export const CREATE_CONSOLE_JOBS = `CREATE TABLE IF NOT EXISTS console_jobs (
   id TEXT PRIMARY KEY,
@@ -55,7 +52,7 @@ export function createAsyncJob(
   params: {
     id?: string;
     tenantId: string;
-    kind: 'prompt_enhance' | 'multi_compare' | 'family_chat';
+    kind: 'prompt_enhance';
     status?: 'running' | 'done' | 'error';
     meta?: Record<string, unknown>;
     result?: Record<string, unknown>;
