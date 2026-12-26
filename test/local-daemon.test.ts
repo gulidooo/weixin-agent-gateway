@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
   LocalStateStore,
   analyzeReplyPresentation,
@@ -11,6 +11,8 @@ import {
   buildWeChatSummary,
   describeAgyStep,
   discoverLocalWorkspaces,
+  downloadInboundAttachments,
+  extractAndStripMediaDirectives,
   extractAndStripTitle,
   formatCrossDeviceContext,
   formatForWeChat,
@@ -598,4 +600,102 @@ test('pi executor: parses --list-models table, JSONL output, and runs persistent
   assert.equal(getHarnessAdapter('codex').sessionField, 'codexThreadId');
   assert.equal(getHarnessAdapter('pi').sessionField, 'piSessionId');
   assert.match(appendSourceFooter('ok', { workerLabel: 'Mac (codex)', model: 'gpt-6.3-astra', effort: 'high', workspace: 'workspace' }), /gpt-6\.3-astra \(high\)/);
+});
+
+test('multimodal inbox/outbox: downloads attachments, passes native CLI args to codex/pi, and sandboxes [[SEND_IMAGE]]/[[SEND_FILE]]', async () => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'wx-mm-test-'));
+  try {
+    const inboxRoot = path.join(tmpRoot, 'inbox');
+    const wsDir = path.join(tmpRoot, 'workspace');
+    mkdirSync(wsDir, { recursive: true });
+    const fakeJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
+    const fetchedUrls: string[] = [];
+    const dl = await downloadInboundAttachments(
+      'https://gw.example.test',
+      'tok-secret-123456',
+      {
+        messageId: 'm-text-2',
+        hasAttachment: true,
+        attachments: [{ messageId: 'm-img-1', index: 0, kind: 'image' }],
+      },
+      {
+        inboxRoot,
+        fetcher: (async (url: string | URL) => {
+          fetchedUrls.push(String(url));
+          return new Response(fakeJpg, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+        }) as typeof fetch,
+      },
+    );
+    assert.equal(fetchedUrls.length, 1);
+    assert.ok(fetchedUrls[0]!.includes('messageId=m-img-1&index=0'), 'uses merged attachment source messageId');
+    assert.equal(dl.files.length, 1);
+    assert.equal(dl.files[0]!.isImage, true);
+    assert.ok(dl.files[0]!.path.endsWith('.jpg'));
+    assert.deepEqual(readFileSync(dl.files[0]!.path), fakeJpg);
+
+    // Codex receives --add-dir <inboxDir> + -i <imgPath> on fresh turn and -i <imgPath> on resume turn
+    const codexCalls: string[][] = [];
+    const codexOk = '{"type":"thread.started","thread_id":"t-mm"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok","phase":"final_answer"}}\n{"type":"turn.completed"}\n';
+    await runCodexTurn(
+      { messageId: 'm-text-2', sessionId: 's-mm', sessionName: '去水印', text: '帮我去出水印', hasAttachment: true, attachments: [{ messageId: 'm-img-1', index: 0, kind: 'image' }] },
+      {},
+      { codexBin: 'codex', codexSandbox: 'workspace-write', workdir: wsDir, workerLabel: 'Mac (codex)', timeoutMs: 30_000 },
+      async (_bin, args) => {
+        codexCalls.push(args);
+        return { exitCode: 0, stdout: codexOk, stderr: '', timedOut: false, cancelled: false };
+      },
+      { localAttachments: dl.files, inboxDir: dl.inboxDir },
+    );
+    assert.ok(codexCalls[0]!.includes('--add-dir') && codexCalls[0]!.includes(dl.inboxDir));
+    assert.ok(codexCalls[0]!.includes('-i') && codexCalls[0]!.includes(dl.files[0]!.path));
+    assert.ok(codexCalls[0]![codexCalls[0]!.length - 1]!.includes(dl.files[0]!.path), 'prompt lists local attachment path');
+
+    // Pi receives @<imgPath> right after -- before the prompt
+    const piCalls: string[][] = [];
+    const piOk = '{"type":"session","id":"p-mm"}\n{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}\n{"type":"agent_settled"}\n';
+    await runPiTurn(
+      { messageId: 'm-text-2', sessionId: 's-mm', sessionName: '去水印', text: '帮我去出水印', hasAttachment: true, attachments: [{ messageId: 'm-img-1', index: 0, kind: 'image' }] },
+      {},
+      { piBin: 'pi', workdir: wsDir, workerLabel: 'Mac (pi)', timeoutMs: 30_000 },
+      async (_bin, args) => {
+        piCalls.push(args);
+        return { exitCode: 0, stdout: piOk, stderr: '', timedOut: false, cancelled: false };
+      },
+      { localAttachments: dl.files, inboxDir: dl.inboxDir },
+    );
+    const ddIdx = piCalls[0]!.indexOf('--');
+    assert.ok(ddIdx >= 0);
+    assert.equal(piCalls[0]![ddIdx + 1], `@${dl.files[0]!.path}`);
+
+    // Outbound [[SEND_IMAGE]] / [[SEND_FILE]] extraction + strict path sandboxing
+    const outImg = path.join(wsDir, 'clean.png');
+    const outCsv = path.join(wsDir, 'report.csv');
+    const secretDir = path.join(wsDir, '.ssh');
+    mkdirSync(secretDir, { recursive: true });
+    const secretKey = path.join(secretDir, 'id_ed25519');
+    const outsideFile = path.join(tmpRoot, 'outside.png');
+    writeFileSync(outImg, fakeJpg);
+    writeFileSync(outCsv, 'a,b\n1,2\n');
+    writeFileSync(secretKey, 'PRIVATE KEY');
+    writeFileSync(outsideFile, fakeJpg);
+
+    const extracted = extractAndStripMediaDirectives(
+      [
+        '已去除水印并导出报告。',
+        `[[SEND_IMAGE: ${outImg}]]`,
+        `[[SEND_FILE: ${outCsv}]]`,
+        `[[SEND_FILE: ${secretKey}]]`,
+        `[[SEND_IMAGE: ${outsideFile}]]`,
+      ].join('\n'),
+      [wsDir, dl.inboxDir],
+    );
+    assert.equal(extracted.text, '已去除水印并导出报告。');
+    assert.equal(extracted.images.length, 1);
+    assert.ok(extracted.images[0]!.path.endsWith('clean.png'));
+    assert.equal(extracted.files.length, 1);
+    assert.ok(extracted.files[0]!.path.endsWith('report.csv'));
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

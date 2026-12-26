@@ -75,11 +75,23 @@ export function isAutoSessionName(name: string | undefined): boolean;
 
 export function extractAndStripTitle(text: string): { text: string; title: string };
 
+export interface LocalAttachmentFile {
+  index: number;
+  messageId: string;
+  kind: 'image' | 'file';
+  isImage: boolean;
+  name: string;
+  mimeType: string;
+  size: number;
+  path: string;
+}
+
 export function buildAgentPrompt(
   event: InboundEventLike,
   workerLabel: string,
   crossDeviceContext?: string,
   workspaceName?: string,
+  localAttachments?: LocalAttachmentFile[],
 ): string;
 
 export function redactSecrets(text: string, secrets?: string[]): string;
@@ -152,6 +164,27 @@ export function sendWeChatImage(
   fetcher?: typeof fetch,
 ): Promise<unknown>;
 
+export function sendWeChatFile(
+  gatewayUrl: string,
+  token: string,
+  messageId: string,
+  fileName: string,
+  fileBase64: string,
+  fetcher?: typeof fetch,
+): Promise<unknown>;
+
+export function downloadInboundAttachments(
+  gatewayUrl: string,
+  token: string,
+  event: InboundEventLike,
+  opts?: { inboxRoot?: string; fetcher?: typeof fetch },
+): Promise<{ inboxDir: string; files: LocalAttachmentFile[] }>;
+
+export function extractAndStripMediaDirectives(
+  text: string,
+  allowedRoots?: string[],
+): { text: string; images: Array<{ path: string; size: number }>; files: Array<{ path: string; size: number }> };
+
 export function createGatewayReaderDoc(
   gatewayUrl: string,
   token: string,
@@ -213,6 +246,8 @@ export function runAgyTurn(
     signal?: AbortSignal;
     cwd?: string;
     workspaceName?: string;
+    localAttachments?: LocalAttachmentFile[];
+    inboxDir?: string;
     onStatus?: (snapshot: AgyStatusSnapshot) => void;
   },
 ): Promise<{
@@ -294,6 +329,8 @@ export function runCodexTurn(
     signal?: AbortSignal;
     cwd?: string;
     workspaceName?: string;
+    localAttachments?: LocalAttachmentFile[];
+    inboxDir?: string;
     onStatus?: (snapshot: AgyStatusSnapshot) => void;
   },
 ): Promise<{
@@ -348,6 +385,8 @@ export function runPiTurn(
     signal?: AbortSignal;
     cwd?: string;
     workspaceName?: string;
+    localAttachments?: LocalAttachmentFile[];
+    inboxDir?: string;
     onStatus?: (snapshot: AgyStatusSnapshot) => void;
   },
 ): Promise<{
