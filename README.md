@@ -1,5 +1,7 @@
 # weixin-agent-gateway
 
+**English** | [简体中文](README.zh-CN.md)
+
 Turn WeChat into a **multi-harness, multi-Mac AI Agent control plane** on Cloudflare Workers — connecting local CLI agents (**Antigravity `agy`**, **OpenAI `codex`**, **`pi`**, **`orca`**) and cloud agents (**Grok**) with **Reverse-WebSocket multi-Mac failover**, a **Mobile Web Console**, **Interactive HTML Reader**, **Zero-LLM Media Staging**, **FTS5 Conversation Search**, and **Bidirectional MCP**.
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE) ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![WeChat](https://img.shields.io/badge/WeChat-07C160)
