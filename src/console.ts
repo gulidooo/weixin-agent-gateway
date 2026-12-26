@@ -188,6 +188,8 @@ body.sheet-open{overflow:hidden;touch-action:none}
 .msg-role.assistant{color:var(--ok)}
 .msg-time{font-family:"SF Mono",Menlo,monospace;font-size:11.5px;color:var(--muted)}
 .msg-body{font-size:14px;line-height:1.62;white-space:pre-wrap;word-break:break-word}
+.msg-link{color:var(--accent);text-decoration:underline;text-underline-offset:2px;word-break:break-all}
+a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .msg-foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border)}
 .search-bar{margin-bottom:12px}
 .search-filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border)}
@@ -565,6 +567,40 @@ function appendHighlightedText(parent, text, query) {
   }
 }
 
+function appendRichText(parent, text, query) {
+  const raw = String(text || '');
+  const urlRe = /(https?:\\/\\/[^\\s<>"'）)】]+)/gi;
+  let lastIdx = 0;
+  let match;
+  while ((match = urlRe.exec(raw)) !== null) {
+    if (match.index > lastIdx) {
+      const before = raw.slice(lastIdx, match.index);
+      if (query) appendHighlightedText(parent, before, query);
+      else parent.appendChild(document.createTextNode(before));
+    }
+    let urlStr = match[0];
+    let trailing = '';
+    while (urlStr.length > 8 && /[.,;:!?。，；！？]$/.test(urlStr)) {
+      trailing = urlStr.slice(-1) + trailing;
+      urlStr = urlStr.slice(0, -1);
+    }
+    const a = document.createElement('a');
+    a.className = 'msg-link';
+    a.href = urlStr;
+    a.rel = 'noopener noreferrer';
+    if (!urlStr.startsWith(window.location.origin + '/')) a.target = '_blank';
+    a.textContent = urlStr;
+    parent.appendChild(a);
+    if (trailing) parent.appendChild(document.createTextNode(trailing));
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < raw.length) {
+    const rest = raw.slice(lastIdx);
+    if (query) appendHighlightedText(parent, rest, query);
+    else parent.appendChild(document.createTextNode(rest));
+  }
+}
+
 function buildSearchSnippet(content, query) {
   const clean = String(content || '').replace(/\\s+/g, ' ').trim();
   if (clean.length <= 160) return clean;
@@ -680,11 +716,7 @@ function renderSessionDetail() {
     const renderBodyText = () => {
       clearEl(body);
       const shown = expanded ? fullText : fullText.slice(0, 420) + '…';
-      if (e.id === detailHighlightId && lastSearchQuery) {
-        appendHighlightedText(body, shown, lastSearchQuery);
-      } else {
-        body.textContent = shown;
-      }
+      appendRichText(body, shown, e.id === detailHighlightId ? lastSearchQuery : '');
     };
     renderBodyText();
 
@@ -702,10 +734,11 @@ function renderSessionDetail() {
       });
       foot.appendChild(expBtn);
     }
-    if (e.readerToken) {
+    const readerTok = e.readerToken || ((/\\/r\\/([A-Za-z0-9_-]{32,64})/.exec(fullText) || [])[1] || '');
+    if (readerTok) {
       const link = document.createElement('a');
       link.className = 'btn btn-sm btn-primary';
-      link.href = '/r/' + encodeURIComponent(e.readerToken);
+      link.href = '/r/' + encodeURIComponent(readerTok);
       link.textContent = '📖 完整阅览页';
       foot.appendChild(link);
     }
