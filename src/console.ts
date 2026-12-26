@@ -157,12 +157,16 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
 
 /* Bottom Sheet Drawer: iOS Multi-Detent Draggable Sheet (92dvh Full <-> 62dvh Medium <-> Dismiss) */
 body.sheet-open{overflow:hidden;touch-action:none}
-.sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:flex-end;justify-content:center;transition:opacity .22s ease;animation:fadeIn .18s ease-out}
-.sheet-panel{width:100%;max-width:760px;height:92vh;max-height:94dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;will-change:transform,height;transition:transform .28s cubic-bezier(.22,1,.36,1),height .28s cubic-bezier(.22,1,.36,1);animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
-.sheet-panel.detent-mid{height:62vh;max-height:64dvh}
+.sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);transition:opacity .22s ease;animation:fadeIn .18s ease-out}
+.sheet-backdrop[hidden]{display:none}
+.sheet-backdrop.dragging{transition:none!important}
+.sheet-panel{position:fixed;left:0;right:0;bottom:0;margin:0 auto;z-index:41;width:100%;max-width:760px;height:92vh;height:92dvh;max-height:95dvh;background:var(--card);border-radius:22px 22px 0 0;border-top:1px solid var(--border);box-shadow:0 -12px 36px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;will-change:transform,height;transition:transform .28s cubic-bezier(.22,1,.36,1),height .28s cubic-bezier(.22,1,.36,1);animation:slideUp .22s cubic-bezier(.22,1,.36,1)}
+.sheet-panel[hidden]{display:none}
+.sheet-panel.detent-mid{height:62vh;height:62dvh}
 .sheet-panel.dragging{transition:none!important}
+.sheet-panel.dragging .sheet-iframe{pointer-events:none}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
-@keyframes slideUp{from{transform:translateY(42px);opacity:.6}to{transform:translateY(0);opacity:1}}
+@keyframes slideUp{from{transform:translateY(48px)}to{transform:translateY(0)}}
 .sheet-handle-bar{display:flex;justify-content:center;padding:12px 0 6px;cursor:grab;flex:none;touch-action:none}
 .sheet-handle{width:44px;height:5px;border-radius:999px;background:var(--border)}
 .sheet-head{padding:4px 16px 12px;border-bottom:1px solid var(--border);flex:none;touch-action:none}
@@ -414,10 +418,10 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
   </div>
 </div>
 
-<!-- Bottom Sheet Drawer: Conversation Detail + In-Sheet Push Reader/Approval View (One-Handed Bottom Controls) -->
-<div id="detailBackdrop" class="sheet-backdrop" hidden>
-  <div id="detailSheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
-    <div id="sheetHandleBar" class="sheet-handle-bar" title="关闭"><div class="sheet-handle"></div></div>
+<!-- Bottom Sheet Drawer: Decoupled Backdrop + Bottom-Anchored Multi-Detent Sheet -->
+<div id="detailBackdrop" class="sheet-backdrop" hidden></div>
+<div id="detailSheet" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="detailTitle" hidden>
+  <div id="sheetHandleBar" class="sheet-handle-bar" title="拖动调节高度或下滑关闭"><div class="sheet-handle"></div></div>
     <div id="sheetConvoView" class="sheet-view">
       <div class="sheet-head">
         <div class="detail-title" id="detailTitle">对话详情</div>
@@ -456,7 +460,6 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
         </div>
       </div>
     </div>
-  </div>
 </div>
 <div class="toast" id="toast" hidden></div>
 <script nonce="${nonce}">
@@ -911,6 +914,7 @@ let savedConvoScrollTop = 0;
 function pushSheetEmbed(embedPath, label, direct = false) {
   sheetEmbedDirect = Boolean(direct);
   const backdrop = document.getElementById('detailBackdrop');
+  const sheet = document.getElementById('detailSheet');
   const convoView = document.getElementById('sheetConvoView');
   const readerView = document.getElementById('sheetReaderView');
   const bodyEl = document.getElementById('detailSheetBody');
@@ -923,7 +927,9 @@ function pushSheetEmbed(embedPath, label, direct = false) {
   document.getElementById('sheetFrame').src = embedPath;
   convoView.hidden = true;
   readerView.hidden = false;
+  setSheetDetent('full');
   backdrop.hidden = false;
+  if (sheet) sheet.hidden = false;
   document.body.classList.add('sheet-open');
 }
 
@@ -944,12 +950,14 @@ function popSheetEmbed() {
 }
 
 let sheetDetent = 'full';
+let suppressHandleClickUntil = 0;
 
 function setSheetDetent(detent) {
   sheetDetent = detent === 'mid' ? 'mid' : 'full';
   const sheet = document.getElementById('detailSheet');
   if (sheet) {
     sheet.classList.toggle('detent-mid', sheetDetent === 'mid');
+    sheet.style.height = '';
     sheet.style.transform = '';
   }
   const backdrop = document.getElementById('detailBackdrop');
@@ -961,9 +969,12 @@ function closeDetailSheet() {
   const sheet = document.getElementById('detailSheet');
   if (sheet) {
     sheet.classList.remove('dragging', 'detent-mid');
+    sheet.style.height = '';
     sheet.style.transform = '';
+    sheet.hidden = true;
   }
   if (backdrop) {
+    backdrop.classList.remove('dragging');
     backdrop.style.opacity = '';
     backdrop.hidden = true;
   }
@@ -991,15 +1002,30 @@ function setupSheetDragPhysics() {
   let fromBody = false;
   let startY = 0;
   let lastY = 0;
+  let prevY = 0;
   let startT = 0;
+  let prevT = 0;
+  let lastVy = 0;
   let moved = false;
+  let startHeightPx = 0;
+  let fullPx = 0;
+  let midPx = 0;
+  let maxPx = 0;
 
   const beginDrag = (clientY, isBody) => {
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    fullPx = Math.round(vh * 0.92);
+    midPx = Math.round(vh * 0.62);
+    maxPx = Math.round(vh * 0.95);
+    startHeightPx = Math.round(sheet.getBoundingClientRect().height) || (sheetDetent === 'mid' ? midPx : fullPx);
     dragging = true;
     fromBody = isBody;
     startY = clientY;
     lastY = clientY;
+    prevY = clientY;
     startT = Date.now();
+    prevT = startT;
+    lastVy = 0;
     moved = false;
   };
 
@@ -1007,25 +1033,41 @@ function setupSheetDragPhysics() {
     if (!dragging) return;
     const dy = clientY - startY;
     // When dragging from scrollable body, only engage sheet drag on downward pull while at scrollTop <= 0
-    if (fromBody) {
-      if (!moved) {
-        if (dy <= 6 || (bodyEl && bodyEl.scrollTop > 0)) {
-          dragging = false;
-          return;
-        }
+    if (fromBody && !moved) {
+      if (dy <= 6 || (bodyEl && bodyEl.scrollTop > 0)) {
+        dragging = false;
+        return;
       }
     }
     if (Math.abs(dy) > 4) moved = true;
     if (!moved) return;
     if (ev && ev.cancelable) ev.preventDefault();
+
+    const now = Date.now();
+    const stepDt = now - prevT;
+    if (stepDt >= 8) {
+      lastVy = (clientY - prevY) / stepDt;
+      prevY = clientY;
+      prevT = now;
+    }
     lastY = clientY;
+
     sheet.classList.add('dragging');
-    // Allow upward elastic stretch (clamped) when in mid detent, full downward follow
-    const clampedDy = dy < 0 ? (sheetDetent === 'mid' ? Math.max(dy, -260) : Math.max(dy * 0.18, -36)) : dy;
-    sheet.style.transform = 'translateY(' + clampedDy + 'px)';
-    if (clampedDy > 0) {
-      const fade = Math.max(0.18, 1 - clampedDy / 520);
-      backdrop.style.opacity = String(fade);
+    backdrop.classList.add('dragging');
+
+    const targetH = startHeightPx - dy;
+    if (targetH >= midPx) {
+      // Anchor bottom edge strictly to viewport bottom; grow/shrink height smoothly
+      const h = targetH <= fullPx ? targetH : Math.min(maxPx, fullPx + (targetH - fullPx) * 0.22);
+      sheet.style.height = Math.round(h) + 'px';
+      sheet.style.transform = 'translateY(0px)';
+      backdrop.style.opacity = '1';
+    } else {
+      // Below mid detent: keep sheet opaque at midPx height, slide down and fade ONLY the sibling backdrop
+      const overflow = midPx - targetH;
+      sheet.style.height = midPx + 'px';
+      sheet.style.transform = 'translateY(' + Math.round(overflow) + 'px)';
+      backdrop.style.opacity = String(Math.max(0.12, 1 - overflow / 360));
     }
   };
 
@@ -1033,35 +1075,32 @@ function setupSheetDragPhysics() {
     if (!dragging) return;
     dragging = false;
     sheet.classList.remove('dragging');
-    if (!moved) {
-      sheet.style.transform = '';
-      backdrop.style.opacity = '';
-      return;
-    }
+    backdrop.classList.remove('dragging');
+    if (!moved) return;
+
+    suppressHandleClickUntil = Date.now() + 360;
+    void sheet.offsetHeight;
+
     const dy = lastY - startY;
     const dt = Math.max(16, Date.now() - startT);
-    const velocity = dy / dt; // px/ms
+    const avgVy = dy / dt;
+    const vy = Date.now() - prevT < 120 ? lastVy : avgVy;
+    const targetH = startHeightPx - dy;
+    const overflow = Math.max(0, midPx - targetH);
 
-    if (sheetDetent === 'full') {
-      if (velocity > 0.65 || dy > 220) {
-        sheet.style.transform = 'translateY(100%)';
-        backdrop.style.opacity = '0';
-        setTimeout(() => closeDetailSheet(), 210);
-      } else if (dy > 65 || velocity > 0.32) {
-        setSheetDetent('mid');
-      } else {
-        setSheetDetent('full');
-      }
+    const shouldDismiss =
+      vy > 0.65 ||
+      overflow > 110 ||
+      (startHeightPx <= midPx + 24 && overflow > 60 && vy > 0.25);
+
+    if (shouldDismiss) {
+      sheet.style.transform = 'translateY(100%)';
+      backdrop.style.opacity = '0';
+      setTimeout(() => closeDetailSheet(), 220);
+    } else if (vy < -0.35 || (overflow === 0 && targetH > (fullPx + midPx) / 2)) {
+      setSheetDetent('full');
     } else {
-      if (dy < -55 || velocity < -0.35) {
-        setSheetDetent('full');
-      } else if (dy > 95 || velocity > 0.45) {
-        sheet.style.transform = 'translateY(100%)';
-        backdrop.style.opacity = '0';
-        setTimeout(() => closeDetailSheet(), 210);
-      } else {
-        setSheetDetent('mid');
-      }
+      setSheetDetent('mid');
     }
   };
 
@@ -1109,7 +1148,10 @@ function openSessionDetailTab(sessionId, highlightId = 0) {
   document.getElementById('sheetConvoView').hidden = false;
   document.getElementById('sheetFrame').src = 'about:blank';
   const backdrop = document.getElementById('detailBackdrop');
+  const sheet = document.getElementById('detailSheet');
+  setSheetDetent('full');
   backdrop.hidden = false;
+  if (sheet) sheet.hidden = false;
   document.body.classList.add('sheet-open');
   const listEl = document.getElementById('detailTurnList');
   clearEl(listEl);
@@ -1927,6 +1969,7 @@ document.getElementById('detailCloseBtn').addEventListener('click', () => closeD
 document.getElementById('sheetReaderCloseBtn').addEventListener('click', () => closeDetailSheet());
 document.getElementById('sheetBackBtn').addEventListener('click', () => popSheetEmbed());
 document.getElementById('sheetHandleBar').addEventListener('click', () => {
+  if (Date.now() < suppressHandleClickUntil) return;
   setSheetDetent(sheetDetent === 'full' ? 'mid' : 'full');
 });
 document.getElementById('detailBackdrop').addEventListener('click', (ev) => {
