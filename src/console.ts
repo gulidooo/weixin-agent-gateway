@@ -1653,9 +1653,10 @@ function renderPipeline(s) {
     workBadge.className = 'nav-pill' + ((p.outbox || []).length > 0 ? ' warn' : '');
   }
 
-  // Compact live-task pill at the top of 工作台
+  // Compact live-task pill at the top of 派发任务 (prefer actively executing task over queued ones)
   const livePill = document.getElementById('workLivePill');
-  const firstInf = (p.inFlight || [])[0];
+  const inFlightList = p.inFlight || [];
+  const firstInf = inFlightList.find((x) => Boolean(x.currentStep)) || inFlightList[0];
   if (livePill) {
     if (firstInf) {
       livePill.hidden = false;
@@ -1768,22 +1769,36 @@ function renderPipeline(s) {
   const items = [];
   const seen = new Set();
 
-  for (const inf of p.inFlight || []) {
+  // Sort in-flight so actively executing tasks appear first, followed by locally queued tasks in FIFO order
+  const orderedInFlight = [...inFlightList].sort((a, b) => {
+    const aRun = Boolean(a.currentStep) ? 1 : 0;
+    const bRun = Boolean(b.currentStep) ? 1 : 0;
+    if (aRun !== bRun) return bRun - aRun;
+    return (a.dispatchedAt || 0) - (b.dispatchedAt || 0);
+  });
+
+  for (const inf of orderedInFlight) {
     seen.add(inf.messageId);
+    const workerHasEarlierOrRunning = inFlightList.some(
+      (x) => x.messageId !== inf.messageId && x.workerId === inf.workerId && (Boolean(x.currentStep) || (x.dispatchedAt || 0) < (inf.dispatchedAt || 0)),
+    );
+    const isQueuedLocal = !inf.currentStep && workerHasEarlierOrRunning;
     items.push({
-      kind: 'in_flight',
+      kind: isQueuedLocal ? 'queued_local' : 'in_flight',
       messageId: inf.messageId,
       preview: inf.preview || '(无文字预览)',
       ageMs: inf.ageMs,
       workerId: inf.workerId,
-      badgeText: '本地执行中 · ' + inf.workerId,
-      badgeCls: inf.ageMs > 120000 ? 'warn' : 'info',
-      stuck: inf.ageMs > 120000,
+      badgeText: (isQueuedLocal ? '本地排队中 · ' : '本地执行中 · ') + inf.workerId,
+      badgeCls: isQueuedLocal ? '' : (inf.ageMs > 120000 ? 'warn' : 'info'),
+      stuck: !isQueuedLocal && inf.ageMs > 120000,
       liveLogs: inf.liveLogs || [],
       currentStep: inf.currentStep || '',
       stepCount: inf.stepCount || 0,
       target: inf.target || '',
-      meta: (inf.currentStep ? '当前步骤：' + inf.currentStep + (inf.stepCount ? '（第 ' + inf.stepCount + ' 步）' : '') + ' · ' : '') + '已耗时 ' + fmtAge(inf.ageMs) + ' · 目标 ' + inf.target,
+      meta: isQueuedLocal
+        ? '等待前序任务完成 · 已排队 ' + fmtAge(inf.ageMs) + ' · 目标 ' + inf.target
+        : (inf.currentStep ? '当前步骤：' + inf.currentStep + (inf.stepCount ? '（第 ' + inf.stepCount + ' 步）' : '') + ' · ' : '') + '已耗时 ' + fmtAge(inf.ageMs) + ' · 目标 ' + inf.target,
     });
   }
   for (const ob of p.outbox || []) {
