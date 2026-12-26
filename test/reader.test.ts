@@ -389,9 +389,9 @@ test('End-to-end: gateway unified Grok reader, reader quick actions, colored dif
     assert.equal(consoleAnon.status, 200);
     const consoleHtml = await consoleAnon.text();
     assertValidInlineScripts(consoleHtml, 'console page');
-    assert.match(consoleHtml, /网关实时控制台/);
-    assert.match(consoleHtml, /网关实时进度与人工干预/);
-    assert.match(consoleHtml, /网关实时事件流/);
+    assert.match(consoleHtml, /Weixin Agent 控制台/);
+    assert.match(consoleHtml, /运行中与队列/);
+    assert.match(consoleHtml, /请求登录/);
     // Bottom sheet backdrop & panel must be decoupled siblings so backdrop fade never bleeds opacity onto the sheet
     assert.match(consoleHtml, /<div id="detailBackdrop" class="sheet-backdrop" hidden><\/div>\s*<div id="detailSheet" class="sheet-panel"/);
     assert.match(consoleHtml, /\.sheet-panel\[hidden\]\{display:none\}/);

@@ -76,42 +76,20 @@ test('Phase 1 & 3 unit: PWA manifest/icon, prompt enhancer parsing/offline fallb
   assert.equal(nextInterval, satMorningUtc + 30 * 60_000);
 });
 
-test('Phase 5 daemon RPC unit: sandboxed workspace browse, read, and path-traversal / secret blocking', async () => {
+test('Daemon RPC unit: family tenant_turn hard sandbox & removed file-browser RPCs rejected', async () => {
   // @ts-expect-error ESM .mjs daemon helper has no .d.ts
   const { handleDaemonRpc } = await import('../clients/local-daemon/rpc-handlers.mjs');
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'wx-ws-rpc-'));
   try {
-    mkdirSync(path.join(tmpDir, 'notes'));
-    writeFileSync(path.join(tmpDir, 'notes', 'hello.md'), '# Hello\nSecret: my-secret-tok-123456\n');
-    writeFileSync(path.join(tmpDir, '.env'), 'SECRET=123');
-    const ctx = {
+    // Removed file-browser / git RPCs are rejected cleanly (attack surface eliminated)
+    const baseCtx = {
       config: { workdir: tmpDir, workerLabel: 'Test-Mac', runtime: 'agy', bridgeToken: 'my-secret-tok-123456' },
       harness: { runTurn: async () => ({ ok: true, replyText: 'ok' }) },
       capabilities: { workspaces: [{ name: 'demo', label: 'demo', path: tmpDir }] },
     };
-
-    const list = (await handleDaemonRpc({ method: 'ws_browse', params: { workspace: 'demo', subpath: '' } }, ctx)) as {
-      items: Array<{ name: string; isDir: boolean }>;
-    };
-    assert.ok(list.items.some((i) => i.name === 'notes' && i.isDir));
-    assert.ok(!list.items.some((i) => i.name === '.env'));
-
-    const file = (await handleDaemonRpc({ method: 'ws_read', params: { workspace: 'demo', subpath: 'notes/hello.md' } }, ctx)) as {
-      kind: string;
-      content: string;
-    };
-    assert.equal(file.kind, 'text');
-    assert.match(file.content, /# Hello/);
-    assert.ok(!file.content.includes('my-secret-tok-123456'));
-
-    await assert.rejects(
-      () => handleDaemonRpc({ method: 'ws_read', params: { workspace: 'demo', subpath: '../etc/passwd' } }, ctx),
-      /非法路径/,
-    );
-    await assert.rejects(
-      () => handleDaemonRpc({ method: 'ws_read', params: { workspace: 'demo', subpath: '.env' } }, ctx),
-      /禁止远程访问/,
-    );
+    await assert.rejects(() => handleDaemonRpc({ method: 'ws_browse', params: { workspace: 'demo' } }, baseCtx), /Unsupported RPC/);
+    await assert.rejects(() => handleDaemonRpc({ method: 'ws_read', params: { workspace: 'demo', subpath: '.env' } }, baseCtx), /Unsupported RPC/);
+    await assert.rejects(() => handleDaemonRpc({ method: 'ephemeral_run', params: { prompt: 'hi' } }, baseCtx), /Unsupported RPC/);
 
     // P0-2 Hard Sandbox test: tenant_turn MUST run in ~/.weixin-agent-gateway/family-sandbox with sandboxedTenant=true, NEVER Owner's workspace!
     let capturedOpts: Record<string, unknown> = {};
@@ -324,7 +302,7 @@ test('End-to-end Phases 1-5: 365d bookmark/PWA, prompt enhancer RPC, macros, mul
     });
     assert.equal(legacyMintRes.status, 400);
 
-    // 5. Phase 1: Async Prompt Enhancer via /api/console/job + Quick Macros CRUD
+    // 5. Phase 1: Async Prompt Enhancer via /api/console/job (macros pruned!)
     const enhStartRes = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
       method: 'POST',
       headers: authHeaders,
@@ -342,12 +320,12 @@ test('End-to-end Phases 1-5: 365d bookmark/PWA, prompt enhancer RPC, macros, mul
     assert.match(enhJson.result.enhancedPrompt, /增强版分镜/);
     assert.equal(enhJson.result.suggestions.length, 2);
 
-    const macroSave = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
+    const macroRemoved = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ action: 'save_macro', name: '腾讯日报', icon: '📈', prompt: '分析 {{股票}} 收盘走势' }),
+      body: JSON.stringify({ action: 'save_macro', name: 'removed', prompt: 'test' }),
     });
-    assert.equal(macroSave.status, 200);
+    assert.equal(macroRemoved.status, 400);
 
     // 6. Phase 2: Atomic Console Multimodal Upload + /admin/attachment?messageId=up-...
     const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
@@ -398,22 +376,13 @@ test('End-to-end Phases 1-5: 365d bookmark/PWA, prompt enhancer RPC, macros, mul
     const createdJob = jobJson.state.scheduledJobs.find((j) => j.name === '港股收盘分析');
     assert.ok(createdJob && createdJob.enabled === 1 && typeof createdJob.next_run_at === 'number');
 
-    // 8. Phase 4: Async Multi-Model Compare via /api/console/job + Summary Edit + Export Session Reader
-    const pkStartRes = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
+    // 8. Verify pruned multi_compare & ws_browse return 400; Summary Edit + Export Session Reader still work cleanly
+    const pkRemoved = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ op: 'multi_compare', prompt: '如何设计高可用网关？', targetA: 'mac-a-agy', targetB: 'mac-codex' }),
+      body: JSON.stringify({ op: 'multi_compare', prompt: 'removed', targetA: 'mac-a-agy', targetB: 'mac-codex' }),
     });
-    assert.equal(pkStartRes.status, 200);
-    const pkStart = (await pkStartRes.json()) as { ok: boolean; jobId: string };
-    await new Promise((r) => setTimeout(r, 80));
-    const pkPollRes = await mf.dispatchFetch(`${ORIGIN}/api/console/job?id=${encodeURIComponent(pkStart.jobId)}`, {
-      headers: { Cookie: cookie },
-    });
-    const pkJson = (await pkPollRes.json()) as { status: string; result: { pk: { result_a: string; result_b: string } } };
-    assert.equal(pkJson.status, 'done');
-    assert.match(pkJson.result.pk.result_a, /MacA \(agy\)/);
-    assert.match(pkJson.result.pk.result_b, /MacA \(codex\)/);
+    assert.equal(pkRemoved.status, 400);
 
     const sumEdit = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
@@ -431,22 +400,20 @@ test('End-to-end Phases 1-5: 365d bookmark/PWA, prompt enhancer RPC, macros, mul
     const exportJson = (await exportRes.json()) as { ok: boolean; path: string };
     assert.match(exportJson.path, /^\/r\/[A-Za-z0-9_-]{32,64}$/);
 
-    // 9. Phase 5: Remote Workspace Browse RPC + 7-day Telemetry structure
+    // 9. Removed Remote Workspace Browse RPC rejected; Scheduled Jobs still present in Console state
     const wsBrowseRes = await mf.dispatchFetch(`${ORIGIN}/api/console/rpc`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({ op: 'ws_browse', workerId: 'mac-a-agy', workspace: 'workspace', subpath: '' }),
     });
-    assert.equal(wsBrowseRes.status, 200);
-    const wsBrowseJson = (await wsBrowseRes.json()) as { ok: boolean; data: { items: Array<{ name: string }> } };
-    assert.equal(wsBrowseJson.data.items[0]?.name, 'README.md');
+    assert.equal(wsBrowseRes.status, 400);
 
     const finalStateRes = await mf.dispatchFetch(`${ORIGIN}/api/console/state`, { headers: { Cookie: cookie } });
-    const finalState = (await finalStateRes.json()) as { telemetry: { windowDays: number }; pkRuns: unknown[]; scheduledJobs: unknown[]; macros: unknown[] };
-    assert.equal(finalState.telemetry.windowDays, 7);
-    assert.ok(finalState.pkRuns.length >= 1);
+    const finalState = (await finalStateRes.json()) as { scheduledJobs: unknown[]; pkRuns?: unknown; telemetry?: unknown; macros?: unknown };
     assert.ok(finalState.scheduledJobs.length >= 1);
-    assert.ok(finalState.macros.length >= 1);
+    assert.equal(finalState.pkRuns, undefined);
+    assert.equal(finalState.telemetry, undefined);
+    assert.equal(finalState.macros, undefined);
 
     wsAgy.close();
     wsCodex.close();
