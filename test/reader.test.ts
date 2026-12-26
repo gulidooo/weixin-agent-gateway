@@ -790,6 +790,9 @@ test('Console live pipeline observability & operator interventions (retry_other_
     const consoleHtml = await consoleHtmlRes.text();
     assert.ok(!/\sstyle="/i.test(consoleHtml), 'Console HTML must contain zero inline style="" attributes so strict CSP style-src nonce never strips spacing');
     assert.ok(consoleHtml.includes('id="navL1"') && consoleHtml.includes('id="navL2"'), 'Console renders 1st and 2nd level navigation');
+    const scriptMatch = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(consoleHtml);
+    assert.ok(scriptMatch && scriptMatch[1], 'Console contains nonce-gated inline script');
+    assert.doesNotThrow(() => new Function(scriptMatch[1]!), 'Console inline script has valid JS syntax');
 
     const gwSetRes = await mf.dispatchFetch(ORIGIN + '/api/console/action', {
       method: 'POST',
@@ -801,6 +804,27 @@ test('Console live pipeline observability & operator interventions (retry_other_
     assert.equal(gwSetJson.state.gatewaySettings.mediaStaging, 'images');
     assert.equal(gwSetJson.state.gatewaySettings.debounceMs, 5000);
     assert.equal(gwSetJson.state.gatewaySettings.mediaStageTtlMs, 600000);
+
+    // 8. Console Conversation Detail (/api/console/session) & Global Search (/api/console/search) with exact turnNumber
+    const searchRes = await mf.dispatchFetch(ORIGIN + '/api/console/search?q=' + encodeURIComponent('深度研报'), {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, Origin: ORIGIN },
+    });
+    assert.equal(searchRes.status, 200);
+    const searchJson = await searchRes.json() as any;
+    assert.ok(Array.isArray(searchJson.matches) && searchJson.matches.length >= 1);
+    const hit = searchJson.matches[0];
+    assert.equal(hit.turnNumber, 1, 'first user message is turn 1');
+
+    const detailRes = await mf.dispatchFetch(
+      ORIGIN + '/api/console/session?sessionId=' + encodeURIComponent(hit.session_id) + '&aroundId=' + hit.id,
+      { method: 'GET', headers: { Authorization: 'Bearer ' + AGENT_TOK, Origin: ORIGIN } },
+    );
+    assert.equal(detailRes.status, 200);
+    const detailJson = await detailRes.json() as any;
+    assert.equal(detailJson.session.id, hit.session_id);
+    assert.ok(detailJson.entries.some((e: any) => e.id === hit.id && e.turnNumber === 1));
+    assert.ok(detailJson.totalTurns >= 1);
 
     wsA.close();
   } finally {

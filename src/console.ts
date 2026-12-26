@@ -154,6 +154,41 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
 .auth-box p{color:var(--muted);font-size:14px;margin:8px 0 14px}
 .auth-err{color:var(--danger);margin-top:10px}
 .summary-box{padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--muted)}
+
+/* Conversation Detail & Global Search */
+.detail-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid var(--border)}
+.detail-title{font-size:16px;font-weight:800;line-height:1.3}
+.detail-meta{font-size:12px;color:var(--muted);margin-top:3px}
+.detail-ops{display:flex;gap:7px;flex-wrap:wrap}
+.detail-summary{margin-bottom:16px;padding:12px 14px;border-radius:13px;background:var(--accent-soft);border:1px solid var(--accent);font-size:13px;line-height:1.6}
+.detail-summary-lbl{font-weight:700;font-size:12px;color:var(--accent);margin-bottom:4px}
+.detail-more-wrap{text-align:center;margin-bottom:14px}
+.turn-list{display:flex;flex-direction:column;gap:12px}
+.turn-divider{display:flex;align-items:center;gap:8px;margin-top:6px}
+.turn-divider::before,.turn-divider::after{content:"";flex:1;height:1px;background:var(--border)}
+.turn-tag{font-size:11.5px;font-weight:700;color:var(--muted);padding:2px 10px;border-radius:999px;background:var(--bg);border:1px solid var(--border)}
+.msg-card{border:1px solid var(--border);border-radius:14px;padding:12px 14px;background:var(--bg);transition:box-shadow .25s,border-color .25s}
+.msg-card.msg-user{background:var(--accent-soft);border-color:rgba(37,99,235,.28)}
+.msg-card.msg-assistant{background:var(--card)}
+.msg-card.highlight{border-color:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}
+.msg-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+.msg-role{font-size:12px;font-weight:800}
+.msg-role.user{color:var(--accent)}
+.msg-role.assistant{color:var(--ok)}
+.msg-time{font-family:"SF Mono",Menlo,monospace;font-size:11.5px;color:var(--muted)}
+.msg-body{font-size:14px;line-height:1.62;white-space:pre-wrap;word-break:break-word}
+.msg-foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border)}
+.search-bar{margin-bottom:12px}
+.search-filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border)}
+.filter-pill{border:1px solid var(--border);background:var(--bg);color:var(--muted);border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
+.filter-pill.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.search-results{display:flex;flex-direction:column;gap:11px}
+.search-hit{border:1px solid var(--border);border-radius:14px;padding:13px 14px;background:var(--bg);cursor:pointer;text-align:left;width:100%;color:var(--text);font:inherit}
+.search-hit:active{opacity:.78}
+.search-hit-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.search-hit-badges{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.search-hit-snip{font-size:13.5px;line-height:1.58;word-break:break-word;color:var(--text)}
+mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radius:4px;font-weight:700}
 </style>
 </head>
 <body>
@@ -317,6 +352,51 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
         <div class="sess-list" id="sessList"></div>
       </div>
     </section>
+
+    <section id="panel-sessions-detail" class="tab-panel" hidden>
+      <div class="card">
+        <div class="detail-head">
+          <div>
+            <div class="detail-title" id="detailTitle">对话详情</div>
+            <div class="detail-meta" id="detailMeta"></div>
+          </div>
+          <div class="detail-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
+            <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
+            <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
+          </div>
+        </div>
+        <div id="detailSummaryBox" class="detail-summary" hidden>
+          <div class="detail-summary-lbl">📝 跨端滚动记忆摘要</div>
+          <div id="detailSummaryText"></div>
+        </div>
+        <div id="detailMoreWrap" class="detail-more-wrap" hidden>
+          <button type="button" class="btn btn-sm" id="detailLoadMoreBtn">↑ 加载更早消息</button>
+        </div>
+        <div class="turn-list" id="detailTurnList">
+          <div class="muted">正在加载对话记录…</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-sessions-search" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title"><span>🔍 全局对话检索（FTS5 中文全文）</span><span class="muted" id="searchCountHint"></span></div>
+        <div class="row search-bar">
+          <input type="text" id="searchInput" maxlength="100" placeholder="输入关键词搜索所有历史会话，如：腾讯、水印、像素…">
+          <button type="button" class="btn btn-primary" id="searchBtn">搜索</button>
+        </div>
+        <div class="search-filters" id="searchFilters">
+          <button type="button" class="filter-pill active" data-role="">全部消息</button>
+          <button type="button" class="filter-pill" data-role="user">只看我说</button>
+          <button type="button" class="filter-pill" data-role="assistant">只看回复</button>
+          <button type="button" class="filter-pill" id="searchScopeBtn">范围：全部会话</button>
+        </div>
+        <div class="search-results" id="searchResults">
+          <div class="muted">输入关键词后点搜索，命中结果可直接定位到对应会话的精确轮次。</div>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
 <div class="toast" id="toast" hidden></div>
@@ -343,6 +423,8 @@ const NAV_SCHEMA = {
   ],
   sessions: [
     { id: 'list', label: '全部会话', panel: 'panel-sessions-list' },
+    { id: 'detail', label: '对话详情', panel: 'panel-sessions-detail' },
+    { id: 'search', label: '全局检索', panel: 'panel-sessions-search' },
   ],
 };
 
@@ -369,6 +451,12 @@ let pollTimer = null;
 let pollIntervalMs = 0;
 let lastState = null;
 let editingSessionId = null;
+let detailSessionId = '';
+let detailData = null;
+let detailHighlightId = 0;
+let searchRole = '';
+let searchCurrentOnly = false;
+let lastSearchQuery = '';
 
 function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 
@@ -400,6 +488,12 @@ function renderNav() {
   for (const panel of document.querySelectorAll('.tab-panel')) {
     panel.hidden = panel.id !== targetPanel;
   }
+  if (activeTab === 'sessions' && curSub === 'detail' && isAuthed) {
+    const targetSid = detailSessionId || lastState?.activeSession?.id || '';
+    if (targetSid && (!detailData || detailData.session?.id !== targetSid)) {
+      loadSessionDetail(targetSid).catch(() => {});
+    }
+  }
 }
 
 for (const btn of document.querySelectorAll('#navL1 .nav-l1-btn')) {
@@ -426,6 +520,302 @@ function fmtAge(ms) {
   const s = sec % 60;
   if (m < 60) return s ? m + '分' + s + '秒' : m + '分';
   return Math.floor(m / 60) + '小时' + (m % 60) + '分';
+}
+
+function fmtBjDateTime(ms) {
+  const d = new Date((ms || Date.now()) + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+}
+
+function appendHighlightedText(parent, text, query) {
+  const raw = String(text || '');
+  const terms = String(query || '').trim().split(/\\s+/).filter(Boolean).slice(0, 6);
+  if (!terms.length) {
+    parent.textContent = raw;
+    return;
+  }
+  const metaChars = '.*+?^$|()[]\\\\{}';
+  const escaped = terms.map((t) => Array.from(t).map((ch) => (metaChars.includes(ch) ? '\\\\' + ch : ch)).join(''));
+  const re = new RegExp('(' + escaped.join('|') + ')', 'gi');
+  const parts = raw.split(re);
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (!seg) continue;
+    if (i % 2 === 1) {
+      const m = document.createElement('mark');
+      m.className = 'hl';
+      m.textContent = seg;
+      parent.appendChild(m);
+    } else {
+      parent.appendChild(document.createTextNode(seg));
+    }
+  }
+}
+
+function buildSearchSnippet(content, query) {
+  const clean = String(content || '').replace(/\\s+/g, ' ').trim();
+  if (clean.length <= 160) return clean;
+  const firstTerm = String(query || '').trim().split(/\\s+/).filter(Boolean)[0] || '';
+  const idx = firstTerm ? clean.toLowerCase().indexOf(firstTerm.toLowerCase()) : -1;
+  if (idx < 0) return clean.slice(0, 160) + '…';
+  const start = Math.max(0, idx - 48);
+  const end = Math.min(clean.length, start + 160);
+  return (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : '');
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast('已复制到剪贴板');
+      return;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    toast('已复制到剪贴板');
+  } catch {
+    toast('复制失败，请长按手动选择');
+  }
+}
+
+function renderSessionDetail() {
+  const listEl = document.getElementById('detailTurnList');
+  const titleEl = document.getElementById('detailTitle');
+  const metaEl = document.getElementById('detailMeta');
+  const actBtn = document.getElementById('detailActivateBtn');
+  const sumBox = document.getElementById('detailSummaryBox');
+  const sumText = document.getElementById('detailSummaryText');
+  const moreWrap = document.getElementById('detailMoreWrap');
+
+  clearEl(listEl);
+  if (!detailData || !detailData.session) {
+    titleEl.textContent = '对话详情';
+    metaEl.textContent = '';
+    actBtn.hidden = true;
+    sumBox.hidden = true;
+    moreWrap.hidden = true;
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '请先在「全部会话」里点一个会话的「查看」。';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  const sess = detailData.session;
+  titleEl.textContent = sess.name;
+  metaEl.textContent = (sess.target || lastState?.defaultTargetName || 'grok') + ' · 共 ' + (detailData.totalTurns || 0) + ' 轮 · ' + (detailData.totalEntries || 0) + ' 条记录';
+  actBtn.hidden = Boolean(lastState?.activeSession && lastState.activeSession.id === sess.id);
+
+  if (sess.summary && sess.summary.trim()) {
+    sumBox.hidden = false;
+    sumText.textContent = sess.summary.trim();
+  } else {
+    sumBox.hidden = true;
+  }
+  moreWrap.hidden = !detailData.hasMore;
+
+  const entries = detailData.entries || [];
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '该会话暂无对话记录。';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  let lastTurn = -1;
+  let targetCard = null;
+  for (const e of entries) {
+    if (e.turnNumber !== lastTurn) {
+      lastTurn = e.turnNumber;
+      const div = document.createElement('div');
+      div.className = 'turn-divider';
+      const tag = document.createElement('span');
+      tag.className = 'turn-tag';
+      tag.textContent = '第 ' + e.turnNumber + ' 轮';
+      div.appendChild(tag);
+      listEl.appendChild(div);
+    }
+
+    const card = document.createElement('div');
+    card.id = 'entry-' + e.id;
+    const isUser = e.role === 'user';
+    card.className = 'msg-card ' + (isUser ? 'msg-user' : 'msg-assistant') + (e.id === detailHighlightId ? ' highlight' : '');
+    if (e.id === detailHighlightId) targetCard = card;
+
+    const head = document.createElement('div');
+    head.className = 'msg-head';
+    const roleEl = document.createElement('span');
+    roleEl.className = 'msg-role ' + (isUser ? 'user' : 'assistant');
+    roleEl.textContent = isUser ? '我' : (e.role === 'assistant' ? 'AI 回复' : '系统');
+    const timeEl = document.createElement('span');
+    timeEl.className = 'msg-time';
+    timeEl.textContent = fmtBjDateTime(e.created_at);
+    head.append(roleEl, timeEl);
+
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+    const fullText = String(e.content || '');
+    const isLong = fullText.length > 420 && e.id !== detailHighlightId;
+    let expanded = !isLong;
+    const renderBodyText = () => {
+      clearEl(body);
+      const shown = expanded ? fullText : fullText.slice(0, 420) + '…';
+      if (e.id === detailHighlightId && lastSearchQuery) {
+        appendHighlightedText(body, shown, lastSearchQuery);
+      } else {
+        body.textContent = shown;
+      }
+    };
+    renderBodyText();
+
+    const foot = document.createElement('div');
+    foot.className = 'msg-foot';
+    if (isLong) {
+      const expBtn = document.createElement('button');
+      expBtn.type = 'button';
+      expBtn.className = 'btn btn-sm';
+      expBtn.textContent = '展开全文 (' + fullText.length + ' 字)';
+      expBtn.addEventListener('click', () => {
+        expanded = !expanded;
+        expBtn.textContent = expanded ? '收起' : '展开全文 (' + fullText.length + ' 字)';
+        renderBodyText();
+      });
+      foot.appendChild(expBtn);
+    }
+    if (e.readerToken) {
+      const link = document.createElement('a');
+      link.className = 'btn btn-sm btn-primary';
+      link.href = '/r/' + encodeURIComponent(e.readerToken);
+      link.textContent = '📖 完整阅览页';
+      foot.appendChild(link);
+    }
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-sm';
+    copyBtn.textContent = '复制';
+    copyBtn.addEventListener('click', () => copyTextToClipboard(fullText));
+    foot.appendChild(copyBtn);
+
+    card.append(head, body, foot);
+    listEl.appendChild(card);
+  }
+
+  if (targetCard) {
+    setTimeout(() => {
+      try { targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
+    }, 60);
+  }
+}
+
+async function loadSessionDetail(sessionId, opts = {}) {
+  const sid = sessionId || detailSessionId || lastState?.activeSession?.id || '';
+  if (!sid) return;
+  detailSessionId = sid;
+  if (opts.highlightId !== undefined) detailHighlightId = opts.highlightId;
+  const qs = new URLSearchParams({ sessionId: sid, limit: '60' });
+  if (opts.beforeId) qs.set('beforeId', String(opts.beforeId));
+  if (opts.aroundId) qs.set('aroundId', String(opts.aroundId));
+  const data = await api('/api/console/session?' + qs.toString());
+  if (opts.prepend && detailData && detailData.session?.id === sid) {
+    const existingIds = new Set((detailData.entries || []).map((x) => x.id));
+    const older = (data.entries || []).filter((x) => !existingIds.has(x.id));
+    detailData = {
+      ...data,
+      entries: [...older, ...(detailData.entries || [])],
+    };
+  } else {
+    detailData = data;
+  }
+  renderSessionDetail();
+}
+
+function openSessionDetailTab(sessionId, highlightId = 0) {
+  activeTab = 'sessions';
+  activeSub.sessions = 'detail';
+  detailSessionId = sessionId;
+  detailHighlightId = highlightId;
+  try {
+    sessionStorage.setItem('wx_console_tab', activeTab);
+    sessionStorage.setItem('wx_console_sub', JSON.stringify(activeSub));
+  } catch {}
+  renderNav();
+  loadSessionDetail(sessionId, highlightId ? { aroundId: highlightId, highlightId } : { highlightId: 0 }).catch((err) => {
+    if (err.message !== 'unauthorized') toast('加载对话失败：' + err.message);
+  });
+}
+
+async function runConversationSearch() {
+  const input = document.getElementById('searchInput');
+  const q = (input.value || '').trim();
+  const host = document.getElementById('searchResults');
+  const hint = document.getElementById('searchCountHint');
+  if (!q) {
+    toast('请输入要检索的关键词');
+    return;
+  }
+  lastSearchQuery = q;
+  hint.textContent = '检索中…';
+  clearEl(host);
+  try {
+    const qs = new URLSearchParams({ q, limit: '30' });
+    if (searchRole) qs.set('role', searchRole);
+    if (searchCurrentOnly && lastState?.activeSession?.id) qs.set('sessionId', lastState.activeSession.id);
+    const res = await api('/api/console/search?' + qs.toString());
+    const matches = res.matches || [];
+    hint.textContent = '命中 ' + matches.length + ' 条';
+    if (matches.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = '没有找到包含「' + q + '」的历史记录，可换个关键词或切换筛选范围。';
+      host.appendChild(empty);
+      return;
+    }
+    for (const m of matches) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'search-hit';
+
+      const top = document.createElement('div');
+      top.className = 'search-hit-top';
+      const badges = document.createElement('div');
+      badges.className = 'search-hit-badges';
+
+      const sessB = document.createElement('span');
+      sessB.className = 'badge info';
+      sessB.textContent = m.session_name || m.session_id;
+      const turnB = document.createElement('span');
+      turnB.className = 'badge';
+      turnB.textContent = '第 ' + (m.turnNumber || 1) + ' 轮';
+      const roleB = document.createElement('span');
+      roleB.className = 'badge ' + (m.role === 'user' ? 'warn' : 'ok');
+      roleB.textContent = m.role === 'user' ? '我说' : 'AI 回复';
+      badges.append(sessB, turnB, roleB);
+
+      const tm = document.createElement('span');
+      tm.className = 'msg-time';
+      tm.textContent = fmtBjDateTime(m.created_at);
+      top.append(badges, tm);
+
+      const snip = document.createElement('div');
+      snip.className = 'search-hit-snip';
+      appendHighlightedText(snip, buildSearchSnippet(m.content, q), q);
+
+      btn.append(top, snip);
+      btn.addEventListener('click', () => openSessionDetailTab(m.session_id, m.id));
+      host.appendChild(btn);
+    }
+  } catch (err) {
+    hint.textContent = '';
+    if (err.message !== 'unauthorized') toast('检索失败：' + err.message);
+  }
 }
 
 function fmtBjTime(ms) {
@@ -1044,6 +1434,11 @@ function renderState(s) {
       });
       ops.append(inp, saveBtn, cancelBtn);
     } else {
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'btn btn-sm btn-primary';
+      viewBtn.textContent = '查看';
+      viewBtn.addEventListener('click', () => openSessionDetailTab(sess.id, 0));
       const renBtn = document.createElement('button');
       renBtn.type = 'button';
       renBtn.className = 'btn btn-sm';
@@ -1052,7 +1447,7 @@ function renderState(s) {
         editingSessionId = sess.id;
         if (lastState) renderState(lastState);
       });
-      ops.appendChild(renBtn);
+      ops.append(viewBtn, renBtn);
     }
     row.append(main, ops);
     sessList.appendChild(row);
@@ -1139,6 +1534,49 @@ document.getElementById('dispatchBtn').addEventListener('click', () => {
   if (!text) { toast('请输入要发送的任务'); return; }
   input.value = '';
   runAction('dispatch', { text });
+});
+document.getElementById('detailActivateBtn').addEventListener('click', () => {
+  if (detailSessionId) runAction('use', { sessionId: detailSessionId });
+});
+document.getElementById('detailRefreshBtn').addEventListener('click', () => {
+  loadSessionDetail(detailSessionId, { highlightId: 0 }).catch(() => {});
+});
+document.getElementById('detailLoadMoreBtn').addEventListener('click', () => {
+  if (detailData?.oldestId) {
+    loadSessionDetail(detailSessionId, { beforeId: detailData.oldestId, prepend: true }).catch(() => {});
+  }
+});
+document.getElementById('detailCopyMdBtn').addEventListener('click', () => {
+  if (!detailData || !detailData.entries?.length) { toast('暂无可复制的记录'); return; }
+  const lines = ['# ' + (detailData.session?.name || '会话记录'), ''];
+  if (detailData.session?.summary) {
+    lines.push('> 摘要：' + detailData.session.summary, '');
+  }
+  for (const e of detailData.entries) {
+    lines.push('### 第 ' + e.turnNumber + ' 轮 · ' + (e.role === 'user' ? '我' : 'AI') + '（' + fmtBjDateTime(e.created_at) + '）');
+    lines.push(e.content || '', '');
+  }
+  copyTextToClipboard(lines.join('\\n'));
+});
+document.getElementById('searchBtn').addEventListener('click', () => runConversationSearch());
+document.getElementById('searchInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') runConversationSearch();
+});
+for (const pill of document.querySelectorAll('#searchFilters [data-role]')) {
+  pill.addEventListener('click', () => {
+    searchRole = pill.dataset.role || '';
+    for (const p of document.querySelectorAll('#searchFilters [data-role]')) {
+      p.classList.toggle('active', (p.dataset.role || '') === searchRole);
+    }
+    if (document.getElementById('searchInput').value.trim()) runConversationSearch();
+  });
+}
+document.getElementById('searchScopeBtn').addEventListener('click', () => {
+  searchCurrentOnly = !searchCurrentOnly;
+  const btn = document.getElementById('searchScopeBtn');
+  btn.classList.toggle('active', searchCurrentOnly);
+  btn.textContent = searchCurrentOnly ? '范围：仅当前会话' : '范围：全部会话';
+  if (document.getElementById('searchInput').value.trim()) runConversationSearch();
 });
 
 renderNav();

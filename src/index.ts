@@ -85,7 +85,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie('',0)}});
  }
- if(url.pathname==='/api/console/state' || url.pathname==='/api/console/action'){
+ if(url.pathname==='/api/console/state' || url.pathname==='/api/console/action' || url.pathname==='/api/console/session' || url.pathname==='/api/console/search'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
   const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
@@ -98,6 +98,27 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
   try{
    if(url.pathname==='/api/console/state' && request.method==='GET'){
     return Response.json(await account.getConsoleState(),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/session' && request.method==='GET'){
+    const sessionId=url.searchParams.get('sessionId')??undefined;
+    const limitRaw=url.searchParams.get('limit');
+    const beforeRaw=url.searchParams.get('beforeId');
+    const aroundRaw=url.searchParams.get('aroundId');
+    const parsePos=(raw:string|null)=>raw&&/^[1-9]\d*$/.test(raw)?Number(raw):undefined;
+    return Response.json(await account.getConsoleSessionTranscript({
+     sessionId:sessionId||undefined,
+     limit:parsePos(limitRaw),
+     beforeId:parsePos(beforeRaw),
+     aroundId:parsePos(aroundRaw),
+    }),{headers:{'Cache-Control':'no-store'}});
+   }
+   if(url.pathname==='/api/console/search' && request.method==='GET'){
+    const q=(url.searchParams.get('q')??'').trim();
+    const sessionId=url.searchParams.get('sessionId')??undefined;
+    const role=url.searchParams.get('role')??undefined;
+    const limitRaw=url.searchParams.get('limit');
+    const limit=limitRaw&&/^[1-9]\d*$/.test(limitRaw)?Number(limitRaw):30;
+    return Response.json(await account.searchConsoleConversations({query:q,sessionId:sessionId||undefined,role:role||undefined,limit}),{headers:{'Cache-Control':'no-store'}});
    }
    if(url.pathname==='/api/console/action' && request.method==='POST'){
     const body=await request.json() as Record<string,unknown>;

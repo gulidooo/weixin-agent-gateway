@@ -1465,6 +1465,36 @@ export class WeixinAccount extends DurableObject<Env> {
    {id:session.id,name:session.name,model:session.model||undefined,effort:session.effort||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
   );
  }
+  async getConsoleSessionTranscript(params:{sessionId?:string;limit?:number;beforeId?:number;aroundId?:number}) {
+  const now=Date.now();
+  const data=this.context().getTranscript({...params,now});
+  // Attach any non-expired interactive HTML reader token matched by message_id so long replies link directly to /r/<token>
+  const msgIds=Array.from(new Set(data.entries.map(e=>e.message_id).filter((id):id is string=>Boolean(id))));
+  const readerByMsg=new Map<string,string>();
+  for(const mid of msgIds){
+   const doc=this.ctx.storage.sql.exec<{token:string}>(
+    'SELECT token FROM reader_docs WHERE message_id=? AND expires_at>? ORDER BY created_at DESC LIMIT 1',
+    mid,now,
+   ).toArray()[0];
+   if(doc?.token)readerByMsg.set(mid,doc.token);
+  }
+  return {
+   ...data,
+   entries:data.entries.map(e=>({
+    ...e,
+    readerToken:e.role==='assistant'&&e.message_id?readerByMsg.get(e.message_id)??null:null,
+   })),
+  };
+ }
+ async searchConsoleConversations(params:{query:string;sessionId?:string;role?:string;limit?:number}) {
+  const role=params.role==='user'||params.role==='assistant'?params.role:undefined;
+  return this.context().searchDetailed({
+   query:params.query,
+   sessionId:params.sessionId||undefined,
+   role,
+   limit:params.limit??30,
+  });
+ }
  async getConsoleState(now=Date.now()) {
   const b=await this.ctx.storage.get<Binding>('binding');
   const active=this.sessions().getActiveSession(now);
