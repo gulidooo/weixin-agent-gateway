@@ -563,9 +563,22 @@ async function main() {
         let repliedViaMcp = false;
         let deliveredParts = 0;
         const { text: strippedTitleText, title: extractedTitle } = extractAndStripTitle(outcome.responseText || '');
-        const allowedMediaRoots = [resolvedWs.path, inboxDir, os.tmpdir()].filter(Boolean);
-        const { text: strippedResponse, images: outboundImages, files: outboundFiles } =
-          extractAndStripMediaDirectives(strippedTitleText, allowedMediaRoots);
+        const allowedMediaRoots = [
+          resolvedWs.path,
+          inboxDir,
+          os.tmpdir(),
+          '/tmp',
+          path.join(os.homedir(), '.codex', 'generated_images'),
+        ].filter(Boolean);
+        const {
+          text: strippedResponse,
+          images: outboundImages,
+          files: outboundFiles,
+          rejected: rejectedMedia,
+        } = extractAndStripMediaDirectives(strippedTitleText, allowedMediaRoots);
+        if (rejectedMedia.length > 0) {
+          log('WARN', 'Rejected outbound media directive(s)', { messageId, rejected: rejectedMedia });
+        }
         if (config.fallbackReply) {
           try {
             // Deliver any universal [[SEND_IMAGE: ...]] / [[SEND_FILE: ...]] outputs natively to WeChat first

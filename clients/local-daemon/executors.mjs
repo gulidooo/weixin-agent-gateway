@@ -931,28 +931,30 @@ function isSafeOutboundMediaPath(rawPath, resolvedRoots) {
   const trimmed = String(rawPath ?? '')
     .trim()
     .replace(/^["'`]+|["'`]+$/g, '');
-  if (!trimmed || !path.isAbsolute(trimmed)) return null;
+  if (!trimmed || !path.isAbsolute(trimmed)) return { ok: false, reason: 'not_absolute' };
   let real;
   try {
     real = realpathSync(trimmed);
   } catch {
-    return null;
+    return { ok: false, reason: 'not_found' };
   }
-  const segments = real.split(path.sep).map((s) => s.toLowerCase());
-  for (const seg of segments) {
-    if (FORBIDDEN_MEDIA_PATH_PARTS.has(seg)) return null;
-    if (seg.startsWith('.env.')) return null;
-  }
+  let matchedRoot = '';
   if (resolvedRoots.length > 0) {
-    const insideAllowed = resolvedRoots.some((root) => real === root || real.startsWith(root + path.sep));
-    if (!insideAllowed) return null;
+    matchedRoot = resolvedRoots.find((root) => real === root || real.startsWith(root + path.sep)) || '';
+    if (!matchedRoot) return { ok: false, reason: 'outside_allowed_roots' };
+  }
+  const relToCheck = matchedRoot ? path.relative(matchedRoot, real) : real;
+  const segments = relToCheck.split(path.sep).map((s) => s.toLowerCase());
+  for (const seg of segments) {
+    if (FORBIDDEN_MEDIA_PATH_PARTS.has(seg)) return { ok: false, reason: `forbidden_segment:${seg}` };
+    if (seg.startsWith('.env.')) return { ok: false, reason: `forbidden_segment:${seg}` };
   }
   try {
     const st = statSync(real);
-    if (!st.isFile() || st.size <= 0) return null;
-    return { path: real, size: st.size };
+    if (!st.isFile() || st.size <= 0) return { ok: false, reason: 'not_regular_file' };
+    return { ok: true, path: real, size: st.size };
   } catch {
-    return null;
+    return { ok: false, reason: 'stat_failed' };
   }
 }
 
@@ -962,7 +964,7 @@ function isSafeOutboundMediaPath(rawPath, resolvedRoots) {
  */
 export function extractAndStripMediaDirectives(text, allowedRoots = []) {
   const raw = String(text ?? '');
-  if (!raw) return { text: '', images: [], files: [] };
+  if (!raw) return { text: '', images: [], files: [], rejected: [] };
 
   const resolvedRoots = [];
   for (const r of allowedRoots) {
@@ -976,24 +978,27 @@ export function extractAndStripMediaDirectives(text, allowedRoots = []) {
 
   const images = [];
   const files = [];
+  const rejected = [];
   const seen = new Set();
 
   const directiveRegex = /^[ \t`]*\[\[\s*SEND_(IMAGE|FILE)\s*[:：]\s*([^\r\n\]]+?)\s*\]\][ \t`]*$/gim;
   let cleaned = raw.replace(directiveRegex, (_match, kindRaw, pathRaw) => {
-    const safe = isSafeOutboundMediaPath(pathRaw, resolvedRoots);
-    if (safe && !seen.has(safe.path)) {
-      seen.add(safe.path);
+    const check = isSafeOutboundMediaPath(pathRaw, resolvedRoots);
+    if (check.ok && !seen.has(check.path)) {
+      seen.add(check.path);
       if (String(kindRaw).toUpperCase() === 'IMAGE') {
-        if (images.length < 4) images.push(safe);
+        if (images.length < 4) images.push({ path: check.path, size: check.size });
       } else {
-        if (files.length < 4) files.push(safe);
+        if (files.length < 4) files.push({ path: check.path, size: check.size });
       }
+    } else if (!check.ok) {
+      rejected.push({ path: String(pathRaw ?? '').trim(), reason: check.reason });
     }
     return '';
   });
 
   cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
-  return { text: cleaned, images, files };
+  return { text: cleaned, images, files, rejected };
 }
 
 export async function createGatewayReaderDoc(gatewayUrl, token, payload, fetcher = fetch) {
