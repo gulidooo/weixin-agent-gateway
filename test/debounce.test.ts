@@ -208,5 +208,11 @@ test('debounce: media-only burst holds for the extended media quiet window and m
   assert.equal(b.attachmentCount,1);
   assert.equal(b.attachments[0].messageId,'p1');
   assert.equal(b.attachments[0].kind,'image');
+  // Once the merged leader message is replied, the earlier photo message is also marked sent (no orphan pending row in /console).
+  const rep=await h.call('/reply',{id:'t-instr',text:'已去除水印'});
+  assert.equal(rep.status,200);
+  const afterReceive=await h.call('/receive');
+  assert.deepEqual(afterReceive.data.messages,[]);
+  assert.equal((await h.call('/status')).data.pending,0);
  }finally{await h.mf.dispose();}
 });

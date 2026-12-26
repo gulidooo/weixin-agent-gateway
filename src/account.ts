@@ -33,6 +33,7 @@ export const MAX_DEBOUNCE_MS = 10000;
 export const MEDIA_DEBOUNCE_MS = 10000;
 export const MAX_MEDIA_DEBOUNCE_MS = 25000;
 const CREATE_GROK_BURST = 'CREATE TABLE IF NOT EXISTS grok_burst (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL, attachments TEXT NOT NULL, created INTEGER NOT NULL)';
+const CREATE_MERGED_MESSAGES = 'CREATE TABLE IF NOT EXISTS merged_messages (message_id TEXT PRIMARY KEY, leader_id TEXT NOT NULL, created_at INTEGER NOT NULL)';
 const CREATE_INSTANT_ACKS = 'CREATE TABLE IF NOT EXISTS instant_acks (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 const CREATE_OFFLINE_NOTICES = 'CREATE TABLE IF NOT EXISTS offline_notices (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 const CREATE_MESSAGE_ROUTES = "CREATE TABLE IF NOT EXISTS message_routes (message_id TEXT PRIMARY KEY, source TEXT NOT NULL, fallback_from TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)";
@@ -57,6 +58,7 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_IN_FLIGHT);
   ctx.storage.sql.exec(CREATE_GATEWAY_EVENTS);
   ctx.storage.sql.exec(CREATE_GROK_BURST);
+  ctx.storage.sql.exec(CREATE_MERGED_MESSAGES);
   ctx.storage.sql.exec(CREATE_READER_DOCS);
   ctx.storage.sql.exec(CREATE_APPROVALS);
   ctx.storage.sql.exec(CREATE_CONSOLE_KEYS);
@@ -405,6 +407,12 @@ export class WeixinAccount extends DurableObject<Env> {
    const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
    const body=strategy.formatBody(normalized);
    const latest=rows[rows.length-1]!;
+   if(rows.length>1){
+    for(let i=0;i<rows.length-1;i++){
+     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO merged_messages (message_id,leader_id,created_at) VALUES(?,?,?)',rows[i]!.message_id,latest.message_id,now);
+    }
+    this.ctx.storage.sql.exec('DELETE FROM merged_messages WHERE created_at < ?',now-7*24*60*60*1000);
+   }
    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO grok_outbox (id,body,attempts,next,created,target,normalized) VALUES(?,?,0,?,?,?,?)',latest.message_id,body,now,now,requestedTarget,JSON.stringify(normalized));
   }
   this.ctx.storage.sql.exec('DELETE FROM grok_burst');
@@ -995,7 +1003,10 @@ export class WeixinAccount extends DurableObject<Env> {
     return {status:'outcome_unknown',retryAllowed:false,disconnected:true};
    this.ctx.storage.transactionSync(()=>{
     this.ctx.storage.sql.exec("UPDATE messages SET state=? WHERE id=? AND client_id=? AND state='sending'",sent?'sent':'uncertain',messageId,clientId);
-    if(sent)this.ctx.storage.sql.exec('INSERT INTO reply_digests VALUES (?,?)',messageId,digest);
+    if(sent){
+     this.ctx.storage.sql.exec('INSERT INTO reply_digests VALUES (?,?)',messageId,digest);
+     this.ctx.storage.sql.exec("UPDATE messages SET state='sent',reply='[已随合并消息回复]' WHERE state='pending' AND id IN (SELECT message_id FROM merged_messages WHERE leader_id=?)",messageId);
+    }
    });
    await this.ctx.storage.sync();
    if(sent)this.ctx.waitUntil(this.stopTypingIndicator());
@@ -1342,10 +1353,12 @@ export class WeixinAccount extends DurableObject<Env> {
   ).toArray();
   const outboxByMsg=new Map(outboxRows.map(r=>[r.id,r]));
   const pendingRows=this.ctx.storage.sql.exec<{id:string;text:string;created:number;source:string|null;fallback_from:string|null}>(
-   "SELECT m.id,m.text,m.created,r.source,r.fallback_from FROM messages m LEFT JOIN message_routes r ON r.message_id=m.id WHERE m.state='pending' AND m.created>=? ORDER BY m.created DESC LIMIT 10",
+   "SELECT m.id,m.text,m.created,r.source,r.fallback_from FROM messages m LEFT JOIN message_routes r ON r.message_id=m.id LEFT JOIN merged_messages mm ON mm.message_id=m.id LEFT JOIN grok_burst gb ON gb.message_id=m.id WHERE m.state='pending' AND m.created>=? AND mm.message_id IS NULL AND gb.message_id IS NULL ORDER BY m.created DESC LIMIT 10",
    now-24*60*60*1000,
   ).toArray();
-  const burstCount=this.ctx.storage.sql.exec<{n:number}>('SELECT COUNT(*) AS n FROM grok_burst').one().n;
+  const burstRows=this.burstRows();
+  const burstCount=burstRows.length;
+  const burstMediaOnly=this.isMediaOnlyBurst(burstRows);
   const eventRows=this.ctx.storage.sql.exec<{id:number;ts:number;level:string;kind:string;message_id:string;target:string;summary:string}>(
    'SELECT id,ts,level,kind,message_id,target,summary FROM gateway_events ORDER BY id DESC LIMIT 30',
   ).toArray();
@@ -1360,6 +1373,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const pipeline={
    now,
    burstCount,
+   burstMediaOnly,
    inFlight:inFlightRows.map(r=>{
     const task=taskByMsgId.get(r.message_id);
     return {
@@ -1395,7 +1409,7 @@ export class WeixinAccount extends DurableObject<Env> {
      createdAt:r.created,
      ageMs:Math.max(0,now-r.created),
      preview:(r.text??'').replace(/\s+/g,' ').trim().slice(0,56),
-     routeSource:r.source??(inf?'local':ob?ob.target:'unknown'),
+     routeSource:r.source??(inf?'local':ob?ob.target:'unrouted'),
      fallbackFrom:r.fallback_from??'',
      workerId:inf?.worker_id??null,
      inOutbox:!!ob,
@@ -1560,6 +1574,7 @@ export class WeixinAccount extends DurableObject<Env> {
     this.ctx.storage.sql.exec('DELETE FROM in_flight_dispatches WHERE message_id=?',msgId);
     this.ctx.storage.sql.exec('DELETE FROM grok_outbox WHERE id=?',msgId);
     this.ctx.storage.sql.exec("UPDATE messages SET state='aborted',reply='[控制台人工中止]' WHERE id=? AND state='pending'",msgId);
+    this.ctx.storage.sql.exec("UPDATE messages SET state='aborted',reply='[控制台人工中止]' WHERE state='pending' AND id IN (SELECT message_id FROM merged_messages WHERE leader_id=?)",msgId);
     this.ctx.waitUntil(this.stopTypingIndicator());
     this.recordGatewayEvent('warn','operator','控制台强制中止消息并标记结束',{messageId:msgId});
     message='已强制中止该任务并关闭等待态';
@@ -1616,6 +1631,7 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_IN_FLIGHT);
    this.ctx.storage.sql.exec(CREATE_GATEWAY_EVENTS);
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
+   this.ctx.storage.sql.exec(CREATE_MERGED_MESSAGES);
    this.ctx.storage.sql.exec(CREATE_READER_DOCS);
    this.ctx.storage.sql.exec(CREATE_APPROVALS);
    this.ctx.storage.sql.exec(CREATE_CONSOLE_KEYS);
