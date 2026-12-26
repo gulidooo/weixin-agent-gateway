@@ -335,6 +335,9 @@ export function buildAgentPrompt(
   workspaceName = '',
   localAttachments = [],
 ) {
+  if (typeof event?._rawPrompt === 'string' && event._rawPrompt.trim()) {
+    return event._rawPrompt.trim();
+  }
   const sessionId = event.sessionId || 'default';
   const sessionName = event.sessionName || 'default';
   const needsAutoTitle = isAutoSessionName(sessionName);

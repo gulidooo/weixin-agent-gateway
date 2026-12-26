@@ -69,6 +69,11 @@ export interface WsPoolOptions {
   ackTimeoutMs?: number;
 }
 
+export interface LiveLogEntry {
+  ts: number;
+  text: string;
+}
+
 export interface LiveTaskProgress {
   sessionId: string;
   messageId: string;
@@ -79,12 +84,22 @@ export interface LiveTaskProgress {
   currentStep: string;
   stepCount: number;
   completedSteps: string[];
+  liveLogs?: LiveLogEntry[];
   startedAt: number;
   updatedAt: number;
 }
 
+export interface WsRpcResult {
+  ok: boolean;
+  workerId?: string;
+  workerLabel?: string;
+  runtime?: string;
+  data?: unknown;
+  error?: string;
+}
+
 export interface WsInboundResult {
-  kind: 'ping' | 'ack' | 'nack' | 'result' | 'capabilities' | 'progress' | 'status' | 'ignored';
+  kind: 'ping' | 'ack' | 'nack' | 'result' | 'capabilities' | 'progress' | 'status' | 'rpc_result' | 'ignored';
   workerId?: string;
   sessionId?: string;
   deliveryId?: string;
@@ -105,6 +120,15 @@ interface PendingAck {
   socket: WebSocket;
   workerId: string;
   resolve: (outcome: { ok: boolean; reason?: string }) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingRpc {
+  socket: WebSocket;
+  workerId: string;
+  workerLabel: string;
+  runtime: string;
+  resolve: (outcome: WsRpcResult) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -282,6 +306,7 @@ function safeClose(ws: WebSocket, code: number, reason: string): void {
 
 export class WsWorkerPool {
   private readonly pending = new Map<string, PendingAck>();
+  private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly activeTasks = new Map<string, LiveTaskProgress>();
   private readonly heartbeatIntervalMs: number;
   private readonly staleTimeoutMs: number;
@@ -484,6 +509,32 @@ export class WsWorkerPool {
           typeof parsed.model === 'string' && parsed.model.trim()
             ? parsed.model.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
             : undefined;
+        const existingTask = this.activeTasks.get(sessionId);
+        const existingLogs =
+          existingTask && existingTask.messageId === messageId && Array.isArray(existingTask.liveLogs)
+            ? existingTask.liveLogs
+            : [];
+        const incomingLogs: LiveLogEntry[] = Array.isArray(parsed.liveLogs)
+          ? parsed.liveLogs
+              .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')
+              .map((x) => ({
+                ts: typeof x.ts === 'number' && Number.isFinite(x.ts) ? x.ts : now,
+                text: typeof x.text === 'string' ? x.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 220) : '',
+              }))
+              .filter((x) => x.text.length > 0)
+              .slice(-30)
+          : [];
+        let mergedLogs: LiveLogEntry[];
+        if (incomingLogs.length > 0) {
+          mergedLogs = incomingLogs;
+        } else {
+          mergedLogs = [...existingLogs];
+          const last = mergedLogs[mergedLogs.length - 1];
+          if (!last || last.text !== currentStep) {
+            mergedLogs.push({ ts: now, text: currentStep });
+            if (mergedLogs.length > 30) mergedLogs = mergedLogs.slice(-30);
+          }
+        }
         const liveProgress: LiveTaskProgress = {
           sessionId,
           messageId,
@@ -494,6 +545,7 @@ export class WsWorkerPool {
           currentStep,
           stepCount,
           completedSteps,
+          liveLogs: mergedLogs,
           startedAt,
           updatedAt: now,
         };
@@ -506,6 +558,26 @@ export class WsWorkerPool {
           typing: parsed.typing !== false,
           liveProgress,
         };
+      }
+
+      case 'rpc_result': {
+        const rpcId = typeof parsed.rpcId === 'string' ? parsed.rpcId : '';
+        if (rpcId) {
+          const entry = this.pendingRpcs.get(rpcId);
+          if (entry && entry.socket === ws) {
+            clearTimeout(entry.timer);
+            this.pendingRpcs.delete(rpcId);
+            entry.resolve({
+              ok: parsed.ok === true,
+              workerId: entry.workerId,
+              workerLabel: entry.workerLabel,
+              runtime: entry.runtime,
+              ...(parsed.data !== undefined ? { data: parsed.data } : {}),
+              ...(typeof parsed.error === 'string' ? { error: parsed.error.slice(0, 300) } : {}),
+            });
+          }
+        }
+        return { kind: 'rpc_result', workerId: meta.workerId };
       }
 
       case 'progress': {
@@ -898,12 +970,83 @@ export class WsWorkerPool {
     entry.resolve(outcome);
   }
 
+  /**
+   * Sends a synchronous request-response RPC frame to a healthy ready worker matching targetOrWorkerId
+   * (or any highest-priority ready worker if targetOrWorkerId is empty).
+   * Used for Prompt Enhancement, Dual-Engine Ephemeral PK, and Zero-LLM Remote Workspace Browsing.
+   */
+  async rpc(
+    targetOrWorkerId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 45_000,
+    now = Date.now(),
+  ): Promise<WsRpcResult> {
+    let candidates = targetOrWorkerId.trim() ? this.matchCandidates(targetOrWorkerId, now) : [];
+    if (!candidates.length && !targetOrWorkerId.trim()) {
+      for (const ws of this.ctx.getWebSockets(WS_WORKER_TAG)) {
+        const meta = readAttachment(ws);
+        if (!meta || !meta.ready || ws.readyState !== 1) continue;
+        if (now - meta.lastSeenAt > this.staleTimeoutMs) continue;
+        candidates.push({ ws, meta });
+      }
+      candidates.sort((a, b) => b.meta.priority - a.meta.priority || b.meta.lastSeenAt - a.meta.lastSeenAt);
+    }
+    const chosen = candidates[0];
+    if (!chosen) {
+      return { ok: false, error: '没有在线且就绪的本地 Mac 节点' };
+    }
+    const rpcId = 'rpc-' + crypto.randomUUID();
+    return new Promise<WsRpcResult>((resolve) => {
+      const timer = setTimeout(() => {
+        const entry = this.pendingRpcs.get(rpcId);
+        if (entry) {
+          this.pendingRpcs.delete(rpcId);
+          entry.resolve({
+            ok: false,
+            workerId: entry.workerId,
+            workerLabel: entry.workerLabel,
+            runtime: entry.runtime,
+            error: `节点 ${entry.workerLabel} RPC 超时（${Math.round(timeoutMs / 1000)}s）`,
+          });
+        }
+      }, Math.max(1000, Math.min(180_000, timeoutMs)));
+
+      this.pendingRpcs.set(rpcId, {
+        socket: chosen.ws,
+        workerId: chosen.meta.workerId,
+        workerLabel: chosen.meta.label,
+        runtime: chosen.meta.runtime,
+        resolve,
+        timer,
+      });
+
+      try {
+        chosen.ws.send(JSON.stringify({ type: 'rpc', rpcId, method, params, ts: now }));
+      } catch {
+        const entry = this.pendingRpcs.get(rpcId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          this.pendingRpcs.delete(rpcId);
+          entry.resolve({ ok: false, workerId: chosen.meta.workerId, error: 'WebSocket 发送失败' });
+        }
+      }
+    });
+  }
+
   private failPendingForSocket(ws: WebSocket, reason: string): void {
     for (const [deliveryId, entry] of this.pending.entries()) {
       if (entry.socket === ws) {
         clearTimeout(entry.timer);
         this.pending.delete(deliveryId);
         entry.resolve({ ok: false, reason });
+      }
+    }
+    for (const [rpcId, entry] of this.pendingRpcs.entries()) {
+      if (entry.socket === ws) {
+        clearTimeout(entry.timer);
+        this.pendingRpcs.delete(rpcId);
+        entry.resolve({ ok: false, workerId: entry.workerId, workerLabel: entry.workerLabel, runtime: entry.runtime, error: reason });
       }
     }
   }

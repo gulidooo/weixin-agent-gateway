@@ -28,10 +28,20 @@ export function buildConsoleCookie(key: string, maxAgeSeconds: number): string {
   return `${CONSOLE_COOKIE_NAME}=${safe}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`;
 }
 
-export function renderConsolePage(options: { authenticated: boolean; setCookieHeader?: string; stripKeyQuery?: boolean }): Response {
+export function renderConsolePage(options: {
+  authenticated: boolean;
+  setCookieHeader?: string;
+  stripKeyQuery?: boolean;
+  bookmarkSetup?: boolean;
+  manifestQueryKey?: string;
+}): Response {
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
   const authed = options.authenticated ? 'true' : 'false';
   const stripQuery = options.stripKeyQuery ? 'true' : 'false';
+  const bookmarkSetup = options.bookmarkSetup ? 'true' : 'false';
+  const manifestHref = options.manifestQueryKey
+    ? `/manifest.webmanifest?k=${encodeURIComponent(options.manifestQueryKey)}`
+    : '/manifest.webmanifest';
 
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -39,6 +49,13 @@ export function renderConsolePage(options: { authenticated: boolean; setCookieHe
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Agent控制台">
+<meta name="theme-color" content="#2563eb">
+<link rel="manifest" href="${manifestHref}">
+<link rel="icon" href="/console-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/console-icon.svg">
 <title>Weixin Agent Gateway · 实时控制台</title>
 <style nonce="${nonce}">
 :root{
@@ -145,7 +162,50 @@ html,body{margin:0;overflow-x:hidden;background:var(--bg);color:var(--text);font
 .sess-ops{display:flex;gap:7px;flex:none;align-items:center}
 .sess-rename-input{width:136px;padding:6px 9px;font-size:16px;border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:9px}
 .row{display:flex;gap:10px;align-items:stretch}
-input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:10px 13px;font:inherit;font-size:16px}
+input[type="text"],input[type="password"],input[type="time"],input[type="number"],input[type="datetime-local"],select,textarea{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:10px 13px;font:inherit;font-size:16px}
+textarea{resize:vertical;min-height:84px;line-height:1.55}
+.form-stack{display:flex;flex-direction:column;gap:10px}
+.form-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.form-lbl{font-size:12px;font-weight:700;color:var(--muted);margin-bottom:4px;display:block}
+.file-input-hidden{display:none}
+.att-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
+.att-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--accent);font-size:12px;font-weight:600;color:var(--accent)}
+.att-chip-del{border:none;background:transparent;color:var(--accent);font-size:14px;cursor:pointer;padding:0 2px;line-height:1}
+.macro-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:480px){.macro-grid{grid-template-columns:1fr}}
+.macro-card{border:1px solid var(--border);background:var(--bg);border-radius:14px;padding:12px 13px;display:flex;flex-direction:column;gap:8px}
+.macro-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.macro-title{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px;min-width:0}
+.macro-preview{font-size:12.5px;color:var(--muted);line-height:1.48;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.macro-ops{display:flex;gap:7px;flex-wrap:wrap;margin-top:auto}
+.live-log-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.live-log-row{display:flex;gap:9px;align-items:flex-start;padding:9px 11px;border-radius:11px;background:var(--bg);border:1px solid var(--border);font-size:13px}
+.live-log-ts{font-family:"SF Mono",Menlo,monospace;font-size:11.5px;color:var(--muted);flex:none;margin-top:1px}
+.live-log-txt{flex:1;min-width:0;word-break:break-word}
+.pk-tabs{display:flex;gap:8px;margin-bottom:12px}
+.pk-tab{flex:1;border:1px solid var(--border);background:var(--bg);color:var(--muted);border-radius:11px;padding:9px 10px;font-size:13px;font-weight:700;cursor:pointer;text-align:center}
+.pk-tab.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.pk-body{border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--bg);white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.65;min-height:120px}
+.code-pre{background:var(--bg);border:1px solid var(--border);border-radius:13px;padding:13px;font-family:"SF Mono",Menlo,monospace;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;overflow-x:auto;margin:0}
+.preview-img{max-width:100%;border-radius:12px;border:1px solid var(--border);display:block;margin:0 auto}
+.ws-crumb{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;margin-bottom:10px}
+.ws-entry{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg);cursor:pointer}
+.ws-entry:active{opacity:.75}
+.ws-entry-main{min-width:0;flex:1}
+.ws-entry-name{font-size:13.5px;font-weight:600;word-break:break-all}
+.ws-entry-meta{font-size:11.5px;color:var(--muted);margin-top:2px}
+.tele-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-bottom:12px}
+.tele-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg)}
+.job-card{border:1px solid var(--border);border-radius:14px;padding:13px 14px;background:var(--bg);display:flex;flex-direction:column;gap:8px}
+.job-card.paused{opacity:.68}
+.bookmark-banner{background:var(--ok-soft);border:1px solid var(--ok);color:var(--text);border-radius:14px;padding:13px 14px;margin-bottom:14px;font-size:13.5px;line-height:1.55}
+.reanswer-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)}
+.detail-summary-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+.pe-suggest{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+.pe-chip{border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer}
+.pe-chip:active{opacity:.72}
+.pe-box{min-height:170px;width:100%}
+.steer-bar{display:flex;gap:8px;width:100%}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
 body.sheet-peek .toast{bottom:calc(98px + env(safe-area-inset-bottom))}
 .muted{color:var(--muted);font-size:12.5px}
@@ -252,9 +312,20 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     <div class="head">
       <h1><span class="dot" id="connDot"></span>网关实时控制台</h1>
       <div class="head-btns">
+        <button type="button" class="btn" id="bookmarkOpenBtn">📱 书签</button>
         <button type="button" class="btn" id="liveToggleBtn">实时: 开</button>
         <button type="button" class="btn" id="refreshBtn">刷新</button>
         <button type="button" class="btn" id="logoutBtn">退出</button>
+      </div>
+    </div>
+
+    <div id="bookmarkSetupBanner" class="bookmark-banner" hidden>
+      <div class="banner-row">
+        <div>
+          <strong>📌 365 天免密书签已就绪！</strong>
+          <div class="muted">现在直接点浏览器底部/右上角的「保存书签」或「添加到主屏幕」，之后点桌面图标即可免密直进，不用再回微信输指令。</div>
+        </div>
+        <button type="button" class="btn btn-sm" id="dismissBookmarkBannerBtn">知道了</button>
       </div>
     </div>
 
@@ -301,11 +372,67 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       </div>
 
       <div class="card">
-        <div class="card-title"><span>⚡ 快捷派发任务（结果自动发回微信）</span><span class="muted" id="routeHint"></span></div>
-        <div class="row">
-          <input type="text" id="dispatchInput" maxlength="2000" placeholder="直接在这里给当前 Agent 发任务…">
-          <button type="button" class="btn btn-primary" id="dispatchBtn">发送</button>
+        <div class="card-title"><span>⚡ 快捷派发任务（支持多图/文件原子同发 & ✨ 提示词增强）</span><span class="muted" id="routeHint"></span></div>
+        <div class="form-stack">
+          <div class="row">
+            <input type="text" id="dispatchInput" maxlength="4000" placeholder="直接在这里给当前 Agent 发任务，或输入一句话点「✨ 增强」…">
+            <button type="button" class="btn btn-primary" id="dispatchBtn">发送</button>
+          </div>
+          <div class="pipe-ops">
+            <input type="file" id="dispatchFileInput" class="file-input-hidden" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.zip">
+            <button type="button" class="btn btn-sm" id="dispatchPickFileBtn">📎 选图/文件</button>
+            <button type="button" class="btn btn-sm btn-primary" id="openPromptEnhanceBtn">✨ 增强提示词</button>
+            <button type="button" class="btn btn-sm" id="quickOpenPkBtn">⚔️ 双引擎 PK</button>
+          </div>
+          <div id="dispatchFilesChips" class="att-chips" hidden></div>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🎯 快捷场景宏（一键执行）</span>
+          <button type="button" class="btn btn-sm btn-primary" id="newMacroBtn">+ 新建宏</button>
+        </div>
+        <div id="macroEditorBox" class="form-stack sec-block" hidden>
+          <div class="form-row">
+            <input type="text" id="macroIconInput" maxlength="8" placeholder="图标如 📈">
+            <input type="text" id="macroNameInput" maxlength="48" placeholder="宏名称（如：腾讯收盘分析）">
+          </div>
+          <textarea id="macroPromptInput" maxlength="6000" placeholder="提示词模板，可用 {{标的}} 或 {{主题}} 作为每次运行时的填空变量…"></textarea>
+          <div class="form-row">
+            <select id="macroTargetSelect"><option value="">路由：跟随当前会话</option></select>
+            <select id="macroWsSelect"><option value="">工作区：跟随当前会话</option></select>
+          </div>
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="saveMacroBtn">保存快捷宏</button>
+            <button type="button" class="btn btn-sm" id="cancelMacroBtn">取消</button>
+          </div>
+        </div>
+        <div class="macro-grid" id="macroListHost"></div>
+      </div>
+    </section>
+
+    <section id="panel-monitor-pk" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title">
+          <span>⚔️ 双引擎并行 PK（同题并发 · 抽屉对照评审）</span>
+          <span class="muted" id="pkStatusHint">选两个在线本地节点同时作答</span>
+        </div>
+        <div class="form-stack">
+          <div class="form-row">
+            <select id="pkTargetA"></select>
+            <span class="muted">VS</span>
+            <select id="pkTargetB"></select>
+          </div>
+          <textarea id="pkPromptInput" maxlength="6000" placeholder="输入想让两个引擎同时作答并对比的问题…"></textarea>
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-primary" id="startPkBtn">⚔️ 开始并行 PK</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>🏆 最近 PK 历史</span><span class="muted" id="pkCountHint"></span></div>
+        <div class="pipe-list" id="pkHistoryHost"></div>
       </div>
     </section>
 
@@ -326,6 +453,11 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
         <div class="chips" id="routeChips"></div>
         <div class="node-list" id="nodeHealthList"></div>
       </div>
+      <div class="card">
+        <div class="card-title"><span>📊 近 7 天节点效能与耗时统计</span><span class="muted" id="teleSummaryHint"></span></div>
+        <div class="tele-grid" id="teleKpisHost"></div>
+        <div class="pipe-list" id="teleNodesHost"></div>
+      </div>
     </section>
 
     <section id="panel-nodes-engine" class="tab-panel" hidden>
@@ -342,6 +474,29 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
         <div id="wsSection" class="sec-block">
           <div class="card-title"><span>本地工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>展开全部</button></div>
           <div class="chips" id="wsChips"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-nodes-files" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title">
+          <span>📁 远程 Mac 工作区文件 & Git 浏览器（0 Token 直连）</span>
+          <button type="button" class="btn btn-sm" id="wsBrowseRefreshBtn">刷新</button>
+        </div>
+        <div class="form-stack">
+          <div class="form-row">
+            <select id="wsBrowseWorkerSel"></select>
+            <select id="wsBrowseWsSel"></select>
+          </div>
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="wsModeFilesBtn">📁 目录文件</button>
+            <button type="button" class="btn btn-sm" id="wsModeGitBtn">🌿 Git 状态</button>
+          </div>
+          <div id="wsBrowseCrumb" class="ws-crumb"></div>
+          <div id="wsBrowseHost" class="pipe-list">
+            <div class="muted">选择一个在线 Mac 节点与工作区即可浏览文件或 Git 改动。</div>
+          </div>
         </div>
       </div>
     </section>
@@ -371,6 +526,43 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       </div>
     </section>
 
+    <section id="panel-policy-jobs" class="tab-panel" hidden>
+      <div class="card">
+        <div class="card-title">
+          <span>⏰ 定时任务中心（原生 DO Alarm · 北京时间 UTC+8）</span>
+          <button type="button" class="btn btn-sm btn-primary" id="toggleJobFormBtn">+ 新建定时任务</button>
+        </div>
+        <div id="jobFormBox" class="form-stack sec-block" hidden>
+          <input type="text" id="jobNameInput" maxlength="64" placeholder="任务名称（如：港股收盘腾讯技术面分析）">
+          <textarea id="jobPromptInput" maxlength="6000" placeholder="到点自动发送给 Agent 执行的指令（结果将自动生成报告推送到微信）…"></textarea>
+          <div class="form-row">
+            <select id="jobKindSelect">
+              <option value="weekdays">工作日（周一至周五）</option>
+              <option value="daily">每天定时</option>
+              <option value="interval">固定间隔（分钟）</option>
+              <option value="once">一次性指定时间</option>
+            </select>
+            <input type="time" id="jobTimeInput" value="16:15">
+            <input type="number" id="jobIntervalInput" min="5" max="10080" value="60" placeholder="分钟" hidden>
+            <input type="datetime-local" id="jobOnceInput" hidden>
+          </div>
+          <div class="form-row">
+            <select id="jobTargetSelect"><option value="">路由：默认当前路由</option></select>
+            <select id="jobWsSelect"><option value="">工作区：默认</option></select>
+          </div>
+          <div class="pipe-ops">
+            <button type="button" class="btn btn-sm btn-primary" id="saveJobBtn">保存并启用</button>
+            <button type="button" class="btn btn-sm" id="cancelJobBtn">取消</button>
+          </div>
+        </div>
+        <div class="pipe-list" id="jobsListHost"></div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>🧾 最近定时执行记录</span><span class="muted" id="jobRunsHint"></span></div>
+        <div class="pipe-list" id="jobRunsHost"></div>
+      </div>
+    </section>
+
     <section id="panel-policy-display" class="tab-panel" hidden>
       <div class="card">
         <div class="card-title"><span>📖 微信回复显示模式</span></div>
@@ -383,6 +575,14 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
             <button type="button" class="btn btn-sm btn-warn" id="policyClearStagedBtn">🧹 清空暂存附件篮</button>
           </div>
         </div>
+      </div>
+      <div class="card">
+        <div class="card-title">
+          <span>📱 浏览器免密书签 & 桌面 App（PWA）</span>
+          <button type="button" class="btn btn-sm btn-primary" id="policyOpenBookmarkBtn">+ 生成 365 天书签</button>
+        </div>
+        <div class="muted">在微信发「控制台」或「面板」即可免斜杠直开；生成 365 天书签链接后在 Safari 保存书签或「添加到主屏幕」，即可像原生 App 一样免密直进。</div>
+        <div class="pipe-list sec-block" id="bookmarksListHost"></div>
       </div>
     </section>
 
@@ -449,9 +649,22 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
         </div>
       </div>
       <div id="detailSheetBody" class="sheet-body">
-        <div id="detailSummaryBox" class="detail-summary" hidden>
-          <div class="detail-summary-lbl">📝 跨端滚动记忆摘要</div>
+        <div id="detailSummaryBox" class="detail-summary">
+          <div class="detail-summary-head">
+            <span class="detail-summary-lbl">📝 跨端滚动记忆摘要</span>
+            <div class="pipe-ops">
+              <button type="button" class="btn btn-sm" id="detailEditSummaryBtn">✏️ 编辑</button>
+              <button type="button" class="btn btn-sm" id="detailCompactBtn">🗜️ 压缩</button>
+            </div>
+          </div>
           <div id="detailSummaryText"></div>
+          <div id="detailSummaryEditor" class="form-stack sec-block" hidden>
+            <textarea id="detailSummaryTextarea" maxlength="4000" placeholder="输入或修正跨端共享记忆摘要…"></textarea>
+            <div class="pipe-ops">
+              <button type="button" class="btn btn-sm btn-primary" id="detailSaveSummaryBtn">保存摘要</button>
+              <button type="button" class="btn btn-sm" id="detailCancelSummaryBtn">取消</button>
+            </div>
+          </div>
         </div>
         <div id="detailMoreWrap" class="detail-more-wrap" hidden>
           <button type="button" class="btn btn-sm" id="detailLoadMoreBtn">↑ 加载更早消息</button>
@@ -463,6 +676,7 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       <div class="sheet-foot">
         <div class="sheet-foot-group">
           <button type="button" class="btn btn-sm" id="detailSortBtn">⇅ 最新在前</button>
+          <button type="button" class="btn btn-sm" id="detailExportReaderBtn">📄 导出阅览页</button>
           <button type="button" class="btn btn-sm" id="detailCopyMdBtn">复制 MD</button>
           <button type="button" class="btn btn-sm btn-primary" id="detailActivateBtn" hidden>切为当前</button>
           <button type="button" class="btn btn-sm" id="detailRefreshBtn">刷新</button>
@@ -490,28 +704,54 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
         </div>
       </div>
     </div>
+    <div id="sheetToolView" class="sheet-view" hidden>
+      <div class="sheet-head" id="sheetToolHead">
+        <div class="sheet-head-main">
+          <div class="detail-title" id="sheetToolTitle">工作台</div>
+          <div class="detail-meta" id="sheetToolMeta"></div>
+          <div class="sheet-peek-hint">已暂留 · 上拉恢复 · 下滑关闭</div>
+        </div>
+        <div class="sheet-peek-ops">
+          <button type="button" class="btn btn-sm btn-primary" id="sheetToolExpandBtn">↑ 展开</button>
+          <button type="button" class="btn btn-sm" id="sheetToolPeekCloseBtn" aria-label="彻底关闭">✕</button>
+        </div>
+      </div>
+      <div id="sheetToolBody" class="sheet-body"></div>
+      <div id="sheetToolFoot" class="sheet-foot">
+        <div class="sheet-foot-group" id="sheetToolFootOps"></div>
+        <button type="button" class="btn btn-sm" id="sheetToolCloseBtn" aria-label="关闭">关闭 ✕</button>
+      </div>
+    </div>
 </div>
 <div class="toast" id="toast" hidden></div>
 <script nonce="${nonce}">
 'use strict';
 let isAuthed = ${authed};
 const shouldStripQuery = ${stripQuery};
+const isBookmarkSetup = ${bookmarkSetup};
 if (shouldStripQuery && window.history && window.history.replaceState) {
   window.history.replaceState(null, '', '/console');
+}
+if (isBookmarkSetup) {
+  const bBanner = document.getElementById('bookmarkSetupBanner');
+  if (bBanner) bBanner.hidden = false;
 }
 
 const NAV_SCHEMA = {
   monitor: [
     { id: 'queue', label: '实时队列', panel: 'panel-monitor-queue' },
+    { id: 'pk', label: '双引擎 PK', panel: 'panel-monitor-pk' },
     { id: 'events', label: '事件流', panel: 'panel-monitor-events' },
   ],
   nodes: [
     { id: 'routes', label: '路由与节点', panel: 'panel-nodes-routes' },
     { id: 'engine', label: '引擎配置', panel: 'panel-nodes-engine' },
+    { id: 'files', label: '文件与 Git', panel: 'panel-nodes-files' },
   ],
   policy: [
     { id: 'staging', label: '暂存与防抖', panel: 'panel-policy-staging' },
-    { id: 'display', label: '显示与维护', panel: 'panel-policy-display' },
+    { id: 'jobs', label: '定时任务', panel: 'panel-policy-jobs' },
+    { id: 'display', label: '显示与书签', panel: 'panel-policy-display' },
   ],
   sessions: [
     { id: 'list', label: '全部会话', panel: 'panel-sessions-list' },
@@ -635,6 +875,9 @@ function renderNav() {
   const targetPanel = subs.find((x) => x.id === curSub)?.panel || '';
   for (const panel of document.querySelectorAll('.tab-panel')) {
     panel.hidden = panel.id !== targetPanel;
+  }
+  if (activeTab === 'nodes' && curSub === 'files' && lastState) {
+    loadWsBrowser();
   }
 }
 
@@ -799,12 +1042,10 @@ function renderSessionDetail() {
   metaEl.textContent = (sess.target || lastState?.defaultTargetName || 'grok') + ' · 共 ' + (detailData.totalTurns || 0) + ' 轮 · ' + (detailData.totalEntries || 0) + ' 条记录';
   actBtn.hidden = Boolean(lastState?.activeSession && lastState.activeSession.id === sess.id);
 
-  if (sess.summary && sess.summary.trim()) {
-    sumBox.hidden = false;
-    sumText.textContent = sess.summary.trim();
-  } else {
-    sumBox.hidden = true;
-  }
+  const sumEditor = document.getElementById('detailSummaryEditor');
+  if (sumEditor) sumEditor.hidden = true;
+  sumBox.hidden = false;
+  sumText.textContent = sess.summary && sess.summary.trim() ? sess.summary.trim() : '暂无摘要，可点右上角「✏️ 编辑」手动填写或点「🗜️ 压缩」自动归档较早消息。';
   moreWrap.hidden = !detailData.hasMore;
 
   const entries = detailData.entries || [];
@@ -896,6 +1137,65 @@ function renderSessionDetail() {
       copyBtn.addEventListener('click', () => copyTextToClipboard(fullText));
       foot.appendChild(copyBtn);
 
+      // Phase 4: In-sheet Re-answer with another engine + Quote follow-up
+      const turnUserText = isUser
+        ? fullText
+        : (grp.items.find((x) => x.role === 'user')?.content || '');
+      let reanswerBox = null;
+      if (turnUserText && turnUserText.trim()) {
+        const reBtn = document.createElement('button');
+        reBtn.type = 'button';
+        reBtn.className = 'btn btn-sm';
+        reBtn.textContent = '🔁 换引擎重答';
+        reBtn.addEventListener('click', () => {
+          if (reanswerBox) {
+            reanswerBox.hidden = !reanswerBox.hidden;
+            return;
+          }
+          reanswerBox = document.createElement('div');
+          reanswerBox.className = 'reanswer-row';
+          const routes = lastState?.routes || [];
+          for (const rt of routes) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'btn btn-sm';
+            b.textContent = rt.label;
+            b.addEventListener('click', () => {
+              reanswerBox.hidden = true;
+              runAction('reanswer_message', {
+                text: String(turnUserText).slice(0, 8000),
+                target: rt.id,
+                sessionId: sess.id,
+              });
+            });
+            reanswerBox.appendChild(b);
+          }
+          card.appendChild(reanswerBox);
+        });
+        foot.appendChild(reBtn);
+      }
+
+      if (!isUser && fullText.trim()) {
+        const quoteBtn = document.createElement('button');
+        quoteBtn.type = 'button';
+        quoteBtn.className = 'btn btn-sm';
+        quoteBtn.textContent = '📌 引用追问';
+        quoteBtn.addEventListener('click', () => {
+          const snippet = fullText.replace(/\\s+/g, ' ').trim().slice(0, 180);
+          const inp = document.getElementById('dispatchInput');
+          if (inp) {
+            inp.value = '针对刚才「' + snippet + '…」，请继续深入：';
+            inp.focus();
+          }
+          setSheetDetent('peek');
+          activeTab = 'monitor';
+          activeSub.monitor = 'queue';
+          renderNav();
+          toast('已填入快捷派发框，补充问题即可发送');
+        });
+        foot.appendChild(quoteBtn);
+      }
+
       card.append(head, body, foot);
       listEl.appendChild(card);
     }
@@ -941,8 +1241,29 @@ async function loadSessionDetail(sessionId, opts = {}) {
 let sheetEmbedDirect = false;
 let savedConvoScrollTop = 0;
 
+function hideAllSheetViews() {
+  document.getElementById('sheetConvoView').hidden = true;
+  document.getElementById('sheetReaderView').hidden = true;
+  document.getElementById('sheetToolView').hidden = true;
+}
+
+function openToolSheet(title, meta, renderFn, detent = 'full') {
+  activeLiveTaskMsgId = '';
+  hideAllSheetViews();
+  document.getElementById('sheetToolView').hidden = false;
+  document.getElementById('sheetToolTitle').textContent = title;
+  document.getElementById('sheetToolMeta').textContent = meta || '';
+  const body = document.getElementById('sheetToolBody');
+  const footOps = document.getElementById('sheetToolFootOps');
+  clearEl(body);
+  clearEl(footOps);
+  if (renderFn) renderFn(body, footOps);
+  setSheetDetent(detent);
+}
+
 function pushSheetEmbed(embedPath, label, direct = false) {
   sheetEmbedDirect = Boolean(direct);
+  activeLiveTaskMsgId = '';
   const backdrop = document.getElementById('detailBackdrop');
   const sheet = document.getElementById('detailSheet');
   const convoView = document.getElementById('sheetConvoView');
@@ -955,7 +1276,7 @@ function pushSheetEmbed(embedPath, label, direct = false) {
   document.getElementById('sheetPushTitle').textContent = label || '📖 完整阅览页';
   document.getElementById('sheetExtLink').href = embedPath;
   document.getElementById('sheetFrame').src = embedPath;
-  convoView.hidden = true;
+  hideAllSheetViews();
   readerView.hidden = false;
   setSheetDetent('full');
   backdrop.hidden = false;
@@ -1028,7 +1349,9 @@ function closeDetailSheet() {
   }
   sheetDetent = 'full';
   lastExpandedDetent = 'full';
+  activeLiveTaskMsgId = '';
   document.getElementById('sheetReaderView').hidden = true;
+  document.getElementById('sheetToolView').hidden = true;
   document.getElementById('sheetConvoView').hidden = false;
   document.getElementById('sheetFrame').src = 'about:blank';
   document.body.classList.remove('sheet-open', 'sheet-peek');
@@ -1044,6 +1367,7 @@ function setupSheetDragPhysics() {
   const handle = document.getElementById('sheetHandleBar');
   const convoHead = document.getElementById('sheetConvoHead');
   const pushHead = document.getElementById('sheetPushHead');
+  const toolHead = document.getElementById('sheetToolHead');
   const bodyEl = document.getElementById('detailSheetBody');
   if (!sheet || !backdrop) return;
 
@@ -1215,10 +1539,11 @@ function setupSheetDragPhysics() {
   bindDragZone(handle, false);
   bindDragZone(convoHead, false);
   bindDragZone(pushHead, false);
+  bindDragZone(toolHead, false);
   bindDragZone(bodyEl, true);
 
   // Desktop mouse drag on handle bar & header
-  for (const dragEl of [handle, convoHead, pushHead]) {
+  for (const dragEl of [handle, convoHead, pushHead, toolHead]) {
     if (!dragEl) continue;
     dragEl.addEventListener('mousedown', (ev) => {
       if (ev.target && ev.target.closest && ev.target.closest('button, a')) return;
@@ -1237,9 +1562,10 @@ function setupSheetDragPhysics() {
 
 function openSessionDetailTab(sessionId, highlightId = 0) {
   sheetEmbedDirect = false;
+  activeLiveTaskMsgId = '';
   detailSessionId = sessionId;
   detailHighlightId = highlightId;
-  document.getElementById('sheetReaderView').hidden = true;
+  hideAllSheetViews();
   document.getElementById('sheetConvoView').hidden = false;
   document.getElementById('sheetFrame').src = 'about:blank';
   const backdrop = document.getElementById('detailBackdrop');
@@ -1499,6 +1825,10 @@ function renderPipeline(s) {
       badgeText: '本地执行中 · ' + inf.workerId,
       badgeCls: inf.ageMs > 120000 ? 'warn' : 'info',
       stuck: inf.ageMs > 120000,
+      liveLogs: inf.liveLogs || [],
+      currentStep: inf.currentStep || '',
+      stepCount: inf.stepCount || 0,
+      target: inf.target || '',
       meta: (inf.currentStep ? '当前步骤：' + inf.currentStep + (inf.stepCount ? '（第 ' + inf.stepCount + ' 步）' : '') + ' · ' : '') + '已耗时 ' + fmtAge(inf.ageMs) + ' · 目标 ' + inf.target,
     });
   }
@@ -1576,6 +1906,15 @@ function renderPipeline(s) {
 
       const ops = document.createElement('div');
       ops.className = 'pipe-ops';
+
+      if (it.kind === 'in_flight') {
+        const liveBtn = document.createElement('button');
+        liveBtn.type = 'button';
+        liveBtn.className = 'btn btn-sm btn-primary';
+        liveBtn.textContent = '📺 直播与纠偏';
+        liveBtn.addEventListener('click', () => openLiveStreamSheet(it.messageId));
+        ops.appendChild(liveBtn);
+      }
 
       const grokBtn = document.createElement('button');
       grokBtn.type = 'button';
@@ -1977,6 +2316,1104 @@ function renderState(s) {
     row.append(main, ops);
     sessList.appendChild(row);
   }
+
+  // Render all 5-phase extended panels cleanly on state sync
+  renderMacrosPanel(s);
+  renderPkPanel(s);
+  renderTelemetryPanel(s);
+  renderScheduledJobsPanel(s);
+  renderBookmarksPanel(s);
+  syncWsBrowserSelectors(s);
+  if (activeLiveTaskMsgId) refreshActiveLiveStreamView(s);
+}
+
+// ===== Extended 5-Phase Interactive Controllers =====
+let pendingDispatchFiles = [];
+let editingMacroId = '';
+let activeLiveTaskMsgId = '';
+let wsBrowseMode = 'files';
+let wsBrowseSubpath = '';
+
+function fmtBytes(n) {
+  const b = Number(n || 0);
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+  return (b / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function renderPendingFilesChips() {
+  const host = document.getElementById('dispatchFilesChips');
+  if (!host) return;
+  clearEl(host);
+  host.hidden = pendingDispatchFiles.length === 0;
+  for (let i = 0; i < pendingDispatchFiles.length; i++) {
+    const f = pendingDispatchFiles[i];
+    const chip = document.createElement('span');
+    chip.className = 'att-chip';
+    chip.textContent = (f.mimeType.startsWith('image/') ? '🖼️ ' : '📄 ') + f.name + ' (' + fmtBytes(f.size) + ')';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'att-chip-del';
+    del.textContent = '×';
+    del.addEventListener('click', () => {
+      pendingDispatchFiles.splice(i, 1);
+      renderPendingFilesChips();
+    });
+    chip.appendChild(del);
+    host.appendChild(chip);
+  }
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || '');
+      const idx = s.indexOf(',');
+      resolve(idx >= 0 ? s.slice(idx + 1) : s);
+    };
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+// --- Phase 1: Device Bookmarks & PWA Setup Sheet ---
+function renderBookmarksPanel(s) {
+  const host = document.getElementById('bookmarksListHost');
+  if (!host) return;
+  clearEl(host);
+  const list = s.bookmarks || [];
+  if (list.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '暂无已签发的设备免密书签，点击上方「+ 生成 365 天书签」即可创建。';
+    host.appendChild(empty);
+    return;
+  }
+  for (const bk of list) {
+    const row = document.createElement('div');
+    row.className = 'node-item';
+    const main = document.createElement('div');
+    main.className = 'node-main';
+    const t = document.createElement('div');
+    t.className = 'node-title';
+    t.textContent = (bk.kind === 'bookmark' ? '📌 ' : '💬 ') + bk.label;
+    const sub = document.createElement('div');
+    sub.className = 'node-sub';
+    sub.textContent = (bk.kind === 'bookmark' ? '365 天设备书签' : '30 天会话凭据') + ' · 创建于 ' + fmtBjDateTime(bk.createdAt) + ' · 过期 ' + fmtBjDateTime(bk.expiresAt);
+    main.append(t, sub);
+    const revBtn = document.createElement('button');
+    revBtn.type = 'button';
+    revBtn.className = 'btn btn-sm btn-danger';
+    revBtn.textContent = '作废';
+    revBtn.addEventListener('click', () => runAction('revoke_bookmark', { id: bk.id }));
+    row.append(main, revBtn);
+    host.appendChild(row);
+  }
+}
+
+function openBookmarkSheet() {
+  openToolSheet('📱 浏览器免密书签 & 桌面 App', '生成 365 天可随时作废的专属免密入口（不暴露 AGENT_TOKEN）', (body, footOps) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'form-stack';
+
+    const tip = document.createElement('div');
+    tip.className = 'summary-box';
+    tip.textContent = '小技巧：在微信里直接发「控制台」或「面板」（无需斜杠）也能秒开。如果想从 Safari 书签或 iPhone 桌面图标一键免密直进，按下面两步操作：';
+    wrap.appendChild(tip);
+
+    const lbl = document.createElement('label');
+    lbl.className = 'form-lbl';
+    lbl.textContent = '1. 给这台设备起个备注名';
+    const nameInp = document.createElement('input');
+    nameInp.type = 'text';
+    nameInp.maxLength = 48;
+    nameInp.value = '我的 iPhone Safari / 桌面图标';
+    const mintBtn = document.createElement('button');
+    mintBtn.type = 'button';
+    mintBtn.className = 'btn btn-primary';
+    mintBtn.textContent = '✨ 生成 365 天免密书签链接';
+
+    const outBox = document.createElement('div');
+    outBox.className = 'form-stack';
+    outBox.hidden = true;
+    const urlInp = document.createElement('textarea');
+    urlInp.readOnly = true;
+    const ops = document.createElement('div');
+    ops.className = 'pipe-ops';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-sm btn-primary';
+    copyBtn.textContent = '📋 复制书签链接';
+    const openLink = document.createElement('a');
+    openLink.className = 'btn btn-sm';
+    openLink.target = '_blank';
+    openLink.rel = 'noopener noreferrer';
+    openLink.textContent = '↗ 打开书签配置页';
+    ops.append(copyBtn, openLink);
+
+    const steps = document.createElement('div');
+    steps.className = 'summary-box';
+    steps.textContent = '2. 复制链接 → 粘贴到 Safari 打开 → 点底部「分享」按钮 → 选「添加到主屏幕」或「添加书签」即可永久免密！';
+    outBox.append(urlInp, ops, steps);
+
+    mintBtn.addEventListener('click', async () => {
+      mintBtn.disabled = true;
+      mintBtn.textContent = '生成中…';
+      try {
+        const res = await api('/api/console/action', { action: 'mint_bookmark', label: nameInp.value.trim() });
+        if (res.state) renderState(res.state);
+        if (res.bookmarkUrl) {
+          urlInp.value = res.bookmarkUrl;
+          openLink.href = res.bookmarkUrl;
+          outBox.hidden = false;
+          toast('已生成 365 天免密书签链接');
+        }
+      } catch (err) {
+        toast('生成失败：' + err.message);
+      } finally {
+        mintBtn.disabled = false;
+        mintBtn.textContent = '✨ 再生成一个新的书签链接';
+      }
+    });
+    copyBtn.addEventListener('click', () => copyTextToClipboard(urlInp.value));
+
+    wrap.append(lbl, nameInp, mintBtn, outBox);
+    body.appendChild(wrap);
+
+    const revAllBtn = document.createElement('button');
+    revAllBtn.type = 'button';
+    revAllBtn.className = 'btn btn-sm btn-danger';
+    revAllBtn.textContent = '🛑 作废全部旧设备';
+    revAllBtn.addEventListener('click', () => runAction('revoke_all_keys', {}));
+    footOps.appendChild(revAllBtn);
+  }, 'full');
+}
+
+// --- Phase 1: Interactive Multi-Turn Prompt Enhancer Workbench ---
+function openPromptEnhanceSheet(initialDraft = '') {
+  let category = 'auto';
+  let currentPrompt = '';
+  let version = 0;
+  let history = [];
+  let suggestions = [];
+
+  openToolSheet('✨ 提示词增强工作台', '一句话 → 专业详尽可执行提示词 · 支持多轮交互微调', (body, footOps) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'form-stack';
+
+    const catRow = document.createElement('div');
+    catRow.className = 'search-filters';
+    const cats = [
+      { id: 'auto', label: '🤖 自动识别' },
+      { id: 'video', label: '🎬 视频分镜' },
+      { id: 'code', label: '💻 编程开发' },
+      { id: 'finance', label: '📈 投研分析' },
+      { id: 'writing', label: '✍️ 文案写作' },
+    ];
+    for (const c of cats) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'filter-pill' + (c.id === category ? ' active' : '');
+      b.textContent = c.label;
+      b.addEventListener('click', () => {
+        category = c.id;
+        for (const p of catRow.querySelectorAll('.filter-pill')) p.classList.remove('active');
+        b.classList.add('active');
+      });
+      catRow.appendChild(b);
+    }
+
+    const draftLbl = document.createElement('label');
+    draftLbl.className = 'form-lbl';
+    draftLbl.textContent = '一句话想法（越简单越好，专业细节交给 AI 补全）';
+    const draftInp = document.createElement('textarea');
+    draftInp.placeholder = '例如：帮我做一段猫咪把旧快递箱改造成太空舱的无声短视频…';
+    draftInp.value = initialDraft || '';
+
+    const genBtn = document.createElement('button');
+    genBtn.type = 'button';
+    genBtn.className = 'btn btn-primary';
+    genBtn.textContent = '✨ 生成专业提示词';
+
+    const resultSection = document.createElement('div');
+    resultSection.className = 'form-stack sec-block';
+    resultSection.hidden = true;
+
+    const noteBox = document.createElement('div');
+    noteBox.className = 'summary-box';
+
+    const resLbl = document.createElement('label');
+    resLbl.className = 'form-lbl';
+    resLbl.textContent = '增强后提示词（可直接手改，也可在下方继续提修改意见）';
+    const resArea = document.createElement('textarea');
+    resArea.className = 'pe-box';
+
+    const suggestHost = document.createElement('div');
+    suggestHost.className = 'pe-suggest';
+
+    const refineRow = document.createElement('div');
+    refineRow.className = 'row';
+    const refineInp = document.createElement('input');
+    refineInp.type = 'text';
+    refineInp.placeholder = '继续提修改意见（如：节奏加快、加个反转结尾、改成 15 秒）…';
+    const refineBtn = document.createElement('button');
+    refineBtn.type = 'button';
+    refineBtn.className = 'btn btn-primary';
+    refineBtn.textContent = '迭代修改';
+    refineRow.append(refineInp, refineBtn);
+
+    resultSection.append(noteBox, resLbl, resArea, suggestHost, refineRow);
+    wrap.append(catRow, draftLbl, draftInp, genBtn, resultSection);
+    body.appendChild(wrap);
+
+    const runEnhance = async (isRefine, customRefineText) => {
+      const draftText = draftInp.value.trim();
+      const refText = (customRefineText !== undefined ? customRefineText : refineInp.value).trim();
+      if (!isRefine && !draftText) { toast('请先输入你的想法'); return; }
+      if (isRefine && !refText) { toast('请输入修改意见'); return; }
+
+      genBtn.disabled = true;
+      refineBtn.disabled = true;
+      const prevTxt = isRefine ? refineBtn.textContent : genBtn.textContent;
+      if (isRefine) refineBtn.textContent = '迭代中…';
+      else genBtn.textContent = 'AI 正在扩展专业维度…';
+
+      try {
+        const res = await api('/api/console/rpc', {
+          op: 'prompt_enhance',
+          draft: draftText,
+          category,
+          currentPrompt: isRefine ? (resArea.value.trim() || currentPrompt) : '',
+          refinement: isRefine ? refText : '',
+          history,
+        });
+        version++;
+        currentPrompt = res.enhancedPrompt || '';
+        resArea.value = currentPrompt;
+        resultSection.hidden = false;
+        noteBox.textContent = '第 ' + version + ' 版（' + (res.engine || 'AI') + '）：' + (res.notes || '已生成');
+        history.push({ role: 'user', content: isRefine ? refText : draftText });
+        history.push({ role: 'assistant', content: currentPrompt.slice(0, 400) });
+        if (isRefine) refineInp.value = '';
+
+        suggestions = res.suggestions || [];
+        clearEl(suggestHost);
+        for (const sText of suggestions) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'pe-chip';
+          chip.textContent = '+ ' + sText;
+          chip.addEventListener('click', () => runEnhance(true, sText));
+          suggestHost.appendChild(chip);
+        }
+        toast('已生成第 ' + version + ' 版专业提示词');
+      } catch (err) {
+        toast('增强失败：' + err.message);
+      } finally {
+        genBtn.disabled = false;
+        refineBtn.disabled = false;
+        if (isRefine) refineBtn.textContent = prevTxt;
+        else genBtn.textContent = '🔄 重新生成';
+      }
+    };
+
+    genBtn.addEventListener('click', () => runEnhance(false));
+    refineBtn.addEventListener('click', () => runEnhance(true));
+    refineInp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') runEnhance(true); });
+
+    // One-handed bottom thumb bar actions
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'btn btn-sm btn-primary';
+    sendBtn.textContent = '🚀 直接派发';
+    sendBtn.addEventListener('click', async () => {
+      const finalPrompt = (resArea.value || draftInp.value || '').trim();
+      if (!finalPrompt) { toast('请先生成或填写提示词'); return; }
+      await runAction('dispatch', { text: finalPrompt });
+      closeDetailSheet();
+    });
+
+    const saveMacroBtn = document.createElement('button');
+    saveMacroBtn.type = 'button';
+    saveMacroBtn.className = 'btn btn-sm';
+    saveMacroBtn.textContent = '⭐ 存为快捷宏';
+    saveMacroBtn.addEventListener('click', async () => {
+      const finalPrompt = (resArea.value || draftInp.value || '').trim();
+      if (!finalPrompt) { toast('暂无可保存的提示词'); return; }
+      const defaultName = (draftInp.value.trim() || '自定义提示词').slice(0, 18);
+      const name = window.prompt('给这个快捷宏起个名字：', defaultName);
+      if (!name || !name.trim()) return;
+      await runAction('save_macro', { name: name.trim(), icon: category === 'video' ? '🎬' : category === 'finance' ? '📈' : category === 'code' ? '💻' : '✨', prompt: finalPrompt });
+    });
+
+    const fillBtn = document.createElement('button');
+    fillBtn.type = 'button';
+    fillBtn.className = 'btn btn-sm';
+    fillBtn.textContent = '填入派发框';
+    fillBtn.addEventListener('click', () => {
+      const finalPrompt = (resArea.value || draftInp.value || '').trim();
+      if (!finalPrompt) return;
+      document.getElementById('dispatchInput').value = finalPrompt;
+      setSheetDetent('peek');
+      toast('已填入快捷派发框（可附带选图一起发）');
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-sm';
+    copyBtn.textContent = '📋 复制';
+    copyBtn.addEventListener('click', () => copyTextToClipboard((resArea.value || draftInp.value || '').trim()));
+
+    footOps.append(sendBtn, saveMacroBtn, fillBtn, copyBtn);
+  }, 'full');
+}
+
+// --- Phase 1: Quick Macros Panel ---
+function populateRouteAndWsSelects(s) {
+  const routes = s.routes || [];
+  const wss = s.workspaces || [];
+  for (const selId of ['macroTargetSelect', 'jobTargetSelect']) {
+    const sel = document.getElementById(selId);
+    if (!sel) continue;
+    const prev = sel.value;
+    clearEl(sel);
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '路由：跟随当前会话';
+    sel.appendChild(defOpt);
+    for (const r of routes) {
+      const o = document.createElement('option');
+      o.value = r.id;
+      o.textContent = r.label;
+      sel.appendChild(o);
+    }
+    if (prev) sel.value = prev;
+  }
+  for (const selId of ['macroWsSelect', 'jobWsSelect']) {
+    const sel = document.getElementById(selId);
+    if (!sel) continue;
+    const prev = sel.value;
+    clearEl(sel);
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = '工作区：默认';
+    sel.appendChild(defOpt);
+    for (const w of wss) {
+      const o = document.createElement('option');
+      o.value = w.name;
+      o.textContent = w.label || w.name;
+      sel.appendChild(o);
+    }
+    if (prev) sel.value = prev;
+  }
+}
+
+function runMacroInteractive(m) {
+  let finalPrompt = String(m.prompt || '');
+  const vars = [];
+  const re = /\\{\\{([^{}]{1,24})\\}\\}/g;
+  let match;
+  while ((match = re.exec(finalPrompt)) !== null) {
+    if (!vars.includes(match[1])) vars.push(match[1]);
+  }
+  if (vars.length > 0) {
+    for (const v of vars) {
+      const val = window.prompt('请输入「' + v + '」的值（用于运行「' + m.name + '」）：', '');
+      if (val === null) return;
+      finalPrompt = finalPrompt.split('{{' + v + '}}').join(val.trim() || v);
+    }
+  }
+  runAction('run_macro', { id: m.id, prompt: finalPrompt });
+}
+
+function renderMacrosPanel(s) {
+  populateRouteAndWsSelects(s);
+  const host = document.getElementById('macroListHost');
+  if (!host) return;
+  clearEl(host);
+  const macros = s.macros || [];
+  if (macros.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '暂无快捷宏，点击「+ 新建宏」或从提示词增强一键保存。';
+    host.appendChild(empty);
+    return;
+  }
+  for (const m of macros) {
+    const card = document.createElement('div');
+    card.className = 'macro-card';
+    const head = document.createElement('div');
+    head.className = 'macro-head';
+    const title = document.createElement('div');
+    title.className = 'macro-title';
+    title.textContent = (m.icon || '⚡') + ' ' + m.name;
+    const tag = document.createElement('span');
+    tag.className = 'muted';
+    tag.textContent = (m.target || '当前路由') + (m.use_count ? ' · ' + m.use_count + '次' : '');
+    head.append(title, tag);
+
+    const prev = document.createElement('div');
+    prev.className = 'macro-preview';
+    prev.textContent = m.prompt;
+
+    const ops = document.createElement('div');
+    ops.className = 'macro-ops';
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'btn btn-sm btn-primary';
+    runBtn.textContent = '▶ 运行';
+    runBtn.addEventListener('click', () => runMacroInteractive(m));
+
+    const enhBtn = document.createElement('button');
+    enhBtn.type = 'button';
+    enhBtn.className = 'btn btn-sm';
+    enhBtn.textContent = '✨ 微调';
+    enhBtn.addEventListener('click', () => openPromptEnhanceSheet(m.prompt));
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn btn-sm';
+    editBtn.textContent = '编辑';
+    editBtn.addEventListener('click', () => {
+      editingMacroId = m.id;
+      document.getElementById('macroIconInput').value = m.icon || '⚡';
+      document.getElementById('macroNameInput').value = m.name || '';
+      document.getElementById('macroPromptInput').value = m.prompt || '';
+      document.getElementById('macroTargetSelect').value = m.target || '';
+      document.getElementById('macroWsSelect').value = m.workspace || '';
+      document.getElementById('macroEditorBox').hidden = false;
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-sm btn-danger';
+    delBtn.textContent = '删';
+    delBtn.addEventListener('click', () => runAction('delete_macro', { id: m.id }));
+
+    ops.append(runBtn, enhBtn, editBtn, delBtn);
+    card.append(head, prev, ops);
+    host.appendChild(card);
+  }
+}
+
+// --- Phase 2: Live Execution Stream + Mid-Run Steer ---
+function renderLiveStreamContent(inf, body) {
+  clearEl(body);
+  if (!inf) {
+    const done = document.createElement('div');
+    done.className = 'summary-box';
+    done.textContent = '✅ 该任务已执行完毕或已中止，结果已回传微信，可在「会话」抽屉查看完整回复。';
+    body.appendChild(done);
+    return;
+  }
+  const topBox = document.createElement('div');
+  topBox.className = 'summary-box';
+  topBox.textContent = '节点：' + inf.workerId + ' · 已耗时 ' + fmtAge(inf.ageMs) + ' · 当前步骤：' + (inf.currentStep || '执行中') + (inf.stepCount ? '（第 ' + inf.stepCount + ' 步）' : '');
+  body.appendChild(topBox);
+
+  const logs = inf.liveLogs && inf.liveLogs.length > 0
+    ? inf.liveLogs
+    : [{ ts: inf.dispatchedAt || Date.now(), text: inf.currentStep || '等待节点推送执行步骤…' }];
+
+  const list = document.createElement('div');
+  list.className = 'live-log-list';
+  for (const lg of logs) {
+    const row = document.createElement('div');
+    row.className = 'live-log-row';
+    const ts = document.createElement('span');
+    ts.className = 'live-log-ts';
+    ts.textContent = fmtBjTime(lg.ts);
+    const txt = document.createElement('div');
+    txt.className = 'live-log-txt';
+    txt.textContent = lg.text;
+    row.append(ts, txt);
+    list.appendChild(row);
+  }
+  body.appendChild(list);
+
+  // Mid-run Steer box
+  const steerWrap = document.createElement('div');
+  steerWrap.className = 'form-stack sec-block';
+  const lbl = document.createElement('label');
+  lbl.className = 'form-lbl';
+  lbl.textContent = '💬 中途插话 / 纠偏重派（立刻中止当前跑偏思路并按新指令继续）';
+  const row = document.createElement('div');
+  row.className = 'steer-bar';
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.placeholder = '输入纠正指令，例如：先别改代码，只给方案…';
+  const sendSteer = document.createElement('button');
+  sendSteer.type = 'button';
+  sendSteer.className = 'btn btn-warn';
+  sendSteer.textContent = '⚡ 纠偏重发';
+  sendSteer.addEventListener('click', async () => {
+    const txt = inp.value.trim();
+    if (!txt) { toast('请输入纠偏指令'); return; }
+    await runAction('steer_message', { messageId: inf.messageId, text: txt });
+    closeDetailSheet();
+  });
+  row.append(inp, sendSteer);
+  steerWrap.append(lbl, row);
+  body.appendChild(steerWrap);
+}
+
+function openLiveStreamSheet(messageId) {
+  const inf = (lastState?.pipeline?.inFlight || []).find((x) => x.messageId === messageId);
+  openToolSheet('📺 实时执行直播', inf ? (inf.preview || '运行中任务') : '任务状态', (body, footOps) => {
+    activeLiveTaskMsgId = messageId;
+    renderLiveStreamContent(inf, body);
+    const abortBtn = document.createElement('button');
+    abortBtn.type = 'button';
+    abortBtn.className = 'btn btn-sm btn-danger';
+    abortBtn.textContent = '🛑 强制中止';
+    abortBtn.addEventListener('click', async () => {
+      await runAction('abort_message', { messageId });
+      closeDetailSheet();
+    });
+    const grokBtn = document.createElement('button');
+    grokBtn.type = 'button';
+    grokBtn.className = 'btn btn-sm btn-warn';
+    grokBtn.textContent = '⚡ 改转 Grok';
+    grokBtn.addEventListener('click', async () => {
+      await runAction('force_grok', { messageId });
+      closeDetailSheet();
+    });
+    footOps.append(grokBtn, abortBtn);
+  }, 'full');
+}
+
+function refreshActiveLiveStreamView(s) {
+  if (!activeLiveTaskMsgId || document.getElementById('sheetToolView').hidden) return;
+  const inf = (s.pipeline?.inFlight || []).find((x) => x.messageId === activeLiveTaskMsgId);
+  const body = document.getElementById('sheetToolBody');
+  // Avoid clobbering user typing inside the steer input
+  if (document.activeElement && body.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  renderLiveStreamContent(inf, body);
+}
+
+// --- Phase 3: Scheduled Jobs Panel ---
+function formatScheduleDesc(job) {
+  if (job.schedule_kind === 'daily') return '每天 ' + job.time_hhmm + ' (北京时间)';
+  if (job.schedule_kind === 'weekdays') return '工作日(一至五) ' + job.time_hhmm;
+  if (job.schedule_kind === 'interval') return '每隔 ' + job.interval_minutes + ' 分钟';
+  if (job.schedule_kind === 'once') return '一次性 ' + (job.run_at ? fmtBjDateTime(job.run_at) : '');
+  return job.schedule_kind;
+}
+
+function renderScheduledJobsPanel(s) {
+  const host = document.getElementById('jobsListHost');
+  const runsHost = document.getElementById('jobRunsHost');
+  const runsHint = document.getElementById('jobRunsHint');
+  if (!host || !runsHost) return;
+  clearEl(host);
+  const jobs = s.scheduledJobs || [];
+  if (jobs.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '暂无定时任务。点击右上角「+ 新建定时任务」，例如工作日 16:15 自动推送收盘技术面报告到微信。';
+    host.appendChild(empty);
+  } else {
+    for (const job of jobs) {
+      const card = document.createElement('div');
+      card.className = 'job-card' + (job.enabled ? '' : ' paused');
+      const top = document.createElement('div');
+      top.className = 'pipe-top';
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + (job.enabled ? 'ok' : 'warn');
+      badge.textContent = job.enabled ? '已启用 · ' + formatScheduleDesc(job) : '已暂停 · ' + formatScheduleDesc(job);
+      const cnt = document.createElement('span');
+      cnt.className = 'muted';
+      cnt.textContent = '已跑 ' + (job.run_count || 0) + ' 次';
+      top.append(badge, cnt);
+
+      const title = document.createElement('div');
+      title.className = 'pipe-preview';
+      title.textContent = job.name;
+
+      const meta = document.createElement('div');
+      meta.className = 'muted';
+      meta.textContent =
+        (job.next_run_at ? '下次执行：' + fmtBjDateTime(job.next_run_at) : '无后续排期') +
+        ' · 路由：' + (job.target || '默认') +
+        (job.last_status ? ' · 上次：' + (job.last_status === 'ok' ? '成功' : '失败 ' + job.last_error) : '');
+
+      const promptPrev = document.createElement('div');
+      promptPrev.className = 'macro-preview';
+      promptPrev.textContent = job.prompt;
+
+      const ops = document.createElement('div');
+      ops.className = 'pipe-ops';
+      const runNow = document.createElement('button');
+      runNow.type = 'button';
+      runNow.className = 'btn btn-sm btn-primary';
+      runNow.textContent = '▶ 立即试跑';
+      runNow.addEventListener('click', () => runAction('run_job_now', { id: job.id }));
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'btn btn-sm';
+      toggleBtn.textContent = job.enabled ? '⏸ 暂停' : '▶ 启用';
+      toggleBtn.addEventListener('click', () => runAction('toggle_job', { id: job.id, enabled: !job.enabled }));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-sm btn-danger';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', () => runAction('delete_job', { id: job.id }));
+
+      ops.append(runNow, toggleBtn, delBtn);
+      card.append(top, title, meta, promptPrev, ops);
+      host.appendChild(card);
+    }
+  }
+
+  clearEl(runsHost);
+  const runs = s.scheduledJobRuns || [];
+  if (runsHint) runsHint.textContent = '最近 ' + runs.length + ' 条';
+  if (runs.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '暂无定时任务执行历史。';
+    runsHost.appendChild(empty);
+  } else {
+    for (const r of runs) {
+      const row = document.createElement('div');
+      row.className = 'ev-row';
+      const dot = document.createElement('span');
+      dot.className = 'dot ev-dot ' + (r.status === 'ok' ? 'on' : 'err');
+      const ts = document.createElement('span');
+      ts.className = 'ev-ts';
+      ts.textContent = fmtBjDateTime(r.ts);
+      const body = document.createElement('div');
+      body.className = 'ev-body';
+      body.textContent = r.job_name + ' -> ' + (r.target || '默认') + (r.status === 'ok' ? ' · 已派发' : ' · 失败：' + r.error);
+      row.append(dot, ts, body);
+      runsHost.appendChild(row);
+    }
+  }
+}
+
+// --- Phase 4: Dual-Engine PK Panel & Comparison Sheet ---
+function openPkResultSheet(pk) {
+  let activeSide = 'a';
+  let metaA = {};
+  let metaB = {};
+  try { metaA = JSON.parse(pk.meta_a || '{}'); } catch {}
+  try { metaB = JSON.parse(pk.meta_b || '{}'); } catch {}
+
+  openToolSheet('⚔️ 双引擎 PK 评审', pk.target_a + ' vs ' + pk.target_b, (body, footOps) => {
+    const qBox = document.createElement('div');
+    qBox.className = 'summary-box';
+    qBox.textContent = '问题：' + pk.prompt;
+
+    const tabs = document.createElement('div');
+    tabs.className = 'pk-tabs sec-block';
+    const tabA = document.createElement('button');
+    tabA.type = 'button';
+    tabA.className = 'pk-tab active';
+    tabA.textContent = 'A · ' + (metaA.workerLabel || pk.target_a) + (metaA.latencyMs ? ' (' + fmtAge(metaA.latencyMs) + ')' : '');
+    const tabB = document.createElement('button');
+    tabB.type = 'button';
+    tabB.className = 'pk-tab';
+    tabB.textContent = 'B · ' + (metaB.workerLabel || pk.target_b) + (metaB.latencyMs ? ' (' + fmtAge(metaB.latencyMs) + ')' : '');
+    tabs.append(tabA, tabB);
+
+    const contentEl = document.createElement('div');
+    contentEl.className = 'pk-body';
+
+    const renderSide = () => {
+      tabA.classList.toggle('active', activeSide === 'a');
+      tabB.classList.toggle('active', activeSide === 'b');
+      contentEl.textContent = activeSide === 'a'
+        ? (pk.result_a || '(暂无输出)')
+        : (pk.result_b || '(暂无输出)');
+    };
+    tabA.addEventListener('click', () => { activeSide = 'a'; renderSide(); });
+    tabB.addEventListener('click', () => { activeSide = 'b'; renderSide(); });
+    renderSide();
+
+    body.append(qBox, tabs, contentEl);
+
+    const adoptBtn = document.createElement('button');
+    adoptBtn.type = 'button';
+    adoptBtn.className = 'btn btn-sm btn-primary';
+    adoptBtn.textContent = '📤 采纳当前这版发微信';
+    adoptBtn.addEventListener('click', async () => {
+      await runAction('adopt_pk', { id: pk.id, side: activeSide, sendWechat: true });
+      closeDetailSheet();
+    });
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-sm';
+    copyBtn.textContent = '复制当前回答';
+    copyBtn.addEventListener('click', () => copyTextToClipboard(contentEl.textContent));
+    footOps.append(adoptBtn, copyBtn);
+  }, 'full');
+}
+
+function renderPkPanel(s) {
+  const selA = document.getElementById('pkTargetA');
+  const selB = document.getElementById('pkTargetB');
+  const host = document.getElementById('pkHistoryHost');
+  const hint = document.getElementById('pkCountHint');
+  if (!selA || !selB || !host) return;
+
+  const readyLocal = (s.workers || []).filter((w) => w.ready !== false);
+  const prevA = selA.value;
+  const prevB = selB.value;
+  clearEl(selA);
+  clearEl(selB);
+  for (const w of readyLocal) {
+    for (const sel of [selA, selB]) {
+      const opt = document.createElement('option');
+      opt.value = w.workerId;
+      opt.textContent = (w.label || w.workerId) + ' (' + w.runtime + ')';
+      sel.appendChild(opt);
+    }
+  }
+  if (readyLocal.length === 0) {
+    for (const sel of [selA, selB]) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '暂无在线本地节点';
+      sel.appendChild(opt);
+    }
+  } else {
+    selA.value = prevA && readyLocal.some((w) => w.workerId === prevA) ? prevA : readyLocal[0].workerId;
+    const second = readyLocal.find((w) => w.workerId !== selA.value) || readyLocal[0];
+    selB.value = prevB && readyLocal.some((w) => w.workerId === prevB) ? prevB : second.workerId;
+  }
+
+  const runs = s.pkRuns || [];
+  if (hint) hint.textContent = '共 ' + runs.length + ' 条';
+  clearEl(host);
+  if (runs.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '暂无 PK 记录。选好两个引擎，点上方「⚔️ 开始并行 PK」即可同题对比。';
+    host.appendChild(empty);
+    return;
+  }
+  for (const pk of runs) {
+    const card = document.createElement('div');
+    card.className = 'pipe-item';
+    const top = document.createElement('div');
+    top.className = 'pipe-top';
+    const b = document.createElement('span');
+    b.className = 'badge info';
+    b.textContent = pk.target_a + ' vs ' + pk.target_b;
+    const tm = document.createElement('span');
+    tm.className = 'muted';
+    tm.textContent = fmtBjDateTime(pk.created_at);
+    top.append(b, tm);
+    const prev = document.createElement('div');
+    prev.className = 'pipe-preview';
+    prev.textContent = pk.prompt.slice(0, 90);
+    const ops = document.createElement('div');
+    ops.className = 'pipe-ops';
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'btn btn-sm btn-primary';
+    viewBtn.textContent = '👀 打开对比抽屉';
+    viewBtn.addEventListener('click', () => openPkResultSheet(pk));
+    ops.appendChild(viewBtn);
+    card.append(top, prev, ops);
+    host.appendChild(card);
+  }
+}
+
+// --- Phase 5: 7-Day Telemetry Dashboard ---
+function renderTelemetryPanel(s) {
+  const kpiHost = document.getElementById('teleKpisHost');
+  const nodesHost = document.getElementById('teleNodesHost');
+  const hint = document.getElementById('teleSummaryHint');
+  if (!kpiHost || !nodesHost) return;
+  const t = s.telemetry || { totalCalls: 0, successRate: 100, avgLatencyMs: 0, failoverCalls: 0, byNode: [] };
+  if (hint) hint.textContent = '近 ' + (t.windowDays || 7) + ' 天 · 故障转移 ' + (t.failoverCalls || 0) + ' 次';
+  clearEl(kpiHost);
+  for (const k of [
+    { val: String(t.totalCalls || 0), lbl: '总调用次数' },
+    { val: (t.successRate ?? 100) + '%', lbl: '综合成功率' },
+    { val: t.avgLatencyMs ? fmtAge(t.avgLatencyMs) : '-', lbl: '平均响应耗时' },
+  ]) {
+    const m = document.createElement('div');
+    m.className = 'metric';
+    const v = document.createElement('div');
+    v.className = 'm-val';
+    v.textContent = k.val;
+    const l = document.createElement('div');
+    l.className = 'm-lbl';
+    l.textContent = k.lbl;
+    m.append(v, l);
+    kpiHost.appendChild(m);
+  }
+  clearEl(nodesHost);
+  const byNode = t.byNode || [];
+  if (byNode.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = '暂无统计样本，后续每次对话完成后将自动记录耗时与稳定性。';
+    nodesHost.appendChild(empty);
+    return;
+  }
+  for (const n of byNode) {
+    const row = document.createElement('div');
+    row.className = 'tele-row';
+    const left = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'node-title';
+    title.textContent = n.label + ' (' + n.runtime + ')';
+    const sub = document.createElement('div');
+    sub.className = 'node-sub';
+    sub.textContent = '调用 ' + n.total + ' 次 · 成功率 ' + n.successRate + '% · 均耗 ' + (n.avgLatencyMs ? fmtAge(n.avgLatencyMs) : '-') + ' · P95 ' + (n.p95LatencyMs ? fmtAge(n.p95LatencyMs) : '-');
+    left.append(title, sub);
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + (n.successRate >= 90 ? 'ok' : n.successRate >= 70 ? 'warn' : 'err');
+    badge.textContent = n.failovers > 0 ? '降级 ' + n.failovers : n.successRate + '%';
+    row.append(left, badge);
+    nodesHost.appendChild(row);
+  }
+}
+
+// --- Phase 5: Remote Mac Workspace File & Git Browser (0 Token) ---
+function syncWsBrowserSelectors(s) {
+  const wSel = document.getElementById('wsBrowseWorkerSel');
+  const wsSel = document.getElementById('wsBrowseWsSel');
+  if (!wSel || !wsSel) return;
+  const ready = (s.workers || []).filter((w) => w.ready !== false && w.supportsWorkspace !== false);
+  const prevW = wSel.value;
+  clearEl(wSel);
+  if (ready.length === 0) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = '暂无在线 Mac 节点';
+    wSel.appendChild(o);
+    clearEl(wsSel);
+    return;
+  }
+  for (const w of ready) {
+    const o = document.createElement('option');
+    o.value = w.workerId;
+    o.textContent = w.label || w.workerId;
+    wSel.appendChild(o);
+  }
+  wSel.value = prevW && ready.some((w) => w.workerId === prevW) ? prevW : ready[0].workerId;
+  const chosenWorker = ready.find((w) => w.workerId === wSel.value) || ready[0];
+  const wsList = chosenWorker.workspaces || s.workspaces || [];
+  const prevWs = wsSel.value;
+  clearEl(wsSel);
+  for (const ws of wsList) {
+    const o = document.createElement('option');
+    o.value = ws.name;
+    o.textContent = ws.label || ws.name;
+    wsSel.appendChild(o);
+  }
+  if (prevWs && wsList.some((x) => x.name === prevWs)) wsSel.value = prevWs;
+}
+
+async function openWsFilePreview(workerId, workspace, filePath) {
+  openToolSheet('📄 ' + filePath.split('/').pop(), workspace + '/' + filePath, (body, footOps) => {
+    const loading = document.createElement('div');
+    loading.className = 'muted';
+    loading.textContent = '正在 0 Token 直连 Mac 读取文件…';
+    body.appendChild(loading);
+
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'btn btn-sm btn-primary';
+    sendBtn.textContent = '📤 0 Token 发回微信';
+    sendBtn.addEventListener('click', async () => {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '回传中…';
+      try {
+        const res = await api('/api/console/rpc', { op: 'ws_send_wechat', workerId, workspace, subpath: filePath });
+        toast(res.message || '已发送到微信');
+      } catch (err) {
+        toast('发送失败：' + err.message);
+      } finally {
+        sendBtn.disabled = false;
+        sendBtn.textContent = '📤 0 Token 发回微信';
+      }
+    });
+    footOps.appendChild(sendBtn);
+
+    api('/api/console/rpc', { op: 'ws_read', workerId, workspace, subpath: filePath })
+      .then((res) => {
+        clearEl(body);
+        const d = res.data || {};
+        const info = document.createElement('div');
+        info.className = 'muted';
+        info.textContent = (d.mimeType || '') + ' · ' + fmtBytes(d.size) + (d.truncated ? '（仅预览前 48 KB）' : '');
+        body.appendChild(info);
+        if (d.kind === 'image' && d.dataUrl) {
+          const img = document.createElement('img');
+          img.className = 'preview-img';
+          img.src = d.dataUrl;
+          img.alt = d.name || 'image';
+          body.appendChild(img);
+        } else if (d.kind === 'text') {
+          const pre = document.createElement('pre');
+          pre.className = 'code-pre';
+          pre.textContent = d.content || '';
+          body.appendChild(pre);
+          const cpBtn = document.createElement('button');
+          cpBtn.type = 'button';
+          cpBtn.className = 'btn btn-sm';
+          cpBtn.textContent = '📋 复制文本';
+          cpBtn.addEventListener('click', () => copyTextToClipboard(d.content || ''));
+          footOps.appendChild(cpBtn);
+        } else {
+          const note = document.createElement('div');
+          note.className = 'summary-box';
+          note.textContent = d.note || '暂不支持在线预览，请点左下角「📤 0 Token 发回微信」查看。';
+          body.appendChild(note);
+        }
+      })
+      .catch((err) => {
+        clearEl(body);
+        const er = document.createElement('div');
+        er.className = 'auth-err';
+        er.textContent = '读取失败：' + err.message;
+        body.appendChild(er);
+      });
+  }, 'full');
+}
+
+async function loadWsBrowser() {
+  const workerId = document.getElementById('wsBrowseWorkerSel')?.value || '';
+  const workspace = document.getElementById('wsBrowseWsSel')?.value || '';
+  const host = document.getElementById('wsBrowseHost');
+  const crumb = document.getElementById('wsBrowseCrumb');
+  if (!host || !crumb) return;
+  if (!workerId || !workspace) {
+    clearEl(host);
+    const m = document.createElement('div');
+    m.className = 'muted';
+    m.textContent = '暂无可用的在线 Mac 节点或白名单工作区。';
+    host.appendChild(m);
+    return;
+  }
+
+  document.getElementById('wsModeFilesBtn').classList.toggle('btn-primary', wsBrowseMode === 'files');
+  document.getElementById('wsModeGitBtn').classList.toggle('btn-primary', wsBrowseMode === 'git');
+  clearEl(host);
+  const loading = document.createElement('div');
+  loading.className = 'muted';
+  loading.textContent = wsBrowseMode === 'git' ? '正在拉取 Git 状态…' : '正在列出目录…';
+  host.appendChild(loading);
+
+  try {
+    if (wsBrowseMode === 'git') {
+      clearEl(crumb);
+      const res = await api('/api/console/rpc', { op: 'ws_git', workerId, workspace });
+      const d = res.data || {};
+      clearEl(host);
+      if (!d.isGitRepo) {
+        const m = document.createElement('div');
+        m.className = 'muted';
+        m.textContent = '当前工作区「' + workspace + '」不是 Git 仓库。';
+        host.appendChild(m);
+        return;
+      }
+      const head = document.createElement('div');
+      head.className = 'summary-box';
+      head.textContent = '🌿 当前分支：' + (d.branch || 'HEAD');
+      host.appendChild(head);
+
+      const blocks = [
+        { title: '变更状态 (git status)', text: d.status || '工作区干净（无未提交变更）' },
+        { title: 'Diff 统计 (git diff --stat)', text: d.diffStat || '无未暂存 Diff' },
+        { title: '最近 10 次提交', text: d.log || '暂无提交' },
+      ];
+      for (const blk of blocks) {
+        const lbl = document.createElement('div');
+        lbl.className = 'form-lbl';
+        lbl.textContent = blk.title;
+        const pre = document.createElement('pre');
+        pre.className = 'code-pre';
+        pre.textContent = blk.text;
+        host.append(lbl, pre);
+      }
+      return;
+    }
+
+    const res = await api('/api/console/rpc', { op: 'ws_browse', workerId, workspace, subpath: wsBrowseSubpath });
+    const d = res.data || {};
+    clearEl(crumb);
+    const rootBtn = document.createElement('button');
+    rootBtn.type = 'button';
+    rootBtn.className = 'btn btn-sm';
+    rootBtn.textContent = '📁 ' + workspace;
+    rootBtn.addEventListener('click', () => { wsBrowseSubpath = ''; loadWsBrowser(); });
+    crumb.appendChild(rootBtn);
+    if (wsBrowseSubpath) {
+      const segs = wsBrowseSubpath.split('/').filter(Boolean);
+      let acc = '';
+      for (const seg of segs) {
+        acc = acc ? acc + '/' + seg : seg;
+        const curAcc = acc;
+        const sep = document.createElement('span');
+        sep.className = 'muted';
+        sep.textContent = '/';
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-sm';
+        b.textContent = seg;
+        b.addEventListener('click', () => { wsBrowseSubpath = curAcc; loadWsBrowser(); });
+        crumb.append(sep, b);
+      }
+    }
+
+    clearEl(host);
+    const items = d.items || [];
+    if (items.length === 0) {
+      const m = document.createElement('div');
+      m.className = 'muted';
+      m.textContent = '该目录为空。';
+      host.appendChild(m);
+      return;
+    }
+    for (const ent of items) {
+      const row = document.createElement('div');
+      row.className = 'ws-entry';
+      const main = document.createElement('div');
+      main.className = 'ws-entry-main';
+      const nm = document.createElement('div');
+      nm.className = 'ws-entry-name';
+      nm.textContent = (ent.isDir ? '📁 ' : ent.isImage ? '🖼️ ' : '📄 ') + ent.name;
+      const mt = document.createElement('div');
+      mt.className = 'ws-entry-meta';
+      mt.textContent = (ent.isDir ? '目录' : fmtBytes(ent.size)) + (ent.mtimeMs ? ' · ' + fmtBjDateTime(ent.mtimeMs) : '');
+      main.append(nm, mt);
+      row.appendChild(main);
+      if (ent.isDir) {
+        const go = document.createElement('span');
+        go.className = 'muted';
+        go.textContent = '进入 ›';
+        row.appendChild(go);
+        row.addEventListener('click', () => { wsBrowseSubpath = ent.path; loadWsBrowser(); });
+      } else {
+        const preview = document.createElement('button');
+        preview.type = 'button';
+        preview.className = 'btn btn-sm';
+        preview.textContent = '预览 / 发微信';
+        preview.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openWsFilePreview(workerId, workspace, ent.path);
+        });
+        row.appendChild(preview);
+        row.addEventListener('click', () => openWsFilePreview(workerId, workspace, ent.path));
+      }
+      host.appendChild(row);
+    }
+  } catch (err) {
+    clearEl(host);
+    const m = document.createElement('div');
+    m.className = 'auth-err';
+    m.textContent = '加载失败：' + err.message;
+    host.appendChild(m);
+  }
 }
 
 async function loadState(silent = false) {
@@ -2053,20 +3490,195 @@ document.getElementById('newSessBtn').addEventListener('click', () => {
   input.value = '';
   runAction('new', { name });
 });
-document.getElementById('dispatchBtn').addEventListener('click', () => {
+document.getElementById('dispatchBtn').addEventListener('click', async () => {
   const input = document.getElementById('dispatchInput');
   const text = (input.value || '').trim();
-  if (!text) { toast('请输入要发送的任务'); return; }
+  if (!text && pendingDispatchFiles.length === 0) { toast('请输入任务或先选图/文件'); return; }
   input.value = '';
-  runAction('dispatch', { text });
+  if (pendingDispatchFiles.length > 0) {
+    const filesToSend = pendingDispatchFiles.map((f) => ({ name: f.name, mimeType: f.mimeType, base64: f.base64 }));
+    pendingDispatchFiles = [];
+    renderPendingFilesChips();
+    await runAction('dispatch_media', { text, files: filesToSend, includeStaged: true });
+  } else {
+    await runAction('dispatch', { text });
+  }
 });
+document.getElementById('dispatchPickFileBtn').addEventListener('click', () => {
+  document.getElementById('dispatchFileInput').click();
+});
+document.getElementById('dispatchFileInput').addEventListener('change', async (ev) => {
+  const files = Array.from(ev.target.files || []);
+  ev.target.value = '';
+  for (const file of files) {
+    if (pendingDispatchFiles.length >= 6) { toast('单次最多附带 6 个文件'); break; }
+    if (file.size > 2 * 1024 * 1024) { toast('文件「' + file.name + '」超过 2 MB 上限'); continue; }
+    try {
+      const b64 = await readFileAsBase64(file);
+      pendingDispatchFiles.push({ name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, base64: b64 });
+    } catch {
+      toast('读取文件失败：' + file.name);
+    }
+  }
+  renderPendingFilesChips();
+});
+document.getElementById('openPromptEnhanceBtn').addEventListener('click', () => {
+  openPromptEnhanceSheet((document.getElementById('dispatchInput').value || '').trim());
+});
+document.getElementById('quickOpenPkBtn').addEventListener('click', () => {
+  const curTxt = (document.getElementById('dispatchInput').value || '').trim();
+  if (curTxt) document.getElementById('pkPromptInput').value = curTxt;
+  activeTab = 'monitor';
+  activeSub.monitor = 'pk';
+  renderNav();
+});
+document.getElementById('bookmarkOpenBtn').addEventListener('click', () => openBookmarkSheet());
+document.getElementById('policyOpenBookmarkBtn').addEventListener('click', () => openBookmarkSheet());
+document.getElementById('dismissBookmarkBannerBtn').addEventListener('click', () => {
+  document.getElementById('bookmarkSetupBanner').hidden = true;
+});
+document.getElementById('newMacroBtn').addEventListener('click', () => {
+  editingMacroId = '';
+  document.getElementById('macroIconInput').value = '⚡';
+  document.getElementById('macroNameInput').value = '';
+  document.getElementById('macroPromptInput').value = '';
+  document.getElementById('macroTargetSelect').value = '';
+  document.getElementById('macroWsSelect').value = '';
+  document.getElementById('macroEditorBox').hidden = false;
+});
+document.getElementById('cancelMacroBtn').addEventListener('click', () => {
+  document.getElementById('macroEditorBox').hidden = true;
+});
+document.getElementById('saveMacroBtn').addEventListener('click', async () => {
+  const name = (document.getElementById('macroNameInput').value || '').trim();
+  const prompt = (document.getElementById('macroPromptInput').value || '').trim();
+  if (!name || !prompt) { toast('请填写宏名称与提示词'); return; }
+  await runAction('save_macro', {
+    id: editingMacroId || undefined,
+    icon: (document.getElementById('macroIconInput').value || '⚡').trim(),
+    name,
+    prompt,
+    target: document.getElementById('macroTargetSelect').value || '',
+    workspace: document.getElementById('macroWsSelect').value || '',
+  });
+  document.getElementById('macroEditorBox').hidden = true;
+});
+document.getElementById('startPkBtn').addEventListener('click', async () => {
+  const prompt = (document.getElementById('pkPromptInput').value || '').trim();
+  const targetA = document.getElementById('pkTargetA').value || '';
+  const targetB = document.getElementById('pkTargetB').value || '';
+  if (!prompt) { toast('请输入要 PK 的问题'); return; }
+  if (!targetA || !targetB || targetA === targetB) { toast('请选择两个不同的在线本地节点'); return; }
+  const btn = document.getElementById('startPkBtn');
+  btn.disabled = true;
+  btn.textContent = '⚔️ 双引擎并行作答中…';
+  try {
+    const res = await api('/api/console/rpc', { op: 'start_pk', prompt, targetA, targetB });
+    await loadState(true);
+    if (res.pk) openPkResultSheet(res.pk);
+  } catch (err) {
+    toast('PK 失败：' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⚔️ 开始并行 PK';
+  }
+});
+document.getElementById('toggleJobFormBtn').addEventListener('click', () => {
+  const box = document.getElementById('jobFormBox');
+  box.hidden = !box.hidden;
+});
+document.getElementById('cancelJobBtn').addEventListener('click', () => {
+  document.getElementById('jobFormBox').hidden = true;
+});
+document.getElementById('jobKindSelect').addEventListener('change', (ev) => {
+  const k = ev.target.value;
+  document.getElementById('jobTimeInput').hidden = !(k === 'daily' || k === 'weekdays');
+  document.getElementById('jobIntervalInput').hidden = k !== 'interval';
+  document.getElementById('jobOnceInput').hidden = k !== 'once';
+});
+document.getElementById('saveJobBtn').addEventListener('click', async () => {
+  const name = (document.getElementById('jobNameInput').value || '').trim();
+  const prompt = (document.getElementById('jobPromptInput').value || '').trim();
+  const scheduleKind = document.getElementById('jobKindSelect').value;
+  if (!name || !prompt) { toast('请填写定时任务名称与指令'); return; }
+  let runAt = null;
+  if (scheduleKind === 'once') {
+    const rawDt = document.getElementById('jobOnceInput').value;
+    if (!rawDt) { toast('请选择一次性执行时间'); return; }
+    runAt = new Date(rawDt).getTime();
+  }
+  await runAction('save_job', {
+    name,
+    prompt,
+    scheduleKind,
+    timeHhmm: document.getElementById('jobTimeInput').value || '09:00',
+    intervalMinutes: Number(document.getElementById('jobIntervalInput').value || 60),
+    runAt,
+    target: document.getElementById('jobTargetSelect').value || '',
+    workspace: document.getElementById('jobWsSelect').value || '',
+    enabled: true,
+  });
+  document.getElementById('jobNameInput').value = '';
+  document.getElementById('jobPromptInput').value = '';
+  document.getElementById('jobFormBox').hidden = true;
+});
+document.getElementById('wsBrowseWorkerSel').addEventListener('change', () => {
+  if (lastState) syncWsBrowserSelectors(lastState);
+  wsBrowseSubpath = '';
+  loadWsBrowser();
+});
+document.getElementById('wsBrowseWsSel').addEventListener('change', () => {
+  wsBrowseSubpath = '';
+  loadWsBrowser();
+});
+document.getElementById('wsBrowseRefreshBtn').addEventListener('click', () => loadWsBrowser());
+document.getElementById('wsModeFilesBtn').addEventListener('click', () => { wsBrowseMode = 'files'; loadWsBrowser(); });
+document.getElementById('wsModeGitBtn').addEventListener('click', () => { wsBrowseMode = 'git'; loadWsBrowser(); });
+
+document.getElementById('detailEditSummaryBtn').addEventListener('click', () => {
+  document.getElementById('detailSummaryTextarea').value = detailData?.session?.summary || '';
+  document.getElementById('detailSummaryEditor').hidden = false;
+});
+document.getElementById('detailCancelSummaryBtn').addEventListener('click', () => {
+  document.getElementById('detailSummaryEditor').hidden = true;
+});
+document.getElementById('detailSaveSummaryBtn').addEventListener('click', async () => {
+  if (!detailSessionId) return;
+  const summary = document.getElementById('detailSummaryTextarea').value.trim();
+  await runAction('edit_summary', { sessionId: detailSessionId, summary });
+  document.getElementById('detailSummaryEditor').hidden = true;
+  await loadSessionDetail(detailSessionId, { highlightId: 0 });
+});
+document.getElementById('detailCompactBtn').addEventListener('click', async () => {
+  if (!detailSessionId) return;
+  await runAction('compact_session', { sessionId: detailSessionId, keepRecent: 12 });
+  await loadSessionDetail(detailSessionId, { highlightId: 0 });
+});
+document.getElementById('detailExportReaderBtn').addEventListener('click', async () => {
+  if (!detailSessionId) return;
+  try {
+    const res = await api('/api/console/rpc', { op: 'export_session_reader', sessionId: detailSessionId });
+    if (res.path) {
+      pushSheetEmbed(res.path, '📄 会话完整阅览页', false);
+      toast('已打包整段会话为可分享阅览页');
+    }
+  } catch (err) {
+    toast('导出失败：' + err.message);
+  }
+});
+
 document.getElementById('detailCloseBtn').addEventListener('click', () => closeDetailSheet());
 document.getElementById('sheetReaderCloseBtn').addEventListener('click', () => closeDetailSheet());
+document.getElementById('sheetToolCloseBtn').addEventListener('click', () => closeDetailSheet());
 document.getElementById('sheetConvoPeekCloseBtn').addEventListener('click', (ev) => {
   ev.stopPropagation();
   closeDetailSheet();
 });
 document.getElementById('sheetReaderPeekCloseBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  closeDetailSheet();
+});
+document.getElementById('sheetToolPeekCloseBtn').addEventListener('click', (ev) => {
   ev.stopPropagation();
   closeDetailSheet();
 });
@@ -2078,13 +3690,17 @@ document.getElementById('sheetReaderExpandBtn').addEventListener('click', (ev) =
   ev.stopPropagation();
   setSheetDetent(lastExpandedDetent);
 });
+document.getElementById('sheetToolExpandBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  setSheetDetent(lastExpandedDetent);
+});
 document.getElementById('sheetBackBtn').addEventListener('click', () => popSheetEmbed());
 document.getElementById('sheetHandleBar').addEventListener('click', () => {
   if (Date.now() < suppressHandleClickUntil) return;
   if (sheetDetent === 'peek') setSheetDetent(lastExpandedDetent);
   else setSheetDetent(sheetDetent === 'full' ? 'mid' : 'full');
 });
-for (const hdr of [document.getElementById('sheetConvoHead'), document.getElementById('sheetPushHead')]) {
+for (const hdr of [document.getElementById('sheetConvoHead'), document.getElementById('sheetPushHead'), document.getElementById('sheetToolHead')]) {
   if (!hdr) continue;
   hdr.addEventListener('click', (ev) => {
     if (Date.now() < suppressHandleClickUntil) return;
@@ -2179,7 +3795,7 @@ if (isAuthed) loadState();
   const headers = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'private, no-store',
-    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'X-Robots-Tag': 'noindex, nofollow',
