@@ -367,8 +367,40 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     <div id="approvalsHost"></div>
     <div id="errorHost"></div>
 
-    <!-- TAB 1: 工作台（派发 + 实时任务干预） -->
-    <section id="panel-work-compose" class="tab-panel">
+    <!-- TAB 1: 工作台（事件流 [含实时干预] | 派发任务） -->
+    <section id="panel-work-events" class="tab-panel">
+      <div id="eventsStagedHint" class="live-pill-bar" hidden>
+        <span class="live-pill-text" id="eventsStagedHintText">📎 暂存篮有附件待处理</span>
+        <span class="badge info">去派发 →</span>
+      </div>
+
+      <div class="card" id="pipelineCard">
+        <div class="card-title">
+          <span>📡 运行中与干预</span>
+          <span class="muted" id="pollHint"></span>
+        </div>
+        <div id="outboxOpsRow" class="pipe-ops outbox-ops" hidden>
+          <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 重试队列</button>
+          <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">清空队列</button>
+        </div>
+        <div class="pipe-list" id="pipelineHost"></div>
+      </div>
+
+      <div class="card" id="eventsCard">
+        <div class="card-title">
+          <span>📋 实时事件流</span>
+          <div class="sess-head-right">
+            <span class="muted" id="eventsCountHint"></span>
+            <button type="button" class="btn btn-sm" id="eventsFilterBtn">全部</button>
+          </div>
+        </div>
+        <div class="ev-list" id="eventsHost">
+          <div class="muted">暂无网关事件</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-work-compose" class="tab-panel" hidden>
       <div id="workLivePill" class="live-pill-bar" hidden>
         <span class="live-pill-text" id="workLivePillText">⚡ 执行中…</span>
         <span class="badge info">📺 进度</span>
@@ -403,18 +435,6 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
           </div>
           <div id="dispatchFilesChips" class="att-chips" hidden></div>
         </div>
-      </div>
-
-      <div class="card" id="pipelineCard" hidden>
-        <div class="card-title">
-          <span>📡 运行中与队列</span>
-          <span class="muted" id="pollHint"></span>
-        </div>
-        <div id="outboxOpsRow" class="pipe-ops outbox-ops" hidden>
-          <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 重试队列</button>
-          <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">清空队列</button>
-        </div>
-        <div class="pipe-list" id="pipelineHost"></div>
       </div>
     </section>
 
@@ -666,7 +686,8 @@ if (activationError) {
 
 const NAV_SCHEMA = {
   work: [
-    { id: 'compose', label: '工作台', panel: 'panel-work-compose' },
+    { id: 'events', label: '事件流', panel: 'panel-work-events' },
+    { id: 'compose', label: '派发任务', panel: 'panel-work-compose' },
   ],
   sessions: [
     { id: 'list', label: '全部会话', panel: 'panel-sessions-list' },
@@ -679,11 +700,12 @@ const NAV_SCHEMA = {
 };
 
 let activeTab = 'work';
-let activeSub = { work: 'compose', sessions: 'list', settings: 'nodes' };
+let activeSub = { work: 'events', sessions: 'list', settings: 'nodes' };
+let eventsWarnOnly = false;
 try {
   const savedTab = sessionStorage.getItem('wx_console_tab_v3');
   if (savedTab && NAV_SCHEMA[savedTab]) activeTab = savedTab;
-  const savedSub = JSON.parse(sessionStorage.getItem('wx_console_sub_v3') || '{}');
+  const savedSub = JSON.parse(sessionStorage.getItem('wx_console_sub_v4') || '{}');
   if (savedSub && typeof savedSub === 'object') activeSub = { ...activeSub, ...savedSub };
 } catch {}
 
@@ -785,7 +807,7 @@ function renderNav() {
     b.textContent = sub.label;
     b.addEventListener('click', () => {
       activeSub[activeTab] = sub.id;
-      try { sessionStorage.setItem('wx_console_sub_v3', JSON.stringify(activeSub)); } catch {}
+      try { sessionStorage.setItem('wx_console_sub_v4', JSON.stringify(activeSub)); } catch {}
       renderNav();
     });
     navL2.appendChild(b);
@@ -1724,11 +1746,23 @@ function renderPipeline(s) {
     dispatchInput.placeholder = '直接在这里给当前 Agent 发任务…';
   }
 
+  // Staged media hint on 事件流 tab + full basket on 派发任务 tab
+  const stagedHintBar = document.getElementById('eventsStagedHint');
+  if (stagedHintBar) {
+    if (stagedList.length > 0) {
+      stagedHintBar.hidden = false;
+      document.getElementById('eventsStagedHintText').textContent =
+        '📎 暂存篮有 ' + stagedList.length + ' 条附件等待指令';
+    } else {
+      stagedHintBar.hidden = true;
+    }
+  }
+
   // Outbox global controls
   const outboxOps = document.getElementById('outboxOpsRow');
   outboxOps.hidden = (p.outbox || []).length === 0;
 
-  // Unified live queue cards
+  // Unified live queue & intervention cards (always visible in 事件流 tab)
   const pipeHost = document.getElementById('pipelineHost');
   clearEl(pipeHost);
   const items = [];
@@ -1791,15 +1825,16 @@ function renderPipeline(s) {
     });
   }
 
-  const pipeCard = document.getElementById('pipelineCard');
-  if (pipeCard) pipeCard.hidden = items.length === 0 && (p.burstCount || 0) === 0;
   if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
     if (p.burstCount > 0) {
-      const empty = document.createElement('div');
-      empty.className = 'muted';
       empty.textContent = p.burstMediaOnly ? '等待补充文字…' : '正在合并连发消息…';
-      pipeHost.appendChild(empty);
+    } else {
+      const curRoute = s.activeSession?.target || s.defaultTargetName || 'grok';
+      empty.textContent = '队列空闲 · 路由 ' + curRoute + ' · 节点 ' + readyWorkers.length + '/' + (s.workers || []).length + ' 就绪';
     }
+    pipeHost.appendChild(empty);
   } else {
     for (const it of items) {
       const card = document.createElement('div');
@@ -1860,6 +1895,40 @@ function renderPipeline(s) {
 
       card.append(top, prev, meta, ops);
       pipeHost.appendChild(card);
+    }
+  }
+
+  // Real-time gateway event stream (latest 30 events, optional warn/error filter)
+  const evHost = document.getElementById('eventsHost');
+  const evCountHint = document.getElementById('eventsCountHint');
+  const evFilterBtn = document.getElementById('eventsFilterBtn');
+  if (evFilterBtn) evFilterBtn.textContent = eventsWarnOnly ? '仅告警' : '全部';
+  if (evHost) {
+    clearEl(evHost);
+    const allEvs = p.events || [];
+    const shownEvs = eventsWarnOnly ? allEvs.filter((e) => e.level === 'warn' || e.level === 'error') : allEvs;
+    if (evCountHint) evCountHint.textContent = shownEvs.length + ' 条';
+    if (shownEvs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = eventsWarnOnly ? '暂无告警事件' : '暂无网关事件';
+      evHost.appendChild(empty);
+    } else {
+      for (const ev of shownEvs) {
+        const row = document.createElement('div');
+        row.className = 'ev-row';
+        const dot = document.createElement('span');
+        const lvlCls = ev.level === 'ok' ? 'on' : ev.level === 'error' ? 'err' : ev.level === 'warn' ? 'warn' : 'info';
+        dot.className = 'dot ev-dot ' + lvlCls;
+        const ts = document.createElement('span');
+        ts.className = 'ev-ts';
+        ts.textContent = fmtBjTime(ev.ts);
+        const body = document.createElement('div');
+        body.className = 'ev-body';
+        body.textContent = ev.summary || ev.kind;
+        row.append(dot, ts, body);
+        evHost.appendChild(row);
+      }
     }
   }
 }
@@ -3119,6 +3188,16 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
   try { await api('/api/console/logout', {}); } catch {}
   isAuthed = false;
   renderAuthGate();
+});
+document.getElementById('eventsFilterBtn').addEventListener('click', () => {
+  eventsWarnOnly = !eventsWarnOnly;
+  if (lastState) renderPipeline(lastState);
+});
+document.getElementById('eventsStagedHint').addEventListener('click', () => {
+  activeTab = 'work';
+  activeSub.work = 'compose';
+  try { sessionStorage.setItem('wx_console_sub_v4', JSON.stringify(activeSub)); } catch {}
+  renderNav();
 });
 document.getElementById('flushOutboxBtn').addEventListener('click', () => runAction('flush_outbox', {}));
 document.getElementById('clearOutboxBtn').addEventListener('click', () => runAction('clear_outbox', {}));
