@@ -216,3 +216,38 @@ test('debounce: media-only burst holds for the extended media quiet window and m
   assert.equal((await h.call('/status')).data.pending,0);
  }finally{await h.mf.dispose();}
 });
+
+test('media staging: pure photo stages after debounce (0 webhook), sends confirmation, and merges with later instruction text; /clear empties basket',{timeout:20000},async()=>{
+ const h=await harness({debounce:250,max:1500});
+ try{
+  await h.call('/seed');
+  // 1. Send a pure photo and wait past debounce (250ms): must NOT wake LLM/webhook, must stage & notify user!
+  await h.poll([photo('st1')]);
+  await sleep(400);await h.poll();
+  assert.equal(h.hooks.length,0,'staged photo does not trigger an empty model call');
+  assert.ok(h.sends.some(s=>s.includes('已暂存 1 张图片')),'sends zero-LLM staging confirmation');
+
+  // 2. User thinks for a while, then sends instruction text -> merges staged photo + text into ONE call!
+  await h.poll([text('st2','改成漫画像素风格')]);
+  await sleep(400);await h.poll();
+  assert.equal(h.hooks.length,1,'staged photo + later text fire ONE merged webhook');
+  const b=h.hooks[0]!.body;
+  assert.equal(b.messageId,'st2');
+  assert.deepEqual(b.mergedMessageIds,['st1','st2']);
+  assert.equal(b.hasAttachment,true);
+  assert.equal(b.attachments[0].messageId,'st1');
+  assert.match(b.text,/改成漫画像素风格/);
+
+  // Replying to st2 clears st1 too (no ghost pending row)
+  await h.call('/reply',{id:'st2',text:'像素风格完成'});
+  assert.equal((await h.call('/status')).data.pending,0);
+
+  // 3. Stage another photo then /clear -> clears staged basket without waking model
+  await h.poll([photo('st3')]);
+  await sleep(400);await h.poll();
+  assert.equal(h.hooks.length,1);
+  await h.poll([text('st-clear','/clear')]);
+  assert.ok(h.sends.some(s=>s.includes('已清空暂存篮')),'/clear replies with cleared count');
+  assert.equal((await h.call('/status')).data.pending,0);
+ }finally{await h.mf.dispose();}
+});

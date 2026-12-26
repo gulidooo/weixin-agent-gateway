@@ -57,68 +57,72 @@ export function renderConsolePage(options: { authenticated: boolean; setCookieHe
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;font-size:15px;line-height:1.55}
-.wrap{max-width:780px;margin:0 auto;padding:14px 14px 72px}
-.head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.wrap{max-width:780px;margin:0 auto;padding:18px 16px 76px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap}
 .head h1{margin:0;font-size:18.5px;display:flex;align-items:center;gap:8px}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);display:inline-block;flex:none}
 .dot.on{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 .dot.warn{background:var(--warn)}
 .dot.err{background:var(--danger)}
 .dot.info{background:var(--accent)}
-.head-btns{display:flex;gap:6px;flex-wrap:wrap}
-.btn{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:10px;padding:6px 10px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.head-btns{display:flex;gap:8px;flex-wrap:wrap}
+.btn{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:10px;padding:7px 11px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
 .btn:active{opacity:.72}
 .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn-warn{background:var(--warn);border-color:var(--warn);color:#fff}
 .btn-danger{background:var(--danger);border-color:var(--danger);color:#fff}
-.btn-sm{padding:5px 9px;font-size:12px;border-radius:8px}
-.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:15px;margin-bottom:12px;box-shadow:0 2px 12px rgba(15,23,42,.04)}
-.card-title{font-size:12.5px;font-weight:700;color:var(--muted);letter-spacing:.2px;margin:0 0 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-.banner{border-radius:14px;padding:12px 14px;margin-bottom:10px;border:1px solid var(--border)}
+.btn-sm{padding:6px 10px;font-size:12px;border-radius:9px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:18px 16px;margin-bottom:16px;box-shadow:0 2px 14px rgba(15,23,42,.045)}
+.card-title{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.2px;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.sec-block{margin-top:20px;padding-top:18px;border-top:1px solid var(--border)}
+.banner{border-radius:14px;padding:14px;margin-bottom:14px;border:1px solid var(--border)}
 .banner-task{background:var(--accent-soft);border-color:var(--accent)}
 .banner-appr{background:var(--warn-soft);border-color:var(--warn)}
 .banner-err{background:var(--danger-soft);border-color:var(--danger)}
 .banner-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
 @media(max-width:520px){.metrics{grid-template-columns:repeat(2,1fr)}}
-.metric{background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:8px 10px}
-.metric .m-val{font-size:17px;font-weight:800;line-height:1.2}
-.metric .m-lbl{font-size:11.5px;color:var(--muted)}
-.pipe-list{display:flex;flex-direction:column;gap:8px}
-.pipe-item{border:1px solid var(--border);background:var(--bg);border-radius:12px;padding:11px 12px}
+.metric{background:var(--bg);border:1px solid var(--border);border-radius:13px;padding:11px 12px}
+.metric .m-val{font-size:18px;font-weight:800;line-height:1.25}
+.metric .m-lbl{font-size:12px;color:var(--muted);margin-top:2px}
+.pipe-list{display:flex;flex-direction:column;gap:10px}
+.pipe-item{border:1px solid var(--border);background:var(--bg);border-radius:14px;padding:13px 14px}
 .pipe-item.stuck{border-color:var(--warn);background:var(--warn-soft)}
-.pipe-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
-.badge{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--card);border:1px solid var(--border)}
+.pipe-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:999px;background:var(--card);border:1px solid var(--border)}
 .badge.ok{color:var(--ok);border-color:var(--ok)}
 .badge.warn{color:var(--warn);border-color:var(--warn)}
 .badge.err{color:var(--danger);border-color:var(--danger)}
 .badge.info{color:var(--accent);border-color:var(--accent)}
-.pipe-preview{font-size:14px;font-weight:600;margin:2px 0 4px;word-break:break-word}
-.pipe-meta{font-size:12px;color:var(--muted);margin-bottom:8px;word-break:break-word}
-.pipe-ops{display:flex;flex-wrap:wrap;gap:6px}
-.node-list{display:flex;flex-direction:column;gap:7px;margin-top:10px}
-.node-item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border:1px solid var(--border);border-radius:11px;background:var(--bg)}
+.pipe-preview{font-size:14.5px;font-weight:600;margin:4px 0 6px;word-break:break-word}
+.pipe-meta{font-size:12px;color:var(--muted);margin-bottom:10px;word-break:break-word}
+.pipe-ops{display:flex;flex-wrap:wrap;gap:8px}
+.node-list{display:flex;flex-direction:column;gap:9px;margin-top:14px}
+.node-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 13px;border:1px solid var(--border);border-radius:13px;background:var(--bg)}
 .node-main{min-width:0;flex:1}
 .node-title{font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.node-sub{font-size:12px;color:var(--muted)}
-.ev-list{display:flex;flex-direction:column;gap:6px;max-height:290px;overflow-y:auto}
-.ev-row{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;padding:6px 8px;border-radius:9px;background:var(--bg);border:1px solid var(--border)}
+.node-sub{font-size:12px;color:var(--muted);margin-top:2px}
+.ev-list{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto}
+.ev-row{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--border)}
 .ev-ts{font-family:"SF Mono",Menlo,monospace;font-size:11.5px;color:var(--muted);white-space:nowrap;flex:none;margin-top:1px}
 .ev-body{flex:1;min-width:0;word-break:break-word}
-.chips{display:flex;flex-wrap:wrap;gap:7px}
-.chip{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:10px;padding:7px 11px;font-size:13.5px;font-weight:500;cursor:pointer;text-align:left}
+.chips{display:flex;flex-wrap:wrap;gap:9px}
+.chips-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.chips-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+@media(max-width:420px){.chips-grid-3{grid-template-columns:repeat(1,minmax(0,1fr))}}
+.chip{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:9px 13px;font-size:13.5px;font-weight:500;cursor:pointer;text-align:left;line-height:1.35}
 .chip.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
 .chip.unready{opacity:.62}
-.chip small{display:block;font-size:11px;opacity:.8;font-weight:400}
-.sess-list{display:flex;flex-direction:column;gap:8px}
-.sess-item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg)}
+.chip small{display:block;font-size:11px;opacity:.82;font-weight:400;margin-top:3px;line-height:1.3}
+.sess-list{display:flex;flex-direction:column;gap:10px}
+.sess-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:var(--bg)}
 .sess-item.active{border-color:var(--accent);background:var(--accent-soft)}
 .sess-main{min-width:0;flex:1;cursor:pointer}
 .sess-name{font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sess-sub{font-size:12px;color:var(--muted)}
-.sess-ops{display:flex;gap:6px;flex:none}
-.row{display:flex;gap:8px}
-input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:10px;padding:10px 12px;font:inherit;font-size:14.5px}
+.sess-sub{font-size:12px;color:var(--muted);margin-top:2px}
+.sess-ops{display:flex;gap:8px;flex:none}
+.row{display:flex;gap:10px}
+input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:12px;padding:11px 13px;font:inherit;font-size:14.5px}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:9px 16px;border-radius:999px;font-size:13.5px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.24);max-width:90vw;text-align:center}
 .muted{color:var(--muted);font-size:12.5px}
 .link-btn{display:inline-block;text-decoration:none;background:var(--warn);color:#fff;font-weight:700;font-size:13px;padding:6px 12px;border-radius:9px}
@@ -161,6 +165,20 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
         <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 立即重试投递队列</button>
         <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">🗑 清空待投递队列</button>
       </div>
+      <div id="stagedBox" class="banner banner-task" style="margin-bottom:10px" hidden>
+        <div class="banner-row" style="margin-bottom:6px">
+          <strong id="stagedTitle">📎 暂存附件篮</strong>
+          <span class="muted" id="stagedMeta"></span>
+        </div>
+        <div id="stagedList" class="muted" style="margin-bottom:8px;line-height:1.6"></div>
+        <div class="row" style="margin-bottom:8px">
+          <input type="text" id="stagedInput" maxlength="2000" placeholder="输入处理指令（留空则直接分析）…">
+        </div>
+        <div class="pipe-ops">
+          <button type="button" class="btn btn-sm btn-primary" id="flushStagedBtn">▶ 打包发给当前 Agent</button>
+          <button type="button" class="btn btn-sm btn-danger" id="clearStagedBtn">🗑 清空暂存</button>
+        </div>
+      </div>
       <div class="pipe-list" id="pipelineHost"></div>
     </div>
 
@@ -187,26 +205,47 @@ input[type="text"],input[type="password"]{flex:1;min-width:0;border:1px solid va
     </div>
 
     <div class="card" id="localConfigCard">
-      <div id="cloudAgentHint" class="muted" style="margin-bottom:12px" hidden></div>
+      <div id="cloudAgentHint" class="muted" style="margin-bottom:14px" hidden></div>
       <div id="modelSection">
         <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
         <div class="chips" id="modelChips"></div>
       </div>
-      <div id="effortSection" style="margin-top:16px" hidden>
+      <div id="effortSection" class="sec-block" hidden>
         <div class="card-title"><span id="effortCardTitle">推理强度（Effort / Thinking）</span></div>
         <div class="chips" id="effortChips"></div>
       </div>
-      <div id="wsSection" style="margin-top:16px">
-        <div class="card-title"><span>本地工作区</span></div>
+      <div id="wsSection" class="sec-block">
+        <div class="card-title"><span>本地工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>展开全部</button></div>
         <div class="chips" id="wsChips"></div>
       </div>
-      <div class="card-title" style="margin-top:16px"><span>回复显示模式</span></div>
-      <div class="chips" id="viewChips"></div>
+      <div class="sec-block">
+        <div class="card-title"><span>回复显示模式</span></div>
+        <div class="chips-grid-3" id="viewChips"></div>
+      </div>
+    </div>
+
+    <div class="card" id="gwPolicyCard">
+      <div class="card-title">
+        <span>⚙️ 网关策略与防抖控制</span>
+        <span class="muted" id="gwPolicySummary"></span>
+      </div>
+      <div style="margin-top:4px">
+        <div class="card-title"><span>纯图片/文件暂存模式（解决微信不能图文同发）</span></div>
+        <div class="chips-grid-3" id="stagingModeChips"></div>
+      </div>
+      <div class="sec-block">
+        <div class="card-title"><span>消息合并防抖窗口（连发消息/大图上传等待合并）</span></div>
+        <div class="chips-grid-2" id="debounceChips"></div>
+      </div>
+      <div id="stageTtlSection" class="sec-block">
+        <div class="card-title"><span>暂存篮有效期</span></div>
+        <div class="chips-grid-3" id="stageTtlChips"></div>
+      </div>
     </div>
 
     <div class="card">
       <div class="card-title"><span>会话管理</span></div>
-      <div class="row" style="margin-bottom:12px">
+      <div class="row" style="margin-bottom:16px">
         <input type="text" id="newSessInput" maxlength="64" placeholder="新会话名称（可留空自动命名）">
         <button type="button" class="btn btn-primary" id="newSessBtn">+ 新建</button>
       </div>
@@ -231,6 +270,7 @@ const unlockBtn = document.getElementById('unlockBtn');
 const toastEl = document.getElementById('toast');
 let toastTimer = null;
 let showAllModels = false;
+let showAllWs = false;
 let showEvents = true;
 let liveEnabled = true;
 let pollTimer = null;
@@ -352,9 +392,47 @@ function renderPipeline(s) {
 
   // Poll freshness hint
   const pollHint = document.getElementById('pollHint');
-  const busy = (p.inFlight || []).length > 0 || (p.outbox || []).length > 0 || (p.pendingMessages || []).length > 0 || Boolean(s.activeTask);
+  const stagedList = p.stagedMedia || [];
+  const busy = (p.inFlight || []).length > 0 || (p.outbox || []).length > 0 || (p.pendingMessages || []).length > 0 || stagedList.length > 0 || (p.burstCount || 0) > 0 || Boolean(s.activeTask);
   pollHint.textContent = (liveEnabled ? (busy ? '⚡ 3s 实时刷新' : '10s 轮询') : '已暂停刷新') + ' · 更新于 ' + fmtBjTime(p.now || Date.now());
   syncPolling(busy);
+
+  // Staged media basket (Zero-LLM waiting for user instruction)
+  const stagedBox = document.getElementById('stagedBox');
+  const dispatchInput = document.getElementById('dispatchInput');
+  if (stagedList.length > 0) {
+    stagedBox.hidden = false;
+    let imgCnt = 0;
+    let fileCnt = 0;
+    const lines = [];
+    for (let i = 0; i < stagedList.length; i++) {
+      const st = stagedList[i];
+      const atts = st.attachments || [];
+      for (const a of atts) {
+        if (a.kind === 'image') imgCnt++;
+        else fileCnt++;
+      }
+      const desc = atts.map((a) => a.kind === 'image' ? '🖼️ 图片' : ('📄 ' + (a.filename || '文件'))).join('、') || st.preview || '附件';
+      lines.push((i + 1) + '. ' + desc + '（' + fmtBjTime(st.createdAt) + '）');
+    }
+    const maxRem = Math.max(...stagedList.map((x) => x.remainingMs || 0));
+    const parts = [];
+    if (imgCnt > 0) parts.push(imgCnt + ' 张图片');
+    if (fileCnt > 0) parts.push(fileCnt + ' 个文件');
+    document.getElementById('stagedTitle').textContent = '📎 暂存附件篮 · ' + (parts.join('、') || (stagedList.length + ' 条'));
+    document.getElementById('stagedMeta').textContent = '剩余 ' + fmtAge(maxRem) + ' 过期';
+    const listEl = document.getElementById('stagedList');
+    clearEl(listEl);
+    for (const ln of lines) {
+      const div = document.createElement('div');
+      div.textContent = ln;
+      listEl.appendChild(div);
+    }
+    dispatchInput.placeholder = '已暂存 ' + stagedList.length + ' 条附件，输入指令将自动打包一起发给 Agent…';
+  } else {
+    stagedBox.hidden = true;
+    dispatchInput.placeholder = '直接在这里给当前 Agent 发任务…';
+  }
 
   // Outbox global controls
   const outboxOps = document.getElementById('outboxOpsRow');
@@ -649,14 +727,26 @@ function renderState(s) {
     }
   }
 
-  // Workspaces (rendered strictly when harness declares supportsWorkspace)
+  // Workspaces (rendered strictly when harness declares supportsWorkspace; folded to top 4 by default)
   const wsSection = document.getElementById('wsSection');
   const wsChips = document.getElementById('wsChips');
+  const toggleWsBtn = document.getElementById('toggleAllWs');
   clearEl(wsChips);
-  const showWsSec = Boolean(caps.supportsWorkspace && (s.workspaces || []).length > 0);
+  const allWs = s.workspaces || [];
+  const showWsSec = Boolean(caps.supportsWorkspace && allWs.length > 0);
   wsSection.hidden = !showWsSec;
   if (showWsSec) {
-    for (const w of s.workspaces || []) {
+    let visibleWs = allWs;
+    if (!showAllWs && allWs.length > 4) {
+      visibleWs = allWs.slice(0, 4);
+      const activeWs = allWs.find((w) => w.name === s.effectiveWorkspace);
+      if (activeWs && !visibleWs.some((w) => w.name === activeWs.name)) {
+        visibleWs = [...visibleWs.slice(0, 3), activeWs];
+      }
+    }
+    toggleWsBtn.hidden = allWs.length <= 4;
+    toggleWsBtn.textContent = showAllWs ? '收起工作区' : '展开全部 (' + allWs.length + ')';
+    for (const w of visibleWs) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'chip' + (w.name === s.effectiveWorkspace ? ' active' : '');
@@ -691,6 +781,69 @@ function renderState(s) {
     b.addEventListener('click', () => runAction('view', { mode: v.id }));
     viewChips.appendChild(b);
   }
+
+  // Gateway Policy & Debounce Controls (exposing gateway-level behaviors directly in Console)
+  const gw = s.gatewaySettings || { mediaStaging: 'all', debounceMs: 3000, mediaStageTtlMs: 300000 };
+  const stagingChips = document.getElementById('stagingModeChips');
+  clearEl(stagingChips);
+  const stagingOpts = [
+    { id: 'all', label: '图片+文件暂存', sub: '推荐 · 0 Token 等指令合并' },
+    { id: 'images', label: '仅图片暂存', sub: '文件直发 · 图片等指令' },
+    { id: 'off', label: '关闭暂存', sub: '发图后走防抖直接触发' },
+  ];
+  for (const opt of stagingOpts) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (opt.id === gw.mediaStaging ? ' active' : '');
+    b.textContent = opt.label;
+    const sm = document.createElement('small');
+    sm.textContent = opt.sub;
+    b.appendChild(sm);
+    b.addEventListener('click', () => runAction('gateway_settings', { mediaStaging: opt.id }));
+    stagingChips.appendChild(b);
+  }
+
+  const debounceChips = document.getElementById('debounceChips');
+  clearEl(debounceChips);
+  const debounceOpts = [
+    { ms: 0, label: '关闭 (0s)', sub: '立即发车' },
+    { ms: 3000, label: '标准 (3s)', sub: '默认 · 快速合并' },
+    { ms: 5000, label: '从容 (5s)', sub: '大图上传不易错位' },
+    { ms: 10000, label: '慢打字 (10s)', sub: '长文本/高清大图' },
+  ];
+  for (const opt of debounceOpts) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (Number(gw.debounceMs) === opt.ms ? ' active' : '');
+    b.textContent = opt.label;
+    const sm = document.createElement('small');
+    sm.textContent = opt.sub;
+    b.appendChild(sm);
+    b.addEventListener('click', () => runAction('gateway_settings', { debounceMs: opt.ms }));
+    debounceChips.appendChild(b);
+  }
+
+  const stageTtlSection = document.getElementById('stageTtlSection');
+  stageTtlSection.hidden = gw.mediaStaging === 'off';
+  const stageTtlChips = document.getElementById('stageTtlChips');
+  clearEl(stageTtlChips);
+  const ttlOpts = [
+    { ms: 180000, label: '3 分钟' },
+    { ms: 300000, label: '5 分钟（默认）' },
+    { ms: 600000, label: '10 分钟' },
+  ];
+  for (const opt of ttlOpts) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (Number(gw.mediaStageTtlMs) === opt.ms ? ' active' : '');
+    b.textContent = opt.label;
+    b.addEventListener('click', () => runAction('gateway_settings', { mediaStageTtlMs: opt.ms }));
+    stageTtlChips.appendChild(b);
+  }
+
+  const gwSummary = document.getElementById('gwPolicySummary');
+  const stageLabel = gw.mediaStaging === 'all' ? '图/文件暂存' : gw.mediaStaging === 'images' ? '仅图暂存' : '直发不暂存';
+  gwSummary.textContent = stageLabel + ' · 防抖 ' + Math.round((gw.debounceMs || 0) / 1000) + 's';
 
   // Sessions
   const sessList = document.getElementById('sessList');
@@ -810,8 +963,19 @@ document.getElementById('toggleEventsBtn').addEventListener('click', () => {
 });
 document.getElementById('flushOutboxBtn').addEventListener('click', () => runAction('flush_outbox', {}));
 document.getElementById('clearOutboxBtn').addEventListener('click', () => runAction('clear_outbox', {}));
+document.getElementById('flushStagedBtn').addEventListener('click', () => {
+  const input = document.getElementById('stagedInput');
+  const text = (input.value || '').trim();
+  input.value = '';
+  runAction('flush_staged', { text });
+});
+document.getElementById('clearStagedBtn').addEventListener('click', () => runAction('clear_staged', {}));
 document.getElementById('toggleAllModels').addEventListener('click', () => {
   showAllModels = !showAllModels;
+  if (lastState) renderState(lastState);
+});
+document.getElementById('toggleAllWs').addEventListener('click', () => {
+  showAllWs = !showAllWs;
   if (lastState) renderState(lastState);
 });
 document.getElementById('newSessBtn').addEventListener('click', () => {
