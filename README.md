@@ -1,10 +1,8 @@
 # weixin-agent-gateway
 
-Universal **Weixin ClawBot Agent Gateway** on Cloudflare Workers — turning WeChat into a multi-session, multi-runtime Agent entry point with **Strategy-based Webhooks** (`grok` / `agy` / `orca` / `generic`), **Durable Object SQLite Session State Machine**, **Zero-LLM Command Router**, and **Bidirectional MCP**.
+Turn WeChat into a **multi-harness, multi-Mac AI Agent control plane** on Cloudflare Workers — connecting local CLI agents (**Antigravity `agy`**, **OpenAI `codex`**, **`pi`**, **`orca`**) and cloud agents (**Grok**) with **Reverse-WebSocket multi-Mac failover**, a **Mobile Web Console**, **Interactive HTML Reader**, **Zero-LLM Media Staging**, **FTS5 Conversation Search**, and **Bidirectional MCP**.
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE) ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6) ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933) ![WeChat](https://img.shields.io/badge/WeChat-07C160)
-
-> **Upstream Attribution**: Evolved independently from [pjcoding/weixin-grokbot-bridge](https://github.com/pjcoding/weixin-grokbot-bridge) (MIT), which built upon [devinqiu888/weixin-agent-bridge](https://github.com/devinqiu888/weixin-agent-bridge) (MIT). Full upstream MIT notices and third-party attributions are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); this repository's work is licensed under [MITNC-1.0](LICENSE) (MIT + NO CLAUDE License).
 
 ---
 
@@ -13,144 +11,131 @@ Universal **Weixin ClawBot Agent Gateway** on Cloudflare Workers — turning WeC
 ```mermaid
 flowchart LR
     WX["WeChat App<br/>ClawBot"]
+    UI["Mobile Web Console<br/>/console · /r/:token · /a/:token"]
 
     subgraph CF["Cloudflare Workers + Durable Object (WeixinAccount SQLite)"]
         POLL["iLink getupdates<br/>Owner Filter & Dedupe"]
-        CMD["Zero-LLM Command Router<br/>/new /list /use /route /help"]
-        SESS["Session State Machine<br/>SQLite: sessions + session_meta"]
-        BURST["Instant Ack + 3s Burst Debounce<br/>SQLite: grok_burst + grok_outbox"]
-        STRAT["Webhook Strategy Adapter<br/>grok | agy | orca | generic"]
-        MCP["Bidirectional MCP Server<br/>/mcp (reply, image, file, push)"]
+        CMD["Zero-LLM Command Router<br/>/new /list /route /model /effort /ws /clear /console"]
+        STAGE["Burst Debounce & Media Staging Basket<br/>SQLite: grok_burst + staged_media"]
+        SESS["Session & Context Store<br/>SQLite: sessions + context_entries + FTS5"]
+        POOL["Reverse-WS Worker Pool & Failover<br/>in_flight_dispatches + grok_outbox"]
+        MCP["Bidirectional MCP Server<br/>/mcp (reply, image, file, ctx, approval)"]
     end
 
-    GROK["Grok Bot"]
-    AGY["Antigravity (Agy)"]
-    ORCA["Orca"]
-    GEN["Generic Agent"]
+    subgraph MACS["Local Mac Daemons (Zero Tunnel · launchd)"]
+        AGY["Mac A / B · agy CLI"]
+        CODEX["Mac A · codex CLI"]
+        PI["Mac A · pi CLI"]
+        ORCA["Orca CLI"]
+    end
+
+    GROK["Cloud Grok Fallback"]
 
     WX --> POLL
-    POLL -->|"Command (no attachments)"| CMD
+    POLL -->|"Slash / CN Command"| CMD
     CMD <--> SESS
-    CMD -->|"Direct WeChat reply (0 LLM)"| WX
-    POLL -->|"Normal message"| BURST
-    BURST <--> SESS
-    BURST --> STRAT
-    STRAT -->|"X-Grok-Signature"| GROK
-    STRAT -->|"X-Agy-Signature"| AGY
-    STRAT -->|"X-Orca-Signature"| ORCA
-    STRAT -->|"X-Webhook-Signature"| GEN
-    GROK & AGY & ORCA & GEN -->|"MCP Tool Calls"| MCP
+    CMD -->|"0-LLM Reply"| WX
+    POLL -->|"Normal / Media"| STAGE
+    STAGE <--> SESS
+    STAGE --> POOL
+    POOL <-->|"wss:// /ws/agent"| AGY & CODEX & PI & ORCA
+    POOL -->|"Offline / Manual Failover"| GROK
+    AGY & CODEX & PI & ORCA & GROK -->|"MCP Tools"| MCP
     MCP --> WX
+    UI <-->|"HttpOnly Cookie + CSP"| CF
 ```
-
-### Key Capabilities
-
-- **Zero Server, Cloudflare Workers Free Tier**: Powered by SQLite-backed Durable Objects (`WeixinAccount`, `OAuthState`) with no external DB, KV, R2, or Queue required.
-- **Strategy Pattern Webhook Adapters**: Clean `WebhookStrategy` interface + extensible registry supporting `grok`, `agy`, `orca`, and `generic` simultaneously, with 100% backward compatibility for `GROK_WEBHOOK_URL` / `GROK_WEBHOOK_SECRET`.
-- **Durable Object SQLite Multi-Session State Machine**: Persists `active` / `paused` / `archived` sessions and per-session upstream target bindings, attaching `sessionId` and `sessionName` to every outbound event.
-- **Zero-LLM Command Router**: Intercepts `/new`, `/list`, `/use`, `/route`, and `/help` (plus Chinese aliases) directly at the Cloudflare edge before instant-ack, debounce, or webhook dispatch — zero latency, zero LLM tokens.
-- **Instant Ack & 3s Burst Debounce**: Replies immediately with `收到，正在处理。` once per burst, merges rapid follow-up messages into a single webhook with `mergedMessageIds`, and passes through images and binary/zip attachments via MCP.
 
 ---
 
-## Strategy Pattern Webhook Adapters
+## Highlights & Capabilities
 
-| Adapter | Strategy Class | Signature Header | Payload Envelope |
-| --- | --- | --- | --- |
-| `grok` | `GrokWebhookStrategy` | `X-Grok-Signature: t=<ts>,v1=<hmac>` | Backward-compatible flat JSON (+ `sessionId`, `sessionName`) |
-| `agy` | `AgyWebhookStrategy` | `X-Agy-Signature: sha256=<hmac>` (optional secret) | `{ protocol, runtime: "agy", event, session, message }` |
-| `orca` | `OrcaWebhookStrategy` | `X-Orca-Signature: t=<ts>,v1=<hmac>` (optional secret) | `{ protocol, runtime: "orca", event, session, payload }` |
-| `generic` | `GenericWebhookStrategy` | `X-Webhook-Signature: sha256=<hmac>` (optional secret) | `{ source: "weixin", event, session, message }` |
+### 1. Multi-Harness Local & Cloud Runtime Pool (IoC Adapter Registry)
+- **Zero-Tunnel Multi-Mac Failover**: Intermittently online Macs connect outbound via Reverse WebSocket (`wss://<worker>/ws/agent`) — no public ports, Cloudflare Tunnel, or Tailscale Funnel needed.
+- **Pluggable CLI Harnesses**: Native adapters for **`agy`** (Antigravity CLI), **`codex`** (OpenAI Codex CLI), **`pi`** (Pi Coding Agent), and **`orca`**, plus automatic cloud fallback to **`grok`**.
+- **Sleep & DarkWake Resilience**: 15s heartbeats, macOS `IOPMrootDomain` DarkWake detection, zombie half-open socket recovery, and instant failover to backup Mac or cloud Grok if a lid closes mid-turn.
+- **Native Session Resume + Cross-Device Memory**: Preserves per-harness conversation/thread IDs (`--conversation`, `codex exec resume`, `pi --session-id`) and automatically injects a compact cross-device context snapshot when switching Macs or handing off from Grok.
 
-Custom adapters can be registered at runtime via `registerWebhookStrategy(strategy)` in `src/webhook-adapter.ts`.
+### 2. Mobile Web Console (`/console`)
+A zero-dependency, strict-CSP mobile control plane with **sticky 1st-level (`监控` / `节点` / `策略` / `会话`) + 2nd-level navigation**:
+- **Live Pipeline & Operator Interventions**: Monitor in-flight local tasks, real-time execution steps, retry queues, and live 30-event timelines; intervene in one tap (`⚡ 立即转 Grok`, `🔁 换另一台 Mac`, `🛑 强制中止`, `🔌 踢下线`).
+- **Capability-Driven Harness Controls**: Dynamically renders Model selection, Reasoning Effort / Thinking level (`codex` / `pi`), and foldable Local Workspaces based on each harness's declared capabilities.
+- **Gateway Policy Controls**: Live-toggle pure-media staging (`all` / `images` / `off`), message debounce window (`0s` / `3s` / `5s` / `10s`), staging TTL (`3m` / `5m` / `10m`), and reply display mode (`auto` / `reader` / `text`).
+- **Conversation Detail Bottom Sheet & FTS5 Global Search**: Search across all active and archived sessions in Chinese/English with role/scope filters, `<mark>` keyword highlighting, exact 1-based turn numbers (`第 N 轮`), and a bottom-sheet drawer that jumps straight to the matched turn with Markdown export and direct links to `/r/<token>` reader pages.
+
+### 3. Universal Multimodal Pipeline (Images & Files)
+- **Zero-LLM Media Staging Basket**: Solves WeChat's inability to send images and text together — pure photos/files hold safely in `staged_media` (0 tokens wasted) and merge automatically with your follow-up instruction text into **one** multimodal turn, or trigger directly from `/console`.
+- **Native Multimodal Input for Every Harness**: The local daemon pre-downloads decrypted attachments to a private `0700` inbox and passes them natively (`codex -i --add-dir`, `pi @file`, `agy` local path).
+- **Sandboxed Outbound Media Directives**: Any harness can save an edited image, chart, or file and emit `[[SEND_IMAGE: /abs/path]]` or `[[SEND_FILE: /abs/path]]`; the daemon validates resolved `realpath` containment (blocking `~/.ssh`, `.env`, credentials, etc.) and delivers natively to WeChat.
+
+### 4. Interactive HTML Reader (`/r/:token`) & Diff Approval Cards (`/a/:token`)
+- **Unified Interactive Reader**: Replies over 200 chars (or containing tables/code blocks) deliver a crisp mobile conclusion summary plus an interactive HTML page featuring sortable CSV tables, one-tap code copy, A-/A+ font sizing, dark/light mode, sticky collapsible TOC, and quick callbacks (`save_inote`, `export_excel`, `followup`).
+- **Colored Git Diff Approval Cards**: Agents can request owner sign-off via `wechat_request_approval` before irreversible actions (`git push`, deletes, deploys); tapping **Approve** on mobile automatically resumes the local agent.
 
 ---
 
 ## Zero-LLM Command Reference
 
-Pure text commands (without attachments) are executed directly in the Durable Object and replied via WeChat without triggering an instant ack or upstream webhook:
+Pure text commands (without attachments) execute directly in the Durable Object at the edge with zero LLM tokens. Numbered commands also support omitting the leading `/` (e.g. `route 2`, `use 1`, `model 3`, `effort 2`, `ws 2`):
 
-| Command | Chinese Aliases | Behavior |
+| Command | Aliases | Behavior |
 | --- | --- | --- |
-| `/new [name]` | `新对话`, `新会话`, `开启新对话` | Archives the active session and creates + activates a new session |
-| `/list` | `会话列表`, `查看会话` | Lists active and recent sessions with status, bound target, and message count |
-| `/use <name-or-id>` | `/switch <target>`, `切换 <target>` | Switches active session by exact ID, case-insensitive name, or unique prefix |
-| `/route [target]` | `/adapter [target]`, `路由 [target]` | Shows configured targets & online local nodes, or binds current session to `grok` / `agy` / `orca` / `<workerId>` / `default` |
-| `/nodes` | `/workers`, `/status`, `节点`, `在线状态` | Lists online local Mac nodes (priority & heartbeat freshness) and offline fallback policy |
-| `/help` | `/commands`, `帮助` | Prints gateway command help in plain text |
+| `/console [revoke]` | `/panel`, `/ui`, `控制台`, `面板` | Mints a 30-day HttpOnly cookie entry link to the mobile Web Console (or revokes old links) |
+| `/new [name]` | `新对话`, `新会话` | Archives the active session, clears staged media, and opens a new session inheriting route/model/effort/workspace |
+| `/list` | `会话列表`, `查看会话` | Lists numbered active and recent sessions with bound route and message count |
+| `/use <index\|name>` | `/switch`, `切换`, `use 2` | Switches active session by index, exact ID, name, or unique prefix |
+| `/rename [idx] <name>` | `改名`, `重命名` | Renames the active (or indexed) session; new sessions also auto-name after the first topic turn |
+| `/nodes` | `/workers`, `/status`, `节点` | Shows online Macs, priority, readiness, and offline fallback strategy |
+| `/route [idx\|target]` | `/adapter`, `路由`, `route 1` | Switches between cloud `grok`, runtime pools (`agy`/`codex`/`pi`), or a specific Mac node |
+| `/model [idx\|all]` | `模型`, `model 1` | Lists curated Top 8 or all models reported by the active harness and switches model |
+| `/effort [idx\|level]` | `/thinking`, `推理`, `effort 2` | Switches reasoning effort / thinking level (`codex` / `pi`) |
+| `/ws [idx\|name]` | `/workspace`, `工作区`, `ws 2` | Switches the whitelisted local workspace directory on Mac |
+| `/view [1\|2\|3]` | `视图`, `显示模式` | Switches reply presentation (`auto` / `reader` / `text`) |
+| `/clear` | `/清空`, `清空暂存` | Clears the staged media attachment basket |
+| `/ps` | `/progress`, `进度` | Shows current live local execution step and elapsed time without interrupting |
+| `/stop` | `/cancel`, `停止`, `取消` | Immediately aborts the running local task |
+| `/help` | `/commands`, `帮助` | Displays the command reference and current session status |
 
 ---
 
-## Context MCP Tools & FTS5 Search
+## Bidirectional MCP Tools
 
-All 8 original `wechat_*` MCP tools remain 100% intact, alongside 4 standard Context MCP tools backed by DO SQLite (`context_entries` + FTS5 `context_fts` with CJK-friendly substring fallback):
+In addition to all 8 core `wechat_*` tools (`wechat_receive`, `wechat_reply`, `wechat_reply_image`, `wechat_reply_file`, `wechat_get_attachment`, `wechat_push`, `wechat_status`, `wechat_disconnect`), the gateway exposes:
 
-| MCP Tool | Arguments | Purpose |
-| --- | --- | --- |
-| `ctx_get` | `{ session_id?, limit? }` | Read active (or specified) session metadata, rolling `summary`, and recent non-compacted entries (default 20) |
-| `ctx_append` | `{ role, content, session_id?, message_id? }` | Append an entry to a session and index it in FTS5 (deduplicates on `session_id + role + message_id`) |
-| `ctx_search` | `{ query, session_id?, limit? }` | Full-text search across all sessions (including archived & compacted entries), supporting Chinese (1–2 char & 3+ char) and English queries |
-| `ctx_compact` | `{ summary, session_id?, keep_recent? }` | Persist a rolling summary on the session and mark entries older than `keep_recent` (default 12) as compacted while keeping them searchable |
-
-Inbound owner messages and outbound `wechat_reply` / `wechat_push` text replies are automatically captured into the active session's `context_entries` and indexed in FTS5.
+| MCP Tool | Purpose |
+| --- | --- |
+| `ctx_get` / `ctx_append` | Read or append session entries in DO SQLite (deduplicated on `session_id + role + message_id`) |
+| `ctx_search` | Full-text FTS5 + CJK substring search across all active, paused, and archived sessions |
+| `ctx_compact` / `ctx_rename` | Persist rolling conversation summaries and update session titles |
+| `wechat_request_approval` / `wechat_check_approval` | Send a colored diff approval card to WeChat and wait for / read the owner's decision |
 
 ---
 
-## Configuration Guide
+## Quick Start & Configuration
 
-### 1. Backward-Compatible Grok Bot Mode (Default)
+### 1. Cloudflare Worker Secrets
 ```bash
-wrangler secret put BRIDGE_TOKEN
-wrangler secret put GROK_WEBHOOK_URL
-wrangler secret put GROK_WEBHOOK_SECRET
+wrangler secret put BRIDGE_TOKEN         # Owner admin & daemon bearer secret (>=32 chars)
+wrangler secret put AGENT_TOKEN          # Optional scoped agent bearer secret (no disconnect)
+wrangler secret put GROK_WEBHOOK_URL     # Optional cloud Grok fallback webhook URL
+wrangler secret put GROK_WEBHOOK_SECRET  # Signing secret for Grok webhook
 ```
 
-### 2. Single-Target Adapter Override
+Optional multi-target HTTP webhooks (`WEBHOOK_TARGETS_JSON`) and single-target overrides (`WEBHOOK_ADAPTER` / `WEBHOOK_URL` / `WEBHOOK_SECRET`) are supported via the Strategy registry in [src/webhook-adapter.ts](src/webhook-adapter.ts).
+
+### 2. Optional Plain Variables (`wrangler.jsonc`)
+- `APP_ORIGIN`: Public HTTPS origin of your Worker (e.g. `https://your-worker.workers.dev`).
+- `GROK_DEBOUNCE_MS` / `GROK_MAX_DEBOUNCE_MS`: Default text burst debounce (`3000` / `10000` ms; also editable live in `/console`).
+- `WS_OFFLINE_FALLBACK`: `auto` (default, falls back to `grok`), `<targetName>`, or `queue`.
+- `INSTANT_ACK_MODE`: `typing` (default, silent native WeChat typing indicator) or `text`.
+
+### 3. Local Mac Daemons (`agy` / `codex` / `pi`)
+Zero external dependencies (Node.js >= 22) with built-in macOS `launchd` installers:
 ```bash
-wrangler secret put WEBHOOK_ADAPTER   # grok | agy | orca | generic
-wrangler secret put WEBHOOK_URL       # https://your-agent-bridge.example.com/webhook
-wrangler secret put WEBHOOK_SECRET    # optional for agy/orca/generic
+./clients/local-daemon/install-launchd.sh        # agy daemon
+./clients/local-daemon/install-launchd.sh codex  # codex daemon
+./clients/local-daemon/install-launchd.sh pi     # pi daemon
 ```
-
-### 3. Simultaneous Multi-Runtime Routing (`WEBHOOK_TARGETS_JSON`)
-Configure multiple upstream runtimes at once and switch per session with `/route <target>`:
-
-```json
-[
-  {
-    "name": "grok",
-    "adapter": "grok",
-    "url": "https://your-grok-webhook.example.com/hook",
-    "secret": "your-grok-signing-secret",
-    "default": true
-  },
-  {
-    "name": "agy",
-    "adapter": "agy",
-    "url": "https://your-agy-bridge.example.com/webhook",
-    "secret": "your-agy-signing-secret"
-  },
-  {
-    "name": "orca",
-    "adapter": "orca",
-    "url": "https://your-orca-bridge.example.com/webhook",
-    "secret": "your-orca-signing-secret"
-  }
-]
-```
-
-### Optional Plain Variables
-- `APP_ORIGIN`: Your deployed Worker HTTPS origin (e.g. `https://your-worker.your-subdomain.workers.dev`, no trailing slash or `/mcp`).
-- `GROK_DEBOUNCE_MS`: Quiet window in ms before flushing a burst (default `3000`).
-- `GROK_MAX_DEBOUNCE_MS`: Maximum burst window cap in ms (default `10000`).
-- `WS_OFFLINE_FALLBACK`: Behavior when all reverse-WebSocket local nodes (`agy` / `orca`) are offline: `auto` (default, falls back to `grok` / default HTTP webhook), `<targetName>`, or `queue` / `none` (holds in outbox and flushes immediately when a Mac reconnects).
-
-### 4. Reverse WebSocket Local Mac Nodes (`agy` / `orca`, Zero Tunnel)
-Connect one or more intermittently online Macs directly to `wss://<your-worker>/ws/agent` (owner `Authorization: Bearer <BRIDGE_TOKEN>`):
-- Sub-second liveness detection via 25s heartbeats + sleep/wake recovery.
-- Priority-based multi-Mac routing & automatic failover if the primary Mac sleeps or fails to ack.
-- Zero public ports, zero Tailscale Funnel / Cloudflare Tunnel required.
-- Ready-to-run zero-dependency daemon & macOS `launchd` installer in [clients/local-daemon/README.md](clients/local-daemon/README.md).
+See [clients/local-daemon/README.md](clients/local-daemon/README.md), [DEPLOY_GROKBOT.md](DEPLOY_GROKBOT.md), and [docs/SECURITY.md](docs/SECURITY.md) for detailed setup and security architecture.
 
 ---
 
@@ -161,10 +146,12 @@ npm install
 npm run typecheck   # tsc --noEmit
 npm test            # node --import tsx --test test/*.test.ts
 npm run check       # typecheck + full test suite
+npm run build       # wrangler deploy --dry-run
 ```
 
-See [DEPLOY_GROKBOT.md](DEPLOY_GROKBOT.md) and [docs/SECURITY.md](docs/SECURITY.md) for deployment steps and security design details.
+---
 
-## License
+## Appendix: License & Upstream Attributions
 
-[MITNC-1.0](LICENSE) (MIT + NO CLAUDE License, Source-Available) — see [LICENSE](LICENSE). Upstream MIT-licensed components and notices are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **License**: This repository is licensed under [MITNC-1.0](LICENSE) (MIT + NO CLAUDE License, Source-Available) — see [LICENSE](LICENSE).
+- **Upstream Attributions**: Evolved independently from [pjcoding/weixin-grokbot-bridge](https://github.com/pjcoding/weixin-grokbot-bridge) (MIT), which built upon [devinqiu888/weixin-agent-bridge](https://github.com/devinqiu888/weixin-agent-bridge) (MIT). Full upstream MIT notices and third-party attributions are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
