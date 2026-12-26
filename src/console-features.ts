@@ -90,13 +90,12 @@ export type ConsoleUploadRecord = {
   expires_at: number;
 };
 
-export function renderPwaManifest(startUrl = '/console'): Response {
-  const safeStart = startUrl.startsWith('/console') ? startUrl : '/console';
+export function renderPwaManifest(): Response {
   const manifest = {
     name: 'Weixin Agent 控制台',
     short_name: 'Agent控制台',
     description: 'Weixin Agent Gateway 个人移动控制台 — 多 Mac 路由、实时直播、提示词增强与定时任务',
-    start_url: safeStart,
+    start_url: '/console',
     scope: '/',
     display: 'standalone',
     background_color: '#f4f6f9',
@@ -145,6 +144,57 @@ export function renderConsoleAppIconSvg(): Response {
     },
   });
 }
+
+export const FAMILY_SAFE_MACROS: ReadonlyArray<ConsoleMacroRecord> = [
+  {
+    id: 'family-macro-travel',
+    name: '周末亲子/旅行攻略',
+    icon: '🗺️',
+    prompt: '请帮我规划一份「{{目的地或天数}}」的轻松旅行/亲子出游攻略：按时间段安排行程、推荐特色美食、交通与避坑提示，用清晰表格汇总。',
+    target: '',
+    model: '',
+    workspace: '',
+    use_count: 0,
+    created_at: 0,
+    updated_at: 0,
+  },
+  {
+    id: 'family-macro-study',
+    name: '清晰讲题 / 知识点拆解',
+    icon: '📚',
+    prompt: '请用通俗易懂、循序渐进的方式讲解「{{题目或知识点}}」：先给核心思路，再分步推导，最后举一个类似例题帮助举一反三。',
+    target: '',
+    model: '',
+    workspace: '',
+    use_count: 0,
+    created_at: 0,
+    updated_at: 0,
+  },
+  {
+    id: 'family-macro-recipe',
+    name: '家常菜谱与营养搭配',
+    icon: '🍳',
+    prompt: '请根据「{{食材或人数}}」设计一份省时好吃的家常菜谱：给出食材清单、火候步骤、调味要点与营养搭配建议。',
+    target: '',
+    model: '',
+    workspace: '',
+    use_count: 0,
+    created_at: 0,
+    updated_at: 0,
+  },
+  {
+    id: 'family-macro-writing',
+    name: '文案润色与改写',
+    icon: '✍️',
+    prompt: '请帮我把下面这段文字润色成自然得体、重点清晰的版本（同时给 2 种风格参考）：\n{{原文内容}}',
+    target: '',
+    model: '',
+    workspace: '',
+    use_count: 0,
+    created_at: 0,
+    updated_at: 0,
+  },
+];
 
 export const DEFAULT_MACROS: ReadonlyArray<Omit<ConsoleMacroRecord, 'use_count' | 'created_at' | 'updated_at'>> = [
   {

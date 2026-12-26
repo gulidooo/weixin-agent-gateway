@@ -163,6 +163,67 @@ export const FAMILY_VISA_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days family 
 export const OWNER_HANDOFF_TICKET_TTL_MS = 5 * 60 * 1000; // 5 min one-time Safari handoff
 export const FAMILY_ACTIVATE_TICKET_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days one-time family invite link
 
+/** Creates a role-scoped Visa rule card without minting any bearer activation URL (used by Pattern A Device Pairing). */
+export function createVisaRecord(
+  sql: SqlStorage,
+  params: {
+    label: string;
+    role: VisaRole;
+    guardrails?: Partial<VisaGuardrails>;
+    ttlDays?: number;
+    now?: number;
+  },
+): VisaSummary {
+  const now = params.now ?? Date.now();
+  const role = params.role;
+  const label =
+    params.label.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 48) ||
+    (role === 'family' ? '家人签证' : role === 'owner_master' ? '主人高权限设备' : '主人自用设备');
+  const id = 'visa-' + crypto.randomUUID().replace(/-/g, '').slice(0, 14);
+  const tenantId = role === 'family' ? id : 'owner';
+  const guardrails = sanitizeGuardrails(role, params.guardrails);
+  const ttlMs =
+    typeof params.ttlDays === 'number' && Number.isFinite(params.ttlDays) && params.ttlDays > 0
+      ? Math.min(365, Math.max(1, Math.round(params.ttlDays))) * 86_400_000
+      : role === 'family'
+        ? FAMILY_VISA_TTL_MS
+        : OWNER_COOKIE_TTL_MS;
+  const expiresAt = now + ttlMs;
+
+  sql.exec(
+    "INSERT INTO console_visas (id,label,role,tenant_id,guardrails_json,status,created_at,expires_at,last_used_at) VALUES(?,?,?,?,?,'active',?,?,NULL)",
+    id,
+    label,
+    role,
+    tenantId,
+    JSON.stringify(guardrails),
+    now,
+    expiresAt,
+  );
+  const row = sql.exec<ConsoleVisaRow>('SELECT * FROM console_visas WHERE id=?', id).toArray()[0]!;
+  return toVisaSummary(row);
+}
+
+export function findActiveVisaByIdOrLabel(
+  sql: SqlStorage,
+  query: string,
+  expectedRole?: VisaRole,
+  now = Date.now(),
+): VisaSummary | null {
+  const clean = query.trim();
+  if (!clean) return null;
+  const rows = sql
+    .exec<ConsoleVisaRow>("SELECT * FROM console_visas WHERE status='active' AND expires_at>? ORDER BY created_at DESC LIMIT 40", now)
+    .toArray();
+  const filtered = expectedRole ? rows.filter((r) => normalizeRole(r.role) === expectedRole) : rows;
+  const exactId = filtered.find((r) => r.id === clean);
+  if (exactId) return toVisaSummary(exactId);
+  const lower = clean.toLowerCase();
+  const exactLabel = filtered.find((r) => r.label.trim().toLowerCase() === lower);
+  if (exactLabel) return toVisaSummary(exactLabel);
+  return null;
+}
+
 export async function createVisaAndTicket(
   sql: SqlStorage,
   params: {
@@ -380,6 +441,25 @@ export function revokeVisa(sql: SqlStorage, visaId: string): boolean {
   if (!clean) return false;
   sql.exec('DELETE FROM visa_tokens WHERE visa_id=?', clean);
   const rows = sql.exec<{ id: string }>("UPDATE console_visas SET status='revoked' WHERE id=? RETURNING id", clean).toArray();
+  return rows.length > 0;
+}
+
+export function revokeFamilyVisas(sql: SqlStorage): number {
+  const famIds = sql
+    .exec<{ id: string }>("SELECT id FROM console_visas WHERE role='family' AND status<>'revoked'")
+    .toArray()
+    .map((r) => r.id);
+  for (const id of famIds) {
+    sql.exec('DELETE FROM visa_tokens WHERE visa_id=?', id);
+  }
+  sql.exec("UPDATE console_visas SET status='revoked' WHERE role='family'");
+  return famIds.length;
+}
+
+export async function revokeVisaCookieToken(sql: SqlStorage, rawToken: string): Promise<boolean> {
+  if (!rawToken || !rawToken.startsWith('vs_')) return false;
+  const hash = await sha256(rawToken);
+  const rows = sql.exec<{ token_hash: string }>('DELETE FROM visa_tokens WHERE token_hash=? RETURNING token_hash', hash).toArray();
   return rows.length > 0;
 }
 

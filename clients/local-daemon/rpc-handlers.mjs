@@ -6,9 +6,31 @@
 // - ws_read: read text/markdown/code preview or image base64 inside an allowlisted workspace
 // - ws_send_wechat: read file/image bytes inside an allowlisted workspace for zero-LLM push to WeChat
 
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { downloadInboundAttachments, redactSecrets, resolveWorkspaceDir, spawnCommand } from './executors.mjs';
+
+function ensureFamilySandboxDir() {
+  const dir = path.join(os.homedir(), '.weixin-agent-gateway', 'family-sandbox');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+function promptContainsBlockedPath(text, blockedPaths) {
+  const norm = String(text || '').replace(/\\/g, '/').toLowerCase();
+  const segments = norm.split(/[\/\s"'`「」【】()（）,，;；:：]+/).filter(Boolean);
+  for (const rawRule of blockedPaths || []) {
+    const rule = String(rawRule || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (!rule) continue;
+    if (rule.includes('/')) {
+      if (norm.includes(rule)) return rule;
+    } else if (segments.includes(rule) || norm.includes(`/${rule}/`) || norm.endsWith(`/${rule}`)) {
+      return rule;
+    }
+  }
+  return '';
+}
 
 const BLOCKED_SEGMENTS = new Set([
   '.git',
@@ -114,7 +136,17 @@ export async function handleDaemonRpc(frame, ctx) {
     case 'prompt_enhance': {
       const metaPrompt = String(params.metaPrompt || '').trim();
       if (!metaPrompt) throw new Error('metaPrompt is required');
-      const ws = resolveWorkspaceDir(String(params.workspace || ''), workspaces, config.workdir);
+      const sandboxedTenant = params.sandboxedTenant === true;
+      const blockedPaths = Array.isArray(params.blockedPaths)
+        ? params.blockedPaths.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+        : [];
+      if (sandboxedTenant && blockedPaths.length > 0) {
+        const hit = promptContainsBlockedPath(metaPrompt, blockedPaths);
+        if (hit) throw new Error(`安全围栏已拦截对受保护路径「${hit}」的请求`);
+      }
+      const ws = sandboxedTenant
+        ? { name: 'family-sandbox', path: ensureFamilySandboxDir() }
+        : resolveWorkspaceDir(String(params.workspace || ''), workspaces, config.workdir);
       const startedAt = Date.now();
       const ephemeralEvent = {
         messageId: `rpc-pe-${Date.now()}`,
@@ -137,6 +169,7 @@ export async function handleDaemonRpc(frame, ctx) {
           cwd: ws.path,
           workspaceName: ws.name,
           localAttachments: [],
+          sandboxedTenant,
         },
       );
       if (!outcome.ok || !outcome.replyText) {
@@ -157,7 +190,9 @@ export async function handleDaemonRpc(frame, ctx) {
       const blockedPaths = Array.isArray(params.blockedPaths)
         ? params.blockedPaths.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
         : ['inote/personal', 'personal', '.env', '.ssh'];
-      const ws = resolveWorkspaceDir(String(params.workspace || ''), workspaces, config.workdir);
+      // HARD OS-LEVEL ISOLATION: Family turns NEVER enter Owner's workspace or iNote!
+      // Always execute inside dedicated empty ~/.weixin-agent-gateway/family-sandbox with read-only / no-tools CLI flags.
+      const sandboxDir = ensureFamilySandboxDir();
       const startedAt = Date.now();
       const rawAtts = Array.isArray(params.attachments) ? params.attachments : [];
       const eventForDl = {
@@ -189,7 +224,7 @@ export async function handleDaemonRpc(frame, ctx) {
         _rawPrompt: rawPrompt,
         model: typeof params.model === 'string' && params.model.trim() ? params.model.trim() : '',
         effort: typeof params.effort === 'string' && params.effort.trim() ? params.effort.trim() : '',
-        workspace: ws.name,
+        workspace: 'family-sandbox',
         hasAttachment: localAttachments.length > 0,
         attachments: rawAtts,
       };
@@ -199,24 +234,25 @@ export async function handleDaemonRpc(frame, ctx) {
         { ...config, execTimeoutMs: Math.min(config.execTimeoutMs || 180_000, 150_000) },
         undefined,
         {
-          cwd: ws.path,
-          workspaceName: ws.name,
+          cwd: sandboxDir,
+          workspaceName: 'family-sandbox',
           localAttachments,
           inboxDir,
+          sandboxedTenant: true,
         },
       );
       if (!outcome.ok || !outcome.replyText) {
         throw new Error(outcome.error || '节点执行未返回有效回复');
       }
-      // Redact any accidental mention of bridgeToken and echo blocked guardrail list metadata
       return {
         text: redactSecrets(outcome.replyText, [config.bridgeToken]),
         model: outcome.modelUsed || '',
         effort: outcome.effortUsed || '',
-        workspace: ws.name,
+        workspace: 'family-sandbox',
         workerLabel: config.workerLabel,
         runtime: config.runtime,
         blockedPathsCount: blockedPaths.length,
+        sandboxed: true,
         latencyMs: Date.now() - startedAt,
       };
     }

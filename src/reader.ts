@@ -9,6 +9,8 @@ export interface ReaderDocMeta {
   workerLabel?: string;
   model?: string;
   workspace?: string;
+  readOnly?: boolean;
+  tenantId?: string;
 }
 
 export interface ReaderTimelineItem {
@@ -101,6 +103,7 @@ export function renderReaderHtmlPage(doc: ReaderDocRecord): Response {
   const timelineItems = (doc.timeline ?? []).filter((t) => t.role === 'user' || t.role === 'assistant');
   const hasTimeline = timelineItems.length > 0;
   const timelineHtml = hasTimeline ? renderTimelineHtml(timelineItems) : '';
+  const isReadOnly = Boolean(doc.meta.readOnly || (doc.meta.tenantId && doc.meta.tenantId !== 'owner'));
 
   // Safely embed raw Markdown in a non-executable JSON script tag for one-click "复制全文".
   const safeRawJson = JSON.stringify(doc.markdown).replace(/</g, '\\u003c');
@@ -224,7 +227,10 @@ footer{margin-top:18px;text-align:center;font-size:12px;color:var(--muted)}
     </header>
     <details class="toc" id="tocBox" hidden><summary>目录导航</summary><ul id="tocList"></ul></details>
     <div class="content" id="docContent">${bodyHtml}</div>
-    <section class="quick-panel" aria-label="快捷后续动作">
+    ${
+      isReadOnly
+        ? ''
+        : `<section class="quick-panel" aria-label="快捷后续动作">
       <div class="quick-title">快捷回调动作（后台派发执行，结果自动发回微信）</div>
       <div class="quick-btns">
         <button type="button" class="qbtn" id="actInote">沉淀到 iNote</button>
@@ -235,7 +241,8 @@ footer{margin-top:18px;text-align:center;font-size:12px;color:var(--muted)}
         <button type="button" class="qbtn qbtn-primary" id="actFollowup">发送</button>
       </div>
       <div class="quick-msg" id="quickMsg" role="status" aria-live="polite"></div>
-    </section>
+    </section>`
+    }
   </article>
   ${hasTimeline ? `<div id="viewTimeline" hidden>${timelineHtml}</div>` : ''}
   <footer>有效期至 ${escapeHtml(formatBeijingTime(doc.expiresAt))}（北京时间）· 256-bit 随机令牌保护</footer>

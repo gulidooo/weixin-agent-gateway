@@ -33,7 +33,9 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    const res=await env.ACCOUNTS.getByName('self-hosted-owner').triggerReaderAction(readerActionMatch[1]!,body.action??'',body.prompt);
    return Response.json(res,{headers:{'Cache-Control':'no-store'}});
   }catch(err){
-   return Response.json({error:err instanceof Error?err.message:'派发失败'},{status:400,headers:{'Cache-Control':'no-store'}});
+   const msg=err instanceof Error?err.message:'派发失败';
+   const status=msg.startsWith('FORBIDDEN:')?403:400;
+   return Response.json({error:msg.replace(/^FORBIDDEN:\s*/,'')},{status,headers:{'Cache-Control':'no-store'}});
   }
  }
  const approvalMatch=/^\/a\/([A-Za-z0-9_-]{32,64})$/.exec(url.pathname);
@@ -53,10 +55,9 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    return Response.json({error:err instanceof Error?err.message:'审批操作失败'},{status:400,headers:{'Cache-Control':'no-store'}});
   }
  }
- // PWA manifest & vector icon for iOS/Android "Add to Home Screen" standalone app
+ // PWA manifest & vector icon for iOS/Android "Add to Home Screen" standalone app (always clean bare /console, zero secrets)
  if(url.pathname==='/manifest.webmanifest' && request.method==='GET'){
-  const k=url.searchParams.get('k')?.trim()||'';
-  return renderPwaManifest(k?`/console?k=${encodeURIComponent(k)}`:'/console');
+  return renderPwaManifest();
  }
  if(url.pathname==='/console-icon.svg' && request.method==='GET'){
   return renderConsoleAppIconSvg();
@@ -64,30 +65,14 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  // Mobile Web Console routes (/console + /api/console/*)
  if(url.pathname==='/console' && request.method==='GET'){
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
-  const activateTicket=url.searchParams.get('activate')?.trim()||'';
-  if(activateTicket){
-   const redeemed=await account.redeemVisaTicket(activateTicket);
-   if(redeemed.ok){
-    return renderConsolePage({
-     authenticated:true,
-     setCookieHeader:buildConsoleCookie(redeemed.sessionToken,redeemed.ttlSeconds),
-     stripKeyQuery:true,
-     activationNotice:`签证「${redeemed.visa.label}」已激活并写入本机安全 Cookie，当前激活链接已自动焚毁。可放心将 /console 加入书签或添加到主屏幕！`,
-    });
-   }
-   return renderConsolePage({authenticated:false,stripKeyQuery:true,activationError:redeemed.error});
-  }
   const queryKey=url.searchParams.get('k')?.trim()||'';
-  const bookmarkMode=url.searchParams.get('bookmark')==='1';
   if(queryKey){
    const meta=await account.getConsoleKeyMeta(queryKey);
-   if(meta.valid){
+   if(meta.valid && meta.kind==='session'){
     return renderConsolePage({
      authenticated:true,
      setCookieHeader:buildConsoleCookie(queryKey,meta.ttlSeconds),
-     stripKeyQuery:!bookmarkMode,
-     bookmarkSetup:bookmarkMode,
-     manifestQueryKey:bookmarkMode?queryKey:undefined,
+     stripKeyQuery:true,
     });
    }
   }
@@ -98,17 +83,55 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    ...(authCtx?.authenticated&&cookieKey?{setCookieHeader:buildConsoleCookie(cookieKey,authCtx.ttlSeconds)}:{}),
   });
  }
+ if(url.pathname==='/api/console/pair/start' && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  try{
+   const body=await request.json().catch(()=>({})) as {deviceLabel?:string};
+   const clientKey=request.headers.get('CF-Connecting-IP')||request.headers.get('X-Forwarded-For')||'anon';
+   const res=await account.startConsolePairing({
+    deviceLabel:body.deviceLabel,
+    userAgent:request.headers.get('User-Agent')||'',
+    clientKey,
+   });
+   return Response.json(res,{headers:{'Cache-Control':'no-store'}});
+  }catch(err){
+   const msg=err instanceof Error?err.message:'发起配对失败';
+   if(msg.startsWith('RATE_LIMIT:')){
+    const parts=msg.split(':');
+    return Response.json({error:parts.slice(2).join(':')||'请求过于频繁'},{status:429,headers:{'Cache-Control':'no-store','Retry-After':parts[1]||'60'}});
+   }
+   return Response.json({error:msg},{status:400,headers:{'Cache-Control':'no-store'}});
+  }
+ }
+ if(url.pathname==='/api/console/pair/poll' && request.method==='POST'){
+  const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  try{
+   const body=await request.json() as {code?:string;pollSecret?:string};
+   const res=await account.pollConsolePairing(body);
+   if(res.status==='claimed'){
+    return Response.json(
+     {ok:true,status:'claimed',role:res.role,label:res.label},
+     {headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(res.sessionToken,res.ttlSeconds)}},
+    );
+   }
+   return Response.json(res,{headers:{'Cache-Control':'no-store'}});
+  }catch(err){
+   return Response.json({error:err instanceof Error?err.message:'轮询配对失败'},{status:400,headers:{'Cache-Control':'no-store'}});
+  }
+ }
  if(url.pathname==='/api/console/passkey/auth-options' && request.method==='POST'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
-  return Response.json(await account.passkeyAuthOptions(),{headers:{'Cache-Control':'no-store'}});
+  return Response.json(await account.passkeyAuthOptions(url.origin),{headers:{'Cache-Control':'no-store'}});
  }
  if(url.pathname==='/api/console/passkey/auth-verify' && request.method==='POST'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
   try{
    const body=await request.json() as Record<string,string>;
-   const res=await account.passkeyAuthVerify(body);
+   const res=await account.passkeyAuthVerify(body,url.origin);
    return Response.json({ok:true,role:res.role,label:res.label},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(res.sessionToken,res.ttlSeconds)}});
   }catch(err){
    return Response.json({error:err instanceof Error?err.message:'Passkey 登录失败'},{status:401,headers:{'Cache-Control':'no-store'}});
@@ -117,24 +140,24 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  if(url.pathname==='/api/console/unlock' && request.method==='POST'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
   const account=env.ACCOUNTS.getByName('self-hosted-owner');
+  const clientKey=request.headers.get('CF-Connecting-IP')||request.headers.get('X-Forwarded-For')||'anon';
+  const rl=await account.checkUnlockRateLimit(clientKey);
+  if(!rl.allowed){
+   return Response.json({error:`错误次数过多，请 ${rl.retryAfterSec} 秒后再试`},{status:429,headers:{'Cache-Control':'no-store','Retry-After':String(rl.retryAfterSec)}});
+  }
   let key='';
   try{const b=await request.json() as {key?:string};key=(b.key??'').trim();}catch{return Response.json({error:'Invalid JSON'},{status:400});}
-  if(key.startsWith('actv_')){
-   const redeemed=await account.redeemVisaTicket(key);
-   if(redeemed.ok){
-    return Response.json({ok:true,role:redeemed.visa.role,label:redeemed.visa.label},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(redeemed.sessionToken,redeemed.ttlSeconds)}});
-   }
-   return Response.json({error:redeemed.error},{status:401,headers:{'Cache-Control':'no-store'}});
-  }
   const passcode=(env as Env & {CONSOLE_PASSCODE?:string}).CONSOLE_PASSCODE?.trim()||'';
   const resolved=await account.resolveConsoleAuth(key);
   if(resolved?.authenticated){
+   await account.resetUnlockRateLimit(clientKey);
    return Response.json({ok:true,role:resolved.role},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(key,resolved.ttlSeconds)}});
   }
   const matchedPass=passcode.length>=6 && await equalSecret(key,passcode);
   const matchedAgent=(env.AGENT_TOKEN?.length??0)>=32 && await equalSecret(key,env.AGENT_TOKEN!);
   const matchedOwner=(env.BRIDGE_TOKEN?.length??0)>=32 && await equalSecret(key,env.BRIDGE_TOKEN!);
   if(matchedPass || matchedAgent || matchedOwner){
+   await account.resetUnlockRateLimit(clientKey);
    const minted=await account.mintConsoleKey();
    return Response.json({ok:true,role:'owner_master'},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie(minted.key,CONSOLE_KEY_TTL_MS/1000)}});
   }
@@ -142,6 +165,10 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  }
  if(url.pathname==='/api/console/logout' && request.method==='POST'){
   const originErr=forbiddenForeignOrigin(request,env,url);if(originErr)return originErr;
+  const cookieKey=parseCookie(request.headers.get('Cookie'),CONSOLE_COOKIE_NAME);
+  if(cookieKey){
+   try{await env.ACCOUNTS.getByName('self-hosted-owner').revokeSingleConsoleToken(cookieKey);}catch{/* best-effort */}
+  }
   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':buildConsoleCookie('',0)}});
  }
  if(
@@ -212,11 +239,11 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
    }
    if(url.pathname==='/api/console/passkey/register-options' && request.method==='POST'){
     const body=await request.json().catch(()=>({})) as {label?:string};
-    return Response.json(await account.passkeyRegisterOptions(authCtx,body.label),{headers:{'Cache-Control':'no-store'}});
+    return Response.json(await account.passkeyRegisterOptions(authCtx,body.label,url.origin),{headers:{'Cache-Control':'no-store'}});
    }
    if(url.pathname==='/api/console/passkey/register-verify' && request.method==='POST'){
     const body=await request.json() as Record<string,string>;
-    return Response.json(await account.passkeyRegisterVerify(authCtx,body),{headers:{'Cache-Control':'no-store'}});
+    return Response.json(await account.passkeyRegisterVerify(authCtx,body,url.origin),{headers:{'Cache-Control':'no-store'}});
    }
    return new Response('Method not allowed',{status:405});
   }catch(err){

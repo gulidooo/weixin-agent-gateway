@@ -309,18 +309,46 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .search-hit-badges{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .search-hit-snip{font-size:13.5px;line-height:1.58;word-break:break-word;color:var(--text)}
 mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radius:4px;font-weight:700}
+.pair-box{margin-top:12px;padding:14px;border:1px solid var(--border);border-radius:14px;background:var(--bg);text-align:left;display:flex;flex-direction:column;gap:10px}
+.pair-code{font-family:"SF Mono",Menlo,Consolas,monospace;font-size:32px;font-weight:800;letter-spacing:4px;text-align:center;color:var(--accent);padding:10px 8px;border-radius:12px;background:var(--card);border:1px dashed var(--accent)}
+.pair-hint{font-size:12.5px;line-height:1.55;color:var(--muted)}
+.pair-pending-card{border:1px solid var(--accent);background:var(--accent-soft);border-radius:14px;padding:12px 13px;display:flex;flex-direction:column;gap:8px}
+.auth-fallback{margin-top:14px;text-align:left}
+.auth-fallback summary{font-size:12.5px;color:var(--muted);cursor:pointer;user-select:none}
+.auth-fallback .row{margin-top:10px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div id="authView" class="card auth-box" hidden>
     <h1 class="auth-title">Weixin Agent Gateway 控制台</h1>
-    <p>推荐使用 <strong>Face ID / Touch ID</strong> 刷脸登录（网址零密钥），或在微信里发 <strong>控制台</strong> / 输入一次性激活码解锁：</p>
+    <p>网址零密钥设计：已绑定设备直接 <strong>刷脸进入</strong>；新设备（含 Safari / 家人手机）请发起 <strong>安全设备配对</strong>，由主人在微信回复批准即可登录。</p>
     <button type="button" class="btn btn-primary passkey-btn" id="passkeyLoginBtn" hidden>🔓 使用 Face ID / Touch ID 刷脸登录</button>
-    <div class="row">
-      <input type="password" id="unlockInput" placeholder="输入口令、令牌或一次性激活码" autocomplete="off">
-      <button type="button" class="btn btn-primary" id="unlockBtn">解锁</button>
+    <div class="pair-box">
+      <div class="row">
+        <input type="text" id="pairDeviceInput" maxlength="48" placeholder="设备备注（如：我的 Safari / 老婆的 iPhone）" autocomplete="off">
+        <button type="button" class="btn btn-primary" id="startPairBtn">📱 请求登录</button>
+      </div>
+      <div id="pairActiveBox" class="form-stack" hidden>
+        <div class="pair-code" id="pairCodeText">000-000</div>
+        <div class="pair-hint" id="pairCountdownText">等待主人批准中（2 分钟内有效）…</div>
+        <div class="pair-hint">
+          <div>👑 <strong>主人本人</strong>：在微信回复 <strong>批准 <span id="pairCodeOwnerHint"></span></strong></div>
+          <div>👨‍👩‍👧 <strong>家人加入</strong>：把排队号告诉主人，主人在微信回复 <strong>批准家人 <span id="pairCodeFamilyHint"></span></strong>（或在控制台一键点批准）</div>
+        </div>
+        <div class="pipe-ops">
+          <button type="button" class="btn btn-sm" id="cancelPairBtn">取消配对</button>
+          <button type="button" class="btn btn-sm" id="regenPairBtn">重新生成</button>
+        </div>
+      </div>
     </div>
+    <details class="auth-fallback">
+      <summary>高级：使用管理员口令 / Token 解锁</summary>
+      <div class="row">
+        <input type="password" id="unlockInput" placeholder="输入管理员口令或 Token" autocomplete="off">
+        <button type="button" class="btn btn-primary" id="unlockBtn">解锁</button>
+      </div>
+    </details>
     <p id="authErr" class="auth-err"></p>
   </div>
 
@@ -2109,7 +2137,11 @@ function renderState(s) {
   const visaBtn = document.getElementById('visaCenterBtn');
   const restrBadge = document.getElementById('restrictedRoleBadge');
   const policyVisaBtn = document.getElementById('policyOpenVisaBtn');
-  if (visaBtn) visaBtn.hidden = !isMaster;
+  if (visaBtn) {
+    visaBtn.hidden = !isMaster;
+    const pCnt = (s.pendingPairings || []).length;
+    visaBtn.textContent = pCnt > 0 ? '🛂 签证 (' + pCnt + ')' : '🛂 签证';
+  }
   if (restrBadge) restrBadge.hidden = isMaster;
   if (policyVisaBtn) policyVisaBtn.hidden = !isMaster;
   const dot = document.getElementById('connDot');
@@ -2122,9 +2154,45 @@ function renderState(s) {
   const readyCount = (s.workers || []).filter((w) => w.ready !== false).length;
   document.getElementById('workerCount').textContent = '就绪 ' + readyCount + '/' + (s.workers || []).length + ' 台';
 
-  // Pending approvals
+  // Pending approvals + Live Pattern A Device Pairing Requests (Master only)
   const apprHost = document.getElementById('approvalsHost');
   clearEl(apprHost);
+  if (isMaster && Array.isArray(s.pendingPairings) && s.pendingPairings.length > 0) {
+    for (const pr of s.pendingPairings) {
+      const box = document.createElement('div');
+      box.className = 'banner banner-appr';
+      const top = document.createElement('div');
+      top.className = 'banner-row';
+      const left = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = '📱 新设备等待登录批准：' + pr.displayCode + '（' + pr.deviceLabel + '）';
+      const sub = document.createElement('div');
+      sub.className = 'muted';
+      sub.textContent = '确认是本人或家人操作后点击批准，或点「🛂 签证」选择指定家人签证绑定。';
+      left.append(strong, sub);
+      top.appendChild(left);
+      const ops = document.createElement('div');
+      ops.className = 'pipe-ops';
+      const btnOwn = document.createElement('button');
+      btnOwn.type = 'button';
+      btnOwn.className = 'btn btn-sm btn-primary';
+      btnOwn.textContent = '✅ 批准为主人';
+      btnOwn.addEventListener('click', () => runAction('approve_pairing', { code: pr.code, mode: 'owner_master' }));
+      const btnFam = document.createElement('button');
+      btnFam.type = 'button';
+      btnFam.className = 'btn btn-sm';
+      btnFam.textContent = '👨‍👩‍👧 绑给家人…';
+      btnFam.addEventListener('click', () => openVisaCenterSheet());
+      const btnRej = document.createElement('button');
+      btnRej.type = 'button';
+      btnRej.className = 'btn btn-sm btn-danger';
+      btnRej.textContent = '拒绝';
+      btnRej.addEventListener('click', () => runAction('reject_pairing', { code: pr.code }));
+      ops.append(btnOwn, btnFam, btnRej);
+      box.append(top, ops);
+      apprHost.appendChild(box);
+    }
+  }
   for (const ap of s.pendingApprovals || []) {
     const box = document.createElement('div');
     box.className = 'banner banner-appr';
@@ -2499,6 +2567,90 @@ function bufToB64u(buf) {
   return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
 }
 
+let activePairTimer = null;
+let activePairState = null;
+
+function guessDefaultDeviceLabel() {
+  const ua = navigator.userAgent || '';
+  if (/iPhone/i.test(ua)) return 'iPhone Safari';
+  if (/iPad/i.test(ua)) return 'iPad Safari';
+  if (/Macintosh/i.test(ua)) return 'Mac Safari';
+  if (/Android/i.test(ua)) return 'Android 浏览器';
+  return '新设备浏览器';
+}
+
+function stopDevicePairingPoll() {
+  if (activePairTimer) {
+    clearInterval(activePairTimer);
+    activePairTimer = null;
+  }
+  activePairState = null;
+  const box = document.getElementById('pairActiveBox');
+  if (box) box.hidden = true;
+}
+
+async function beginDevicePairing() {
+  stopDevicePairingPoll();
+  authErr.textContent = '';
+  const inp = document.getElementById('pairDeviceInput');
+  const deviceLabel = (inp?.value || '').trim() || guessDefaultDeviceLabel();
+  if (inp && !inp.value.trim()) inp.value = deviceLabel;
+  try {
+    const res = await fetch('/api/console/pair/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ deviceLabel }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || '发起配对失败');
+    activePairState = { code: data.code, displayCode: data.displayCode, pollSecret: data.pollSecret, expiresAt: data.expiresAt };
+    document.getElementById('pairCodeText').textContent = data.displayCode;
+    document.getElementById('pairCodeOwnerHint').textContent = data.code;
+    document.getElementById('pairCodeFamilyHint').textContent = data.code;
+    document.getElementById('pairActiveBox').hidden = false;
+
+    const tick = async () => {
+      if (!activePairState) return;
+      const leftSec = Math.max(0, Math.ceil((activePairState.expiresAt - Date.now()) / 1000));
+      const cdEl = document.getElementById('pairCountdownText');
+      if (cdEl) cdEl.textContent = leftSec > 0 ? '等待主人批准中（剩余 ' + leftSec + ' 秒）…' : '配对码已过期，请点「重新生成」';
+      if (leftSec <= 0) {
+        stopDevicePairingPoll();
+        authErr.textContent = '配对码已过期，请重新点击「请求登录」';
+        return;
+      }
+      try {
+        const pr = await fetch('/api/console/pair/poll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ code: activePairState.code, pollSecret: activePairState.pollSecret }),
+        });
+        const pd = await pr.json();
+        if (pd.status === 'claimed') {
+          stopDevicePairingPoll();
+          isAuthed = true;
+          await loadState();
+          toast('✅ 安全配对成功（' + (pd.label || '已登录') + '）！建议立刻点顶栏「绑定刷脸」');
+        } else if (pd.status === 'rejected') {
+          stopDevicePairingPoll();
+          authErr.textContent = '主人已拒绝本次登录请求';
+        } else if (pd.status === 'expired') {
+          stopDevicePairingPoll();
+          authErr.textContent = '配对码已过期，请重新点击「请求登录」';
+        }
+      } catch {
+        // transient network hiccup; next poll retries
+      }
+    };
+    tick();
+    activePairTimer = setInterval(tick, 1500);
+  } catch (err) {
+    authErr.textContent = err.message || '发起配对失败';
+  }
+}
+
 async function checkPasskeyAvailability() {
   const btn = document.getElementById('passkeyLoginBtn');
   if (!btn || !window.PublicKeyCredential) return;
@@ -2838,21 +2990,6 @@ function renderVisasPanel(s) {
 
     const ops = document.createElement('div');
     ops.className = 'pipe-ops';
-    const reissue = document.createElement('button');
-    reissue.type = 'button';
-    reissue.className = 'btn btn-sm btn-primary';
-    reissue.textContent = '🔗 重发激活链接';
-    reissue.addEventListener('click', async () => {
-      try {
-        const res = await api('/api/console/action', { action: 'reissue_visa_ticket', id: v.id });
-        if (res.activateUrl) {
-          await copyTextToClipboard(res.activateUrl);
-          toast('已复制一次性激活链接（打开即焚，自动写入安全 Cookie）');
-        }
-      } catch (err) {
-        toast('生成失败：' + err.message);
-      }
-    });
     const pauseBtn = document.createElement('button');
     pauseBtn.type = 'button';
     pauseBtn.className = 'btn btn-sm';
@@ -2865,7 +3002,7 @@ function renderVisasPanel(s) {
     revBtn.textContent = '吊销';
     revBtn.addEventListener('click', () => runAction('revoke_visa', { id: v.id }));
 
-    ops.append(reissue, pauseBtn, revBtn);
+    ops.append(pauseBtn, revBtn);
     card.append(top, title, meta, ops);
     host.appendChild(card);
   }
@@ -2908,9 +3045,71 @@ function renderBookmarksPanel(s) {
 }
 
 function openVisaCenterSheet() {
-  openToolSheet('🛂 签证与安全中心', 'Face ID 刷脸登录 · 一次性激活接力 · 家人受限签证与目录围栏', (body, footOps) => {
+  openToolSheet('🛂 签证与安全中心', '零密钥设备配对审批 · Face ID 刷脸登录 · 家人隔离沙箱与目录围栏', (body, footOps) => {
     const wrap = document.createElement('div');
     wrap.className = 'form-stack';
+
+    // Section 0 (Master only): Live Pending Pattern A Device Pairing Requests
+    const pendingList = (!isFamilyMode && lastState?.auth?.isMaster !== false && Array.isArray(lastState?.pendingPairings))
+      ? lastState.pendingPairings
+      : [];
+    if (pendingList.length > 0) {
+      const pWrap = document.createElement('div');
+      pWrap.className = 'form-stack';
+      const pTitle = document.createElement('strong');
+      pTitle.textContent = '⏳ 待审批设备配对请求（' + pendingList.length + '）';
+      pWrap.appendChild(pTitle);
+      const familyVisas = (lastState?.visas || []).filter((v) => v.role === 'family' && v.status === 'active');
+      for (const pr of pendingList) {
+        const card = document.createElement('div');
+        card.className = 'pair-pending-card';
+        const head = document.createElement('strong');
+        head.textContent = '📱 排队号 ' + pr.displayCode + ' · ' + pr.deviceLabel;
+        const bindSel = document.createElement('select');
+        const optOwner = document.createElement('option');
+        optOwner.value = 'owner_master';
+        optOwner.textContent = '👑 批准为主人高权限设备（随后可绑主人 Face ID）';
+        bindSel.appendChild(optOwner);
+        const optNewFam = document.createElement('option');
+        optNewFam.value = 'new_family';
+        optNewFam.textContent = '👨‍👩‍👧 新建默认家人隔离签证（禁止 inote/personal + Mac 独立沙箱）';
+        bindSel.appendChild(optNewFam);
+        for (const fv of familyVisas) {
+          const o = document.createElement('option');
+          o.value = 'visa:' + fv.id;
+          o.textContent = '👨‍👩‍👧 绑定到已有家人签证：' + fv.label;
+          bindSel.appendChild(o);
+        }
+        const ops = document.createElement('div');
+        ops.className = 'pipe-ops';
+        const okBtn = document.createElement('button');
+        okBtn.type = 'button';
+        okBtn.className = 'btn btn-sm btn-primary';
+        okBtn.textContent = '✅ 确认批准';
+        okBtn.addEventListener('click', async () => {
+          const v = bindSel.value;
+          const payload = v === 'owner_master'
+            ? { code: pr.code, mode: 'owner_master' }
+            : v === 'new_family'
+              ? { code: pr.code, mode: 'family' }
+              : { code: pr.code, visaId: v.slice(5) };
+          await runAction('approve_pairing', payload);
+          openVisaCenterSheet();
+        });
+        const noBtn = document.createElement('button');
+        noBtn.type = 'button';
+        noBtn.className = 'btn btn-sm btn-danger';
+        noBtn.textContent = '✕ 拒绝';
+        noBtn.addEventListener('click', async () => {
+          await runAction('reject_pairing', { code: pr.code });
+          openVisaCenterSheet();
+        });
+        ops.append(okBtn, noBtn);
+        card.append(head, bindSel, ops);
+        pWrap.appendChild(card);
+      }
+      wrap.appendChild(pWrap);
+    }
 
     // Section 1: Face ID / Touch ID Passkey binding (auto-detect WeChat WebView which blocks WebAuthn on iOS)
     const isWeChatWebView = /MicroMessenger/i.test(navigator.userAgent || '');
@@ -2921,42 +3120,14 @@ function openVisaCenterSheet() {
     const pkDesc = document.createElement('div');
     pkDesc.className = 'muted';
     if (isWeChatWebView) {
-      if (!isFamilyMode && lastState?.auth?.isMaster !== false) {
-        pkDesc.textContent = '提示：苹果 iOS 限制微信内置浏览器调用 Face ID。请先点下方按钮生成 5 分钟一次性接力链接，粘贴到 Safari 打开后再点「绑定刷脸」，即可永久免密！';
-        pkCard.append(pkTitle, pkDesc);
-        const handoffBtn = document.createElement('button');
-        handoffBtn.type = 'button';
-        handoffBtn.className = 'btn btn-primary';
-        handoffBtn.textContent = '🧭 一键生成 Safari 接力链接并复制';
-        const handoffOut = document.createElement('textarea');
-        handoffOut.readOnly = true;
-        handoffOut.hidden = true;
-        handoffBtn.addEventListener('click', async () => {
-          handoffBtn.disabled = true;
-          try {
-            const res = await api('/api/console/action', {
-              action: 'mint_visa',
-              role: 'owner_master',
-              label: 'Safari 接力安装（自动焚毁）',
-            });
-            if (res.state) renderState(res.state);
-            if (res.activateUrl) {
-              handoffOut.value = res.activateUrl;
-              handoffOut.hidden = false;
-              await copyTextToClipboard(res.activateUrl);
-              toast('✅ 已复制！请切到 Safari 粘贴打开，然后点顶栏「🛂 签证」绑定 Face ID');
-            }
-          } catch (err) {
-            toast('生成失败：' + err.message);
-          } finally {
-            handoffBtn.disabled = false;
-          }
-        });
-        pkCard.append(handoffBtn, handoffOut);
-      } else {
-        pkDesc.textContent = '提示：苹果 iOS 限制微信内置浏览器调用 Face ID。如需在 Safari 刷脸免密登录，请让主人重新签发一条激活链接，直接粘贴到 Safari 浏览器打开后再绑定刷脸。';
-        pkCard.append(pkTitle, pkDesc);
-      }
+      const publicUrl = (lastState?.appOrigin || location.origin) + '/console';
+      pkDesc.textContent = '苹果 iOS 禁止微信内置浏览器调用 Face ID。请用 Safari 打开公开裸地址（不含任何密钥）→ 点「📱 请求登录」→ 主人在微信回复「批准 6位码」（或回本页点批准）→ 在 Safari 里绑定刷脸，全程零密钥暴露！';
+      const copyPubBtn = document.createElement('button');
+      copyPubBtn.type = 'button';
+      copyPubBtn.className = 'btn btn-primary';
+      copyPubBtn.textContent = '📋 复制公开裸地址 /console（零密钥）';
+      copyPubBtn.addEventListener('click', () => copyTextToClipboard(publicUrl));
+      pkCard.append(pkTitle, pkDesc, copyPubBtn);
     } else {
       pkDesc.textContent = '绑定后，浏览器书签或 iPhone 桌面图标只需存公开裸地址 /console（零泄露风险），随时刷脸 0.3 秒直进！';
       const pkRow = document.createElement('div');
@@ -2999,18 +3170,17 @@ function openVisaCenterSheet() {
     }
     wrap.appendChild(pkCard);
 
-    // Section 2: Issue New Visa (Master only!)
+    // Section 2: Create Family Visa Rule Card (Zero-URL Pattern A!)
     if (!isFamilyMode && lastState?.auth?.isMaster !== false) {
       const issueWrap = document.createElement('div');
       issueWrap.className = 'form-stack sec-block';
       const itTitle = document.createElement('strong');
-      itTitle.textContent = '🛂 2. 签发新签证（一次性激活链接，打开即焚）';
+      itTitle.textContent = '🛂 2. 预建家人签证规则卡（零链接，配对码审批接入）';
 
       const roleSel = document.createElement('select');
       for (const opt of [
-        { v: 'family', t: '👨‍👩‍👧 家人签证（独立私密对话 + 动态切引擎 + 敏感目录围栏）' },
-        { v: 'owner_master', t: '👑 主人高权限接力（5 分钟一次性，用于 Safari / 桌面安装）' },
-        { v: 'owner_standard', t: '🔑 主人自用受限签证（可用控制台，不可管理/作废签证）' },
+        { v: 'family', t: '👨‍👩‍👧 家人隔离签证（独立沙箱 + 动态切引擎 + 目录围栏）' },
+        { v: 'owner_standard', t: '🔑 主人自用受限签证（可用控制台，不可管理签证）' },
       ]) {
         const o = document.createElement('option');
         o.value = opt.v;
@@ -3021,7 +3191,7 @@ function openVisaCenterSheet() {
       const nameInp = document.createElement('input');
       nameInp.type = 'text';
       nameInp.maxLength = 48;
-      nameInp.placeholder = '持证人备注（如：老婆的 iPhone / 我的 Safari）';
+      nameInp.placeholder = '持证人备注（如：老婆的 iPhone）';
 
       const familyCfg = document.createElement('div');
       familyCfg.className = 'form-stack';
@@ -3052,7 +3222,7 @@ function openVisaCenterSheet() {
 
       const blkLbl = document.createElement('label');
       blkLbl.className = 'form-lbl';
-      blkLbl.textContent = '🛡️ 禁止访问目录围栏（逗号分隔，强拦截敏感私人目录）';
+      blkLbl.textContent = '🛡️ 禁止访问目录围栏（Mac 端同步强制独立空沙箱目录运行）';
       const blkInp = document.createElement('input');
       blkInp.type = 'text';
       blkInp.value = 'inote/personal, personal, .env, .ssh';
@@ -3063,7 +3233,7 @@ function openVisaCenterSheet() {
       for (const f of [
         { k: 'allowPromptEnhance', l: '✨ 提示词增强' },
         { k: 'allowMediaUpload', l: '📎 上传图/文件' },
-        { k: 'allowMacros', l: '🎯 快捷宏' },
+        { k: 'allowMacros', l: '🎯 安全快捷宏' },
       ]) {
         const b = document.createElement('button');
         b.type = 'button';
@@ -3084,25 +3254,19 @@ function openVisaCenterSheet() {
       const mintBtn = document.createElement('button');
       mintBtn.type = 'button';
       mintBtn.className = 'btn btn-primary';
-      mintBtn.textContent = '🛂 签发一次性激活链接';
+      mintBtn.textContent = '🛡️ 创建签证规则卡';
 
       const outBox = document.createElement('div');
-      outBox.className = 'form-stack';
+      outBox.className = 'summary-box form-stack';
       outBox.hidden = true;
-      const urlArea = document.createElement('textarea');
-      urlArea.readOnly = true;
-      const cpRow = document.createElement('div');
-      cpRow.className = 'pipe-ops';
-      const cpBtn = document.createElement('button');
-      cpBtn.type = 'button';
-      cpBtn.className = 'btn btn-sm btn-primary';
-      cpBtn.textContent = '📋 复制一次性激活链接';
-      cpBtn.addEventListener('click', () => copyTextToClipboard(urlArea.value));
       const hintTxt = document.createElement('div');
       hintTxt.className = 'muted';
-      hintTxt.textContent = '⚠️ 该链接仅能使用 1 次：对方在 Safari 点开即写入本机安全 Cookie 并立刻作废链接，之后存纯净 /console 到主屏幕即可。';
-      cpRow.appendChild(cpBtn);
-      outBox.append(urlArea, cpRow, hintTxt);
+      const cpPubBtn = document.createElement('button');
+      cpPubBtn.type = 'button';
+      cpPubBtn.className = 'btn btn-sm btn-primary';
+      cpPubBtn.textContent = '📋 复制公开地址 /console 发给家人（不含任何密钥）';
+      cpPubBtn.addEventListener('click', () => copyTextToClipboard((lastState?.appOrigin || location.origin) + '/console'));
+      outBox.append(hintTxt, cpPubBtn);
 
       mintBtn.addEventListener('click', async () => {
         mintBtn.disabled = true;
@@ -3119,13 +3283,11 @@ function openVisaCenterSheet() {
             },
           });
           if (res.state) renderState(res.state);
-          if (res.activateUrl) {
-            urlArea.value = res.activateUrl;
-            outBox.hidden = false;
-            toast(res.message || '签证已签发');
-          }
+          hintTxt.textContent = '✅ 已创建「' + (res.visa?.label || '新签证') + '」！让家人在 Safari 打开公开裸地址 /console 点「📱 请求登录」报出 6 位码，然后你在本页顶部（或微信发「批准家人 6位码 ' + (res.visa?.label || '') + '」）批准即可！';
+          outBox.hidden = false;
+          toast('签证规则卡已创建（零密钥链接）');
         } catch (err) {
-          toast('签发失败：' + err.message);
+          toast('创建失败：' + err.message);
         } finally {
           mintBtn.disabled = false;
         }
@@ -3134,12 +3296,32 @@ function openVisaCenterSheet() {
       issueWrap.append(itTitle, roleSel, nameInp, familyCfg, mintBtn, outBox);
       wrap.appendChild(issueWrap);
 
-      const revAllBtn = document.createElement('button');
-      revAllBtn.type = 'button';
-      revAllBtn.className = 'btn btn-sm btn-danger';
-      revAllBtn.textContent = '🛑 吊销全部签证';
-      revAllBtn.addEventListener('click', () => runAction('revoke_all_visas', {}));
-      footOps.appendChild(revAllBtn);
+      const revFamBtn = document.createElement('button');
+      revFamBtn.type = 'button';
+      revFamBtn.className = 'btn btn-sm btn-danger';
+      revFamBtn.textContent = '🛑 吊销全部家人签证';
+      revFamBtn.addEventListener('click', async () => {
+        await runAction('revoke_family_visas', {});
+        openVisaCenterSheet();
+      });
+
+      let armedNuclear = false;
+      const nukeBtn = document.createElement('button');
+      nukeBtn.type = 'button';
+      nukeBtn.className = 'btn btn-sm btn-danger';
+      nukeBtn.textContent = '☢️ 清零全部会话+Face ID';
+      nukeBtn.addEventListener('click', async () => {
+        if (!armedNuclear) {
+          armedNuclear = true;
+          nukeBtn.textContent = '⚠️ 再次点击确认清零所有设备';
+          toast('再次点击将吊销全部签证、Cookie 及已绑定的 Face ID');
+          return;
+        }
+        await runAction('revoke_all_visas', { includePasskeys: true });
+        isAuthed = false;
+        renderAuthGate();
+      });
+      footOps.append(revFamBtn, nukeBtn);
     }
 
     body.appendChild(wrap);
@@ -4195,6 +4377,9 @@ document.getElementById('dispatchFileInput').addEventListener('change', async (e
   renderPendingFilesChips();
 });
 document.getElementById('passkeyLoginBtn').addEventListener('click', () => performPasskeyLogin());
+document.getElementById('startPairBtn').addEventListener('click', () => beginDevicePairing());
+document.getElementById('regenPairBtn').addEventListener('click', () => beginDevicePairing());
+document.getElementById('cancelPairBtn').addEventListener('click', () => stopDevicePairingPoll());
 document.getElementById('openPromptEnhanceBtn').addEventListener('click', () => {
   openPromptEnhanceSheet((document.getElementById('dispatchInput').value || '').trim());
 });
