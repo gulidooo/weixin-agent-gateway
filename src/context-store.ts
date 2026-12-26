@@ -376,6 +376,187 @@ export class ContextStore {
   }
 
   /**
+   * Returns a session's chronological transcript with accurate 1-based conversation turn numbers,
+   * supporting pagination (`beforeId`) and jump-to-match windows (`aroundId`).
+   */
+  getTranscript(params: {
+    sessionId?: string;
+    limit?: number;
+    beforeId?: number;
+    aroundId?: number;
+    now?: number;
+  } = {}): {
+    session: {
+      id: string;
+      name: string;
+      status: string;
+      target: string | null;
+      summary: string;
+      messageCount: number;
+    };
+    entries: Array<ContextEntry & { turnNumber: number }>;
+    totalEntries: number;
+    totalTurns: number;
+    hasMore: boolean;
+    oldestId: number | null;
+  } {
+    const now = params.now ?? Date.now();
+    const limit = Math.max(1, Math.min(120, Math.floor(params.limit ?? 60)));
+    const session = this.resolveSession(params.sessionId, now);
+    if (!session) throw new Error('Session not found');
+
+    // Compute exact 1-based turn index across the entire session (increments on every 'user' entry).
+    const userIds = this.sql
+      .exec<{ id: number }>("SELECT id FROM context_entries WHERE session_id = ? AND role = 'user' ORDER BY id ASC", session.id)
+      .toArray()
+      .map((r) => r.id);
+    const totalTurns = userIds.length;
+    const turnForId = (entryId: number): number => {
+      if (userIds.length === 0) return 1;
+      let lo = 0;
+      let hi = userIds.length - 1;
+      let ans = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (userIds[mid]! <= entryId) {
+          ans = mid + 1;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return Math.max(1, ans);
+    };
+
+    const totalEntries =
+      this.sql
+        .exec<{ n: number }>('SELECT COUNT(*) AS n FROM context_entries WHERE session_id = ?', session.id)
+        .toArray()[0]?.n ?? 0;
+
+    let rows: EntryRow[];
+    const aroundId = typeof params.aroundId === 'number' && Number.isInteger(params.aroundId) && params.aroundId > 0 ? params.aroundId : null;
+    const beforeId = typeof params.beforeId === 'number' && Number.isInteger(params.beforeId) && params.beforeId > 0 ? params.beforeId : null;
+
+    if (aroundId !== null) {
+      const half = Math.max(10, Math.floor(limit / 2));
+      const beforeRows = this.sql
+        .exec<EntryRow>(
+          'SELECT * FROM context_entries WHERE session_id = ? AND id <= ? ORDER BY id DESC LIMIT ?',
+          session.id,
+          aroundId,
+          half,
+        )
+        .toArray()
+        .reverse();
+      const afterRows = this.sql
+        .exec<EntryRow>(
+          'SELECT * FROM context_entries WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
+          session.id,
+          aroundId,
+          half,
+        )
+        .toArray();
+      rows = [...beforeRows, ...afterRows];
+    } else if (beforeId !== null) {
+      rows = this.sql
+        .exec<EntryRow>(
+          'SELECT * FROM context_entries WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?',
+          session.id,
+          beforeId,
+          limit,
+        )
+        .toArray()
+        .reverse();
+    } else {
+      rows = this.sql
+        .exec<EntryRow>(
+          'SELECT * FROM context_entries WHERE session_id = ? ORDER BY id DESC LIMIT ?',
+          session.id,
+          limit,
+        )
+        .toArray()
+        .reverse();
+    }
+
+    const oldestId = rows.length > 0 ? rows[0]!.id : null;
+    const hasMore =
+      oldestId !== null
+        ? (this.sql
+            .exec<{ n: number }>('SELECT COUNT(*) AS n FROM context_entries WHERE session_id = ? AND id < ?', session.id, oldestId)
+            .toArray()[0]?.n ?? 0) > 0
+        : false;
+
+    return {
+      session: {
+        id: session.id,
+        name: session.name,
+        status: session.status,
+        target: session.target || null,
+        summary: session.summary,
+        messageCount: session.messageCount,
+      },
+      entries: rows.map((r) => ({ ...toEntry(r), turnNumber: turnForId(r.id) })),
+      totalEntries,
+      totalTurns,
+      hasMore,
+      oldestId,
+    };
+  }
+
+  /**
+   * Full-text search enriched with optional role filter and exact 1-based turn number per hit,
+   * enabling instant jump-to-turn inside the Console Conversation Detail view.
+   */
+  searchDetailed(params: {
+    query: string;
+    sessionId?: string;
+    role?: ContextRole;
+    limit?: number;
+  }): {
+    query: string;
+    engine: FtsMode | 'hybrid';
+    matches: Array<ContextSearchMatch & { turnNumber: number }>;
+  } {
+    const wantLimit = Math.max(1, Math.min(50, Math.floor(params.limit ?? 30)));
+    const rawLimit = params.role ? Math.min(50, wantLimit * 2) : wantLimit;
+    const base = this.search({ query: params.query, sessionId: params.sessionId, limit: rawLimit });
+    const filtered = params.role ? base.matches.filter((m) => m.role === params.role).slice(0, wantLimit) : base.matches.slice(0, wantLimit);
+
+    // Cache user entry IDs per matched session to compute accurate 1-based turnNumber cleanly
+    const userIdsBySession = new Map<string, number[]>();
+    const getTurn = (sid: string, entryId: number): number => {
+      let ids = userIdsBySession.get(sid);
+      if (!ids) {
+        ids = this.sql
+          .exec<{ id: number }>("SELECT id FROM context_entries WHERE session_id = ? AND role = 'user' ORDER BY id ASC", sid)
+          .toArray()
+          .map((r) => r.id);
+        userIdsBySession.set(sid, ids);
+      }
+      if (ids.length === 0) return 1;
+      let lo = 0;
+      let hi = ids.length - 1;
+      let ans = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (ids[mid]! <= entryId) {
+          ans = mid + 1;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return Math.max(1, ans);
+    };
+
+    return {
+      query: base.query,
+      engine: base.engine,
+      matches: filtered.map((m) => ({ ...m, turnNumber: getTurn(m.session_id, m.id) })),
+    };
+  }
+
+  /**
    * Saves rolling summary (and optional concise title) on the session and marks older entries
    * beyond keepRecent as compacted = 1. Compacted entries remain searchable via ctx_search.
    */

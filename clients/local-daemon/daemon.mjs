@@ -586,6 +586,8 @@ async function main() {
             for (const img of outboundImages) {
               if (img.size > 4 * 1024 * 1024) continue;
               try {
+                liveStatus = { ...liveStatus, currentStep: '正在回传图片到微信' };
+                pushLiveStatus();
                 const b64 = readFileSync(img.path).toString('base64');
                 await sendWeChatImage(config.gatewayUrl, config.bridgeToken, messageId, b64);
                 mediaDelivered++;
@@ -597,6 +599,8 @@ async function main() {
             for (const file of outboundFiles) {
               if (file.size > 2 * 1024 * 1024) continue;
               try {
+                liveStatus = { ...liveStatus, currentStep: '正在回传文件到微信' };
+                pushLiveStatus();
                 const b64 = readFileSync(file.path).toString('base64');
                 await sendWeChatFile(config.gatewayUrl, config.bridgeToken, messageId, path.basename(file.path), b64);
                 mediaDelivered++;
@@ -734,6 +738,12 @@ async function main() {
         }
 
         const externalConvId = outcome.conversationId || outcome.orcaSessionId || '';
+        const sanitizedError = outcome.error
+          ? redactSecrets(String(outcome.error), [config.bridgeToken])
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 180)
+          : '';
         sendFrame({
           type: 'result',
           deliveryId,
@@ -743,7 +753,7 @@ async function main() {
           repliedViaMcp,
           workspace: resolvedWs.name,
           ...(externalConvId ? { conversationId: externalConvId } : {}),
-          ...(outcome.error ? { error: outcome.error.slice(0, 300) } : {}),
+          ...(sanitizedError ? { error: sanitizedError } : {}),
         });
         log(outcome.ok ? 'INFO' : 'ERROR', 'Turn finished', {
           messageId,
