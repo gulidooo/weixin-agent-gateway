@@ -398,7 +398,14 @@ function renderPipeline(s) {
   for (const pm of p.pendingMessages || []) {
     if (seen.has(pm.messageId)) continue;
     seen.add(pm.messageId);
-    const srcLabel = pm.routeSource === 'grok' ? '等待 Grok 云端回复' : ('等待回复 · ' + pm.routeSource);
+    const srcLabel =
+      pm.routeSource === 'grok'
+        ? '等待 Grok 云端回复'
+        : pm.routeSource === 'local'
+          ? '等待本地节点回复'
+          : !pm.routeSource || pm.routeSource === 'unrouted' || pm.routeSource === 'unknown'
+            ? '滞留待处理（未派发或已过期）'
+            : '等待 ' + pm.routeSource + ' 回复';
     items.push({
       kind: 'pending',
       messageId: pm.messageId,
@@ -415,7 +422,12 @@ function renderPipeline(s) {
   if (items.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'muted';
-    empty.textContent = p.burstCount > 0 ? '正在合并防抖消息（' + p.burstCount + ' 条，3 秒内发车）…' : '当前无阻塞或运行中任务，网关管道通畅。';
+    empty.textContent =
+      p.burstCount > 0
+        ? p.burstMediaOnly
+          ? '已收到图片/文件（' + p.burstCount + ' 条），等待补充文字或更多图（最多 10 秒）…'
+          : '正在合并连发消息（' + p.burstCount + ' 条，3 秒内发车）…'
+        : '当前无阻塞或运行中任务，网关管道通畅。';
     pipeHost.appendChild(empty);
   } else {
     for (const it of items) {
