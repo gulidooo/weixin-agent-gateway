@@ -11,15 +11,18 @@ const bundle=build({entryPoints:['test/fixtures/worker.ts'],bundle:true,write:fa
 const text=(id:string,body='hello',owner='owner')=>({message_id:id,from_user_id:owner,message_type:1,context_token:'ctx-'+id,item_list:[{type:1,text_item:{text:body}}]});
 const zip=(id:string,name='聊天记录.zip')=>({message_id:id,from_user_id:'owner',message_type:1,context_token:'ctx-'+id,item_list:[
  {type:4,file_item:{file_name:name,len:'363',media:{encrypt_query_param:'p-'+id,aes_key:KEY}}}]});
+const photo=(id:string)=>({message_id:id,from_user_id:'owner',message_type:1,context_token:'ctx-'+id,item_list:[
+ {type:2,image_item:{media:{encrypt_query_param:'img-'+id,aes_key:KEY}}}]});
 const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 type Hook={body:any;id:string|null};
 
-async function harness(opts:{debounce?:number;max?:number}={}) {
+async function harness(opts:{debounce?:number;max?:number;mediaDebounce?:number}={}) {
  let pending:unknown[]=[];
  const hooks:Hook[]=[];const acks:string[]=[];const sends:string[]=[];
  const bindings:Record<string,string>={GROK_WEBHOOK_URL:HOOK,GROK_WEBHOOK_SECRET:SECRET};
  if(opts.debounce!==undefined)bindings.GROK_DEBOUNCE_MS=String(opts.debounce);
  if(opts.max!==undefined)bindings.GROK_MAX_DEBOUNCE_MS=String(opts.max);
+ if(opts.mediaDebounce!==undefined)bindings.GROK_MEDIA_DEBOUNCE_MS=String(opts.mediaDebounce);
  const mf=new Miniflare(convertV4MiniflareOptions({
   modules:true,script:await bundle,compatibilityDate:'2026-10-30',compatibilityFlags:['nodejs_compat'],
   bindings,durableObjects:{ACCOUNTS:{className:'TestAccount',useSQLite:true}},
@@ -181,5 +184,29 @@ test('debounce: default configuration is a 3 s quiet window (no early flush righ
   assert.equal(h.hooks.length,0);
   await sleep(2800);await h.poll();
   assert.equal(h.hooks.length,1);
+ }finally{await h.mf.dispose();}
+});
+
+test('debounce: media-only burst holds for the extended media quiet window and merges follow-up text into one event',{timeout:20000},async()=>{
+ const h=await harness({debounce:250,max:1500,mediaDebounce:1200});
+ try{
+  await h.call('/seed');
+  await h.poll([photo('p1')]);
+  assert.equal(h.acks.length,1);
+  // After the normal 250ms text quiet window, the photo-only burst must STILL wait for follow-up instruction text.
+  await sleep(500);await h.poll();
+  assert.equal(h.hooks.length,0,'photo-only burst waits longer than text debounce');
+  // User finishes typing instruction 500ms later; burst snaps back to 250ms text debounce and merges into ONE event.
+  await h.poll([text('t-instr','帮我去出水印')]);
+  await sleep(400);await h.poll();
+  assert.equal(h.hooks.length,1,'photo + follow-up instruction merge into a single model invocation');
+  const b=h.hooks[0]!.body;
+  assert.equal(b.messageId,'t-instr');
+  assert.deepEqual(b.mergedMessageIds,['p1','t-instr']);
+  assert.equal(b.text,'[微信附件：图片]\n帮我去出水印');
+  assert.equal(b.hasAttachment,true);
+  assert.equal(b.attachmentCount,1);
+  assert.equal(b.attachments[0].messageId,'p1');
+  assert.equal(b.attachments[0].kind,'image');
  }finally{await h.mf.dispose();}
 });

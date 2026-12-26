@@ -6,6 +6,7 @@
 //
 // Zero external dependencies. Requires Node.js >= 22.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -16,6 +17,8 @@ import {
   callGatewayMcpTool,
   createGatewayReaderDoc,
   discoverLocalWorkspaces,
+  downloadInboundAttachments,
+  extractAndStripMediaDirectives,
   extractAndStripTitle,
   getHarnessAdapter,
   isAutoSessionName,
@@ -24,6 +27,8 @@ import {
   redactSecrets,
   resolveWorkspaceDir,
   sendFallbackWeChatReply,
+  sendWeChatFile,
+  sendWeChatImage,
   shortModelTag,
 } from './executors.mjs';
 
@@ -486,6 +491,29 @@ async function main() {
             : null;
         if (progressTimer) progressTimer.unref();
 
+        // Pre-download incoming WeChat attachments (images/files) so EVERY harness (codex -i, pi @file, agy) sees them natively.
+        let localAttachments = [];
+        let inboxDir = '';
+        if (event.hasAttachment && Array.isArray(event.attachments) && event.attachments.length > 0) {
+          try {
+            const dl = await downloadInboundAttachments(config.gatewayUrl, config.bridgeToken, event);
+            localAttachments = dl.files;
+            inboxDir = dl.inboxDir;
+            if (localAttachments.length > 0) {
+              log('INFO', 'Pre-downloaded inbound attachments for harness', {
+                messageId,
+                count: localAttachments.length,
+                images: localAttachments.filter((a) => a.isImage).length,
+              });
+            }
+          } catch (err) {
+            log('WARN', 'Inbound attachment pre-download failed', {
+              messageId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+
         let outcome;
         try {
           outcome = await harness.runTurn(event, sessionState, config, undefined, {
@@ -493,6 +521,8 @@ async function main() {
             signal: controller.signal,
             cwd: resolvedWs.path,
             workspaceName: resolvedWs.name,
+            localAttachments,
+            inboxDir,
             onStatus: (snapshot) => {
               liveStatus = snapshot;
               pushLiveStatus();
@@ -532,9 +562,37 @@ async function main() {
 
         let repliedViaMcp = false;
         let deliveredParts = 0;
-        const { text: strippedResponse, title: extractedTitle } = extractAndStripTitle(outcome.responseText || '');
+        const { text: strippedTitleText, title: extractedTitle } = extractAndStripTitle(outcome.responseText || '');
+        const allowedMediaRoots = [resolvedWs.path, inboxDir, os.tmpdir()].filter(Boolean);
+        const { text: strippedResponse, images: outboundImages, files: outboundFiles } =
+          extractAndStripMediaDirectives(strippedTitleText, allowedMediaRoots);
         if (config.fallbackReply) {
           try {
+            // Deliver any universal [[SEND_IMAGE: ...]] / [[SEND_FILE: ...]] outputs natively to WeChat first
+            let mediaDelivered = 0;
+            for (const img of outboundImages) {
+              if (img.size > 4 * 1024 * 1024) continue;
+              try {
+                const b64 = readFileSync(img.path).toString('base64');
+                await sendWeChatImage(config.gatewayUrl, config.bridgeToken, messageId, b64);
+                mediaDelivered++;
+                log('INFO', 'Delivered outbound image via [[SEND_IMAGE]] directive', { messageId, file: path.basename(img.path), size: img.size });
+              } catch (err) {
+                log('WARN', 'Failed to deliver outbound image directive', { messageId, error: err instanceof Error ? err.message : String(err) });
+              }
+            }
+            for (const file of outboundFiles) {
+              if (file.size > 2 * 1024 * 1024) continue;
+              try {
+                const b64 = readFileSync(file.path).toString('base64');
+                await sendWeChatFile(config.gatewayUrl, config.bridgeToken, messageId, path.basename(file.path), b64);
+                mediaDelivered++;
+                log('INFO', 'Delivered outbound file via [[SEND_FILE]] directive', { messageId, file: path.basename(file.path), size: file.size });
+              } catch (err) {
+                log('WARN', 'Failed to deliver outbound file directive', { messageId, error: err instanceof Error ? err.message : String(err) });
+              }
+            }
+
             const safeMarkdown = redactSecrets(strippedResponse, [config.bridgeToken]);
             const effectiveViewMode = event.viewMode || config.defaultViewMode || 'auto';
             const pres = analyzeReplyPresentation(safeMarkdown, effectiveViewMode, config.readerThresholdChars);
@@ -600,6 +658,9 @@ async function main() {
                 mode: readerUrl ? 'reader_summary' : 'clean_text',
                 ok: true,
               });
+            } else if (outcome.ok && mediaDelivered > 0) {
+              repliedViaMcp = true;
+              deliveredParts = mediaDelivered;
             } else {
               const stillPending = await isMessageStillPending(
                 config.gatewayUrl,

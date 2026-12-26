@@ -25,9 +25,13 @@ const CREATE_ATTACHMENTS = 'CREATE TABLE IF NOT EXISTS attachments (message_id T
 const CREATE_REPLY_DIGESTS = 'CREATE TABLE IF NOT EXISTS reply_digests (message_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(message_id,digest))';
 const PUSH_CONTEXT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PUSH_RECORD_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
-// Burst debounce: owner messages are held briefly so rapid follow-ups ("存", "重点看第三段") wake Grok Bot once.
+// Burst debounce: owner messages are held briefly so rapid follow-ups ("存", "重点看第三段") wake the agent once.
+// Pure media-only bursts (e.g. photo sent before the user types an instruction or picks more photos)
+// hold longer (10s quiet window / 25s max) and snap back to 3s as soon as instruction text arrives.
 export const DEBOUNCE_MS = 3000;
 export const MAX_DEBOUNCE_MS = 10000;
+export const MEDIA_DEBOUNCE_MS = 10000;
+export const MAX_MEDIA_DEBOUNCE_MS = 25000;
 const CREATE_GROK_BURST = 'CREATE TABLE IF NOT EXISTS grok_burst (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL, attachments TEXT NOT NULL, created INTEGER NOT NULL)';
 const CREATE_INSTANT_ACKS = 'CREATE TABLE IF NOT EXISTS instant_acks (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 const CREATE_OFFLINE_NOTICES = 'CREATE TABLE IF NOT EXISTS offline_notices (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
@@ -343,22 +347,41 @@ export class WeixinAccount extends DurableObject<Env> {
   const {targets,workers,offlineFallbackTarget}=this.availableRouteTargets();
   return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null,workspace:active.workspace||null,viewMode:active.viewMode||'auto',workerSessions:active.workerSessions},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
  }
- /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS (plain vars) override the defaults, e.g. in tests. */
+ /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS / GROK_MEDIA_DEBOUNCE_MS override defaults. */
  private debounceConfig() {
-  const env=this.env as Env & {GROK_DEBOUNCE_MS?:string;GROK_MAX_DEBOUNCE_MS?:string};
+  const env=this.env as Env & {GROK_DEBOUNCE_MS?:string;GROK_MAX_DEBOUNCE_MS?:string;GROK_MEDIA_DEBOUNCE_MS?:string};
   const read=(raw:string|undefined,fallback:number)=>{const n=raw===undefined||raw.trim()===''?NaN:Number(raw);return Number.isFinite(n)&&n>=0&&n<=60000?n:fallback;};
+  const hasExplicitDebounce=env.GROK_DEBOUNCE_MS!==undefined&&env.GROK_DEBOUNCE_MS.trim()!=='';
   const debounce=read(env.GROK_DEBOUNCE_MS,DEBOUNCE_MS);
-  return {debounce,max:Math.max(debounce,read(env.GROK_MAX_DEBOUNCE_MS,MAX_DEBOUNCE_MS))};
+  const max=Math.max(debounce,read(env.GROK_MAX_DEBOUNCE_MS,MAX_DEBOUNCE_MS));
+  const defaultMediaDebounce=hasExplicitDebounce?debounce:MEDIA_DEBOUNCE_MS;
+  const mediaDebounce=read(env.GROK_MEDIA_DEBOUNCE_MS,defaultMediaDebounce);
+  const mediaMax=Math.max(mediaDebounce,hasExplicitDebounce?Math.max(max,mediaDebounce*2):MAX_MEDIA_DEBOUNCE_MS);
+  return {debounce,max,mediaDebounce,mediaMax};
  }
  private burstRows() {
   return this.ctx.storage.sql.exec<{message_id:string;text:string;attachments:string;created:number}>('SELECT message_id,text,attachments,created FROM grok_burst ORDER BY seq').toArray();
+ }
+ private isMediaOnlyBurst(rows:readonly {text:string;attachments:string}[]):boolean {
+  if(!rows.length)return false;
+  let hasMedia=false;
+  for(const r of rows){
+   const strippedText=r.text.replace(/\[微信附件：[^\]]+\]/g,'').trim();
+   if(strippedText.length>0)return false;
+   if(r.attachments&&r.attachments!=='[]')hasMedia=true;
+  }
+  return hasMedia;
  }
  /** Time at which the pending burst must flush, or null when no burst is pending. */
  private burstDueAt():number|null {
   const rows=this.burstRows();
   if(!rows.length)return null;
-  const {debounce,max}=this.debounceConfig();
-  return Math.min(rows[rows.length-1]!.created+debounce,rows[0]!.created+max);
+  const cfg=this.debounceConfig();
+  const hasMedia=rows.some(r=>Boolean(r.attachments&&r.attachments!=='[]'));
+  const mediaOnly=this.isMediaOnlyBurst(rows);
+  const quiet=mediaOnly?cfg.mediaDebounce:cfg.debounce;
+  const cap=hasMedia?cfg.mediaMax:cfg.max;
+  return Math.min(rows[rows.length-1]!.created+quiet,rows[0]!.created+cap);
  }
  /** Moves a due (or, with force, any) pending burst into the durable webhook outbox as one event, then clears it. */
  private flushBurst(force=false) {
@@ -812,6 +835,7 @@ export class WeixinAccount extends DurableObject<Env> {
  }
  private deriveFallbackSessionTitle(rawText:string):string {
   const cleaned=rawText
+   .replace(/\[微信附件：[^\]]+\]/g,' ')
    .replace(/[\u0000-\u001f\u007f]/g,' ')
    .replace(/\s+/g,' ')
    .trim();
