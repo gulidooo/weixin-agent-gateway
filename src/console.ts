@@ -98,7 +98,7 @@ html,body{margin:0;overflow-x:hidden;background:var(--bg);color:var(--text);font
 
 /* Sticky 1st-level & 2nd-level Navigation */
 .nav-sticky{position:sticky;top:0;z-index:20;background:var(--nav-bg);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);margin:0 -16px 14px;padding:8px 16px 10px;border-bottom:1px solid var(--border)}
-.nav-l1{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:4px}
+.nav-l1{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:4px}
 .nav-l1-btn{border:none;background:transparent;color:var(--muted);border-radius:10px;padding:8px 4px;font-size:13.5px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;transition:background .15s,color .15s}
 .nav-l1-btn.active{background:var(--accent);color:#fff}
 .nav-pill{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:999px;font-size:10.5px;font-weight:800;background:var(--accent-soft);color:var(--accent)}
@@ -316,58 +316,60 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
 .auth-fallback{margin-top:14px;text-align:left}
 .auth-fallback summary{font-size:12.5px;color:var(--muted);cursor:pointer;user-select:none}
 .auth-fallback .row{margin-top:10px}
+.policy-fold summary{font-size:13.5px;font-weight:700;color:var(--text);cursor:pointer;user-select:none;list-style:none}
+.policy-fold[open] summary{margin-bottom:14px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div id="authView" class="card auth-box" hidden>
-    <h1 class="auth-title">Weixin Agent Gateway 控制台</h1>
-    <p>网址零密钥设计：已绑定设备直接 <strong>刷脸进入</strong>；新设备（含 Safari / 家人手机）请发起 <strong>安全设备配对</strong>，由主人在微信回复批准即可登录。</p>
-    <button type="button" class="btn btn-primary passkey-btn" id="passkeyLoginBtn" hidden>🔓 使用 Face ID / Touch ID 刷脸登录</button>
+    <h1 class="auth-title">Weixin Agent 控制台</h1>
+    <p>刷脸登录，或发起设备配对由微信批准</p>
+    <button type="button" class="btn btn-primary passkey-btn" id="passkeyLoginBtn" hidden>🔓 Face ID 刷脸登录</button>
     <div class="pair-box">
       <div class="row">
-        <input type="text" id="pairDeviceInput" maxlength="48" placeholder="设备备注（如：我的 Safari / 老婆的 iPhone）" autocomplete="off">
+        <input type="text" id="pairDeviceInput" maxlength="48" placeholder="设备备注（如 Safari）" autocomplete="off">
         <button type="button" class="btn btn-primary" id="startPairBtn">📱 请求登录</button>
       </div>
       <div id="pairActiveBox" class="form-stack" hidden>
         <div class="pair-code" id="pairCodeText">000-000</div>
-        <div class="pair-hint" id="pairCountdownText">等待主人批准中（2 分钟内有效）…</div>
+        <div class="pair-hint" id="pairCountdownText">等待批准（2 分钟有效）</div>
         <div class="pair-hint">
-          <div>👑 <strong>主人本人</strong>：在微信回复 <strong>批准 <span id="pairCodeOwnerHint"></span></strong></div>
-          <div>👨‍👩‍👧 <strong>家人加入</strong>：把排队号告诉主人，主人在微信回复 <strong>批准家人 <span id="pairCodeFamilyHint"></span></strong>（或在控制台一键点批准）</div>
+          <div>👑 本人：微信发 <strong>批准 <span id="pairCodeOwnerHint"></span></strong></div>
+          <div>👨‍👩‍👧 家人：主人发 <strong>批准家人 <span id="pairCodeFamilyHint"></span></strong></div>
         </div>
         <div class="pipe-ops">
-          <button type="button" class="btn btn-sm" id="cancelPairBtn">取消配对</button>
-          <button type="button" class="btn btn-sm" id="regenPairBtn">重新生成</button>
+          <button type="button" class="btn btn-sm" id="cancelPairBtn">取消</button>
+          <button type="button" class="btn btn-sm" id="regenPairBtn">刷新码</button>
         </div>
       </div>
     </div>
     <details class="auth-fallback">
-      <summary>高级：使用管理员口令 / Token 解锁</summary>
+      <summary>管理员令牌登录</summary>
       <div class="row">
-        <input type="password" id="unlockInput" placeholder="输入管理员口令或 Token" autocomplete="off">
+        <input type="password" id="unlockInput" placeholder="输入令牌或口令" autocomplete="off">
         <button type="button" class="btn btn-primary" id="unlockBtn">解锁</button>
       </div>
     </details>
     <p id="authErr" class="auth-err"></p>
   </div>
 
-  <!-- FAMILY ISOLATED VIEW (2 clean tabs: 对话工作台 | 我的会话; zero Owner data or WeChat pollution) -->
+  <!-- FAMILY ISOLATED VIEW (2 clean tabs: 对话 | 会话) -->
   <div id="familyView" hidden>
     <div class="head">
       <h1><span class="dot on"></span><span id="familyHeaderTitle">家庭 AI 助手</span></h1>
       <div class="head-btns">
-        <button type="button" class="btn" id="familyPasskeyBtn">🔐 Face ID</button>
+        <button type="button" class="btn" id="familyPasskeyBtn">🔐 刷脸</button>
         <button type="button" class="btn" id="familyRefreshBtn">刷新</button>
         <button type="button" class="btn" id="familyLogoutBtn">退出</button>
       </div>
     </div>
     <div id="familyActivateBanner" class="bookmark-banner" hidden></div>
-    <div id="familyGuardrailBanner" class="guardrail-pill">🛡️ 独立私密空间：你的对话仅本人可见、不发主人微信，已自动开启敏感目录安全围栏。</div>
+    <div id="familyGuardrailBanner" class="guardrail-pill">🛡️ 家人私密空间 · 独立沙箱</div>
     <div class="nav-sticky">
       <div class="nav-l2" id="familyNav">
-        <button type="button" class="nav-l2-btn active" data-ftab="chat">💬 对话工作台</button>
-        <button type="button" class="nav-l2-btn" data-ftab="sessions">🗂️ 我的会话</button>
+        <button type="button" class="nav-l2-btn active" data-ftab="chat">💬 对话</button>
+        <button type="button" class="nav-l2-btn" data-ftab="sessions">🗂️ 会话</button>
       </div>
     </div>
 
@@ -377,22 +379,22 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
           <span id="familySessTitle">默认对话</span>
           <button type="button" class="btn btn-sm" id="familyQuickNewBtn">+ 新对话</button>
         </div>
-        <div class="card-title"><span>⚡ 动态选择可用 AI 引擎</span><span class="muted" id="familyEngineHint"></span></div>
+        <div class="card-title"><span>⚡ 选择引擎</span><span class="muted" id="familyEngineHint"></span></div>
         <div class="chips" id="familyRouteChips"></div>
         <div class="sec-block">
           <div class="family-chat-list" id="familyChatHost">
-            <div class="muted">在下方输入问题或选图，回答将直接显示在这里。</div>
+            <div class="muted">输入问题开始对话</div>
           </div>
         </div>
         <div class="sec-block form-stack">
           <div class="row">
-            <input type="text" id="familyInput" maxlength="4000" placeholder="输入你的问题，或输入一句话点「✨ 增强」…">
+            <input type="text" id="familyInput" maxlength="4000" placeholder="输入问题…">
             <button type="button" class="btn btn-primary" id="familySendBtn">发送</button>
           </div>
           <div class="pipe-ops">
             <input type="file" id="familyFileInput" class="file-input-hidden" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.docx">
-            <button type="button" class="btn btn-sm" id="familyPickFileBtn">📎 选图/文件</button>
-            <button type="button" class="btn btn-sm btn-primary" id="familyEnhanceBtn">✨ 增强提示词</button>
+            <button type="button" class="btn btn-sm" id="familyPickFileBtn">📎 附件</button>
+            <button type="button" class="btn btn-sm btn-primary" id="familyEnhanceBtn">✨ 增强</button>
           </div>
           <div id="familyFilesChips" class="att-chips" hidden></div>
         </div>
@@ -401,17 +403,17 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
 
     <section id="panel-family-sessions" class="ftab-panel" hidden>
       <div class="card">
-        <div class="card-title"><span>🗂️ 我的历史会话（完全隔离）</span><span class="muted" id="familySessCount"></span></div>
+        <div class="card-title"><span>🗂️ 历史会话</span><span class="muted" id="familySessCount"></span></div>
         <div class="row sess-create-bar">
-          <input type="text" id="familyNewSessInput" maxlength="48" placeholder="新对话名称（可留空）">
+          <input type="text" id="familyNewSessInput" maxlength="48" placeholder="新对话名称">
           <button type="button" class="btn btn-primary" id="familyNewSessBtn">+ 新建</button>
         </div>
         <div class="sess-list" id="familySessList"></div>
       </div>
       <div class="card">
-        <div class="card-title"><span>🔍 搜索我的记录</span></div>
+        <div class="card-title"><span>🔍 搜索记录</span></div>
         <div class="row search-bar">
-          <input type="text" id="familySearchInput" maxlength="80" placeholder="输入关键词搜索自己的历史对话…">
+          <input type="text" id="familySearchInput" maxlength="80" placeholder="搜索关键词…">
           <button type="button" class="btn btn-primary" id="familySearchBtn">搜索</button>
         </div>
         <div class="search-results" id="familySearchHost"></div>
@@ -419,26 +421,15 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     </section>
   </div>
 
-  <!-- OWNER FULL CONSOLE (Reorganized 4-Tab IA: 工作台 | 会话 | 节点 | 系统) -->
+  <!-- OWNER CLEAN 3-TAB CONSOLE (工作台 | 会话 | 设置) -->
   <div id="appView" hidden>
     <div class="head">
-      <h1><span class="dot" id="connDot"></span>网关实时控制台</h1>
+      <h1><span class="dot" id="connDot"></span>控制台</h1>
       <div class="head-btns">
         <button type="button" class="btn btn-primary" id="visaCenterBtn">🛂 签证</button>
-        <span class="badge warn" id="restrictedRoleBadge" hidden>受限会话</span>
         <button type="button" class="btn" id="liveToggleBtn">实时: 开</button>
         <button type="button" class="btn" id="refreshBtn">刷新</button>
         <button type="button" class="btn" id="logoutBtn">退出</button>
-      </div>
-    </div>
-
-    <div id="bookmarkSetupBanner" class="bookmark-banner" hidden>
-      <div class="banner-row">
-        <div>
-          <strong id="bookmarkBannerTitle">✅ 签证已激活！</strong>
-          <div class="muted" id="bookmarkBannerDesc">当前地址已清理为纯净 /console，可放心保存书签或「添加到主屏幕」，并建议在「🛂 签证」里绑定 Face ID。</div>
-        </div>
-        <button type="button" class="btn btn-sm" id="dismissBookmarkBannerBtn">知道了</button>
       </div>
     </div>
 
@@ -446,8 +437,7 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
       <div class="nav-l1" id="navL1">
         <button type="button" class="nav-l1-btn active" data-tab="work"><span>工作台</span><span class="nav-pill" id="badgeWork" hidden>0</span></button>
         <button type="button" class="nav-l1-btn" data-tab="sessions"><span>会话</span><span class="nav-pill" id="badgeSessions" hidden>0</span></button>
-        <button type="button" class="nav-l1-btn" data-tab="nodes"><span>节点</span><span class="nav-pill" id="badgeNodes" hidden>0</span></button>
-        <button type="button" class="nav-l1-btn" data-tab="system"><span>系统</span><span class="nav-pill" id="badgeMonitor" hidden>0</span></button>
+        <button type="button" class="nav-l1-btn" data-tab="settings"><span>设置</span><span class="nav-pill" id="badgeNodes" hidden>0</span></button>
       </div>
       <div class="nav-l2" id="navL2"></div>
     </div>
@@ -455,131 +445,69 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
     <div id="approvalsHost"></div>
     <div id="errorHost"></div>
 
-    <!-- TAB 1: 工作台（派发与宏 | 定时任务） -->
+    <!-- TAB 1: 工作台（派发 + 实时任务干预） -->
     <section id="panel-work-compose" class="tab-panel">
       <div id="workLivePill" class="live-pill-bar" hidden>
-        <span class="live-pill-text" id="workLivePillText">⚡ 本地任务执行中…</span>
-        <span class="badge info">📺 看直播</span>
+        <span class="live-pill-text" id="workLivePillText">⚡ 执行中…</span>
+        <span class="badge info">📺 进度</span>
       </div>
 
       <div id="stagedBox" class="banner banner-task" hidden>
         <div class="banner-row banner-head">
-          <strong id="stagedTitle">📎 暂存附件篮</strong>
+          <strong id="stagedTitle">📎 暂存附件</strong>
           <span class="muted" id="stagedMeta"></span>
         </div>
         <div id="stagedList" class="staged-list"></div>
         <div class="row staged-input-row">
-          <input type="text" id="stagedInput" maxlength="2000" placeholder="输入处理指令（留空则直接分析）…">
+          <input type="text" id="stagedInput" maxlength="2000" placeholder="输入处理指令…">
         </div>
         <div class="pipe-ops">
-          <button type="button" class="btn btn-sm btn-primary" id="flushStagedBtn">▶ 打包发给当前 Agent</button>
-          <button type="button" class="btn btn-sm btn-danger" id="clearStagedBtn">🗑 清空暂存</button>
+          <button type="button" class="btn btn-sm btn-primary" id="flushStagedBtn">▶ 打包发送</button>
+          <button type="button" class="btn btn-sm btn-danger" id="clearStagedBtn">清空</button>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-title"><span>⚡ 快捷派发任务（支持多图原子同发 · ✨ 增强 · 🔀 多模型对照）</span><span class="muted" id="routeHint"></span></div>
+        <div class="card-title"><span>⚡ 派发任务</span><span class="muted" id="routeHint"></span></div>
         <div class="form-stack">
           <div class="row">
-            <input type="text" id="dispatchInput" maxlength="4000" placeholder="直接发任务，或输入一句话点「✨ 增强」…">
+            <input type="text" id="dispatchInput" maxlength="4000" placeholder="输入指令，结果自动发回微信…">
             <button type="button" class="btn btn-primary" id="dispatchBtn">发送</button>
           </div>
           <div class="pipe-ops">
             <input type="file" id="dispatchFileInput" class="file-input-hidden" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.zip">
-            <button type="button" class="btn btn-sm" id="dispatchPickFileBtn">📎 选图/文件</button>
-            <button type="button" class="btn btn-sm btn-primary" id="openPromptEnhanceBtn">✨ 增强提示词</button>
-            <button type="button" class="btn btn-sm" id="toggleCompareModeBtn">🔀 多模型对照</button>
+            <button type="button" class="btn btn-sm" id="dispatchPickFileBtn">📎 附件</button>
+            <button type="button" class="btn btn-sm btn-primary" id="openPromptEnhanceBtn">✨ 增强</button>
           </div>
           <div id="dispatchFilesChips" class="att-chips" hidden></div>
-          <div id="inlineCompareBox" class="compare-inline form-stack" hidden>
-            <div class="card-title"><span>🔀 多模型并行对照（同题双路并发，在抽屉里左右切换评审）</span><span class="muted" id="pkCountHint"></span></div>
-            <div class="form-row">
-              <select id="pkTargetA"></select>
-              <span class="muted">对照</span>
-              <select id="pkTargetB"></select>
-            </div>
-            <div class="pipe-ops">
-              <button type="button" class="btn btn-sm btn-primary" id="startPkBtn">▶ 发起多模型对照</button>
-              <button type="button" class="btn btn-sm" id="togglePkHistBtn">历史对照记录</button>
-            </div>
-            <div class="pipe-list" id="pkHistoryHost" hidden></div>
-          </div>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="pipelineCard" hidden>
         <div class="card-title">
-          <span>🎯 快捷场景宏（一键执行）</span>
-          <button type="button" class="btn btn-sm btn-primary" id="newMacroBtn">+ 新建宏</button>
+          <span>📡 运行中与队列</span>
+          <span class="muted" id="pollHint"></span>
         </div>
-        <div id="macroEditorBox" class="form-stack sec-block" hidden>
-          <div class="form-row">
-            <input type="text" id="macroIconInput" maxlength="8" placeholder="图标如 📈">
-            <input type="text" id="macroNameInput" maxlength="48" placeholder="宏名称（如：腾讯收盘分析）">
-          </div>
-          <textarea id="macroPromptInput" maxlength="6000" placeholder="提示词模板，可用 {{标的}} 或 {{主题}} 作为每次运行时的填空变量…"></textarea>
-          <div class="form-row">
-            <select id="macroTargetSelect"><option value="">路由：跟随当前会话</option></select>
-            <select id="macroWsSelect"><option value="">工作区：跟随当前会话</option></select>
-          </div>
-          <div class="pipe-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="saveMacroBtn">保存快捷宏</button>
-            <button type="button" class="btn btn-sm" id="cancelMacroBtn">取消</button>
-          </div>
+        <div id="outboxOpsRow" class="pipe-ops outbox-ops" hidden>
+          <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 重试队列</button>
+          <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">清空队列</button>
         </div>
-        <div class="macro-grid" id="macroListHost"></div>
+        <div class="pipe-list" id="pipelineHost"></div>
       </div>
     </section>
 
-    <section id="panel-work-jobs" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title">
-          <span>⏰ 定时任务中心（原生 DO Alarm · 北京时间 UTC+8）</span>
-          <button type="button" class="btn btn-sm btn-primary" id="toggleJobFormBtn">+ 新建定时任务</button>
-        </div>
-        <div id="jobFormBox" class="form-stack sec-block" hidden>
-          <input type="text" id="jobNameInput" maxlength="64" placeholder="任务名称（如：港股收盘腾讯技术面分析）">
-          <textarea id="jobPromptInput" maxlength="6000" placeholder="到点自动发送给 Agent 执行的指令（结果将自动生成报告推送到微信）…"></textarea>
-          <div class="form-row">
-            <select id="jobKindSelect">
-              <option value="weekdays">工作日（周一至周五）</option>
-              <option value="daily">每天定时</option>
-              <option value="interval">固定间隔（分钟）</option>
-              <option value="once">一次性指定时间</option>
-            </select>
-            <input type="time" id="jobTimeInput" value="16:15">
-            <input type="number" id="jobIntervalInput" min="5" max="10080" value="60" placeholder="分钟" hidden>
-            <input type="datetime-local" id="jobOnceInput" hidden>
-          </div>
-          <div class="form-row">
-            <select id="jobTargetSelect"><option value="">路由：默认当前路由</option></select>
-            <select id="jobWsSelect"><option value="">工作区：默认</option></select>
-          </div>
-          <div class="pipe-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="saveJobBtn">保存并启用</button>
-            <button type="button" class="btn btn-sm" id="cancelJobBtn">取消</button>
-          </div>
-        </div>
-        <div class="pipe-list" id="jobsListHost"></div>
-      </div>
-      <div class="card">
-        <div class="card-title"><span>🧾 最近定时执行记录</span><span class="muted" id="jobRunsHint"></span></div>
-        <div class="pipe-list" id="jobRunsHost"></div>
-      </div>
-    </section>
-
-    <!-- TAB 2: 会话（全部会话 | 全局检索；对话详情以三段式底部抽屉弹出） -->
+    <!-- TAB 2: 会话（全部会话 | 检索） -->
     <section id="panel-sessions-list" class="tab-panel" hidden>
       <div class="card">
         <div class="card-title">
-          <span>💬 会话管理</span>
+          <span>💬 会话</span>
           <div class="sess-head-right">
             <span class="muted" id="sessCountHint"></span>
             <button type="button" class="btn btn-sm" id="sessSortBtn">⇅ 最近活跃</button>
           </div>
         </div>
         <div class="row sess-create-bar">
-          <input type="text" id="newSessInput" maxlength="64" placeholder="新会话名称（可留空自动命名）">
+          <input type="text" id="newSessInput" maxlength="64" placeholder="新会话名称（可留空）">
           <button type="button" class="btn btn-primary" id="newSessBtn">+ 新建</button>
         </div>
         <div class="sess-list" id="sessList"></div>
@@ -588,153 +516,121 @@ mark.hl{background:var(--warn-soft);color:var(--text);padding:0 3px;border-radiu
 
     <section id="panel-sessions-search" class="tab-panel" hidden>
       <div class="card">
-        <div class="card-title"><span>🔍 全局对话检索（FTS5 中文全文）</span><span class="muted" id="searchCountHint"></span></div>
+        <div class="card-title"><span>🔍 全文检索</span><span class="muted" id="searchCountHint"></span></div>
         <div class="row search-bar">
-          <input type="text" id="searchInput" maxlength="100" placeholder="输入关键词搜索所有历史会话，如：腾讯、水印、像素…">
+          <input type="text" id="searchInput" maxlength="100" placeholder="输入关键词…">
           <button type="button" class="btn btn-primary" id="searchBtn">搜索</button>
         </div>
         <div id="searchHistoryBox" class="search-hist" hidden>
           <div class="search-hist-head">
-            <span class="search-hist-lbl">🕒 历史搜索</span>
-            <button type="button" class="search-hist-clear" id="clearSearchHistBtn">🗑 清空历史</button>
+            <span class="search-hist-lbl">最近搜索</span>
+            <button type="button" class="search-hist-clear" id="clearSearchHistBtn">清空</button>
           </div>
           <div class="search-hist-chips" id="searchHistoryChips"></div>
         </div>
         <div class="search-filters" id="searchFilters">
-          <button type="button" class="filter-pill active" data-role="">全部消息</button>
-          <button type="button" class="filter-pill" data-role="user">只看我说</button>
-          <button type="button" class="filter-pill" data-role="assistant">只看回复</button>
-          <button type="button" class="filter-pill" id="searchScopeBtn">范围：全部会话</button>
+          <button type="button" class="filter-pill active" data-role="">全部</button>
+          <button type="button" class="filter-pill" data-role="user">我说</button>
+          <button type="button" class="filter-pill" data-role="assistant">回复</button>
+          <button type="button" class="filter-pill" id="searchScopeBtn">全部会话</button>
         </div>
         <div class="search-results" id="searchResults">
-          <div class="muted">输入关键词后点搜索，命中结果会以底部抽屉打开对应会话并精准定位那一轮。</div>
+          <div class="muted">输入关键词搜索历史对话</div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 3: 节点（路由与引擎合一 | 远程文件与 Git） -->
+    <!-- TAB 3: 设置（节点 | 定时与策略） -->
     <section id="panel-nodes-main" class="tab-panel" hidden>
       <div class="card">
-        <div class="card-title"><span>🧭 路由切换与在线节点</span><span class="muted" id="workerCount"></span></div>
+        <div class="card-title"><span>🧭 路由与节点</span><span class="muted" id="workerCount"></span></div>
         <div class="chips" id="routeChips"></div>
         <div id="localConfigCard" class="sec-block">
           <div id="cloudAgentHint" class="muted cloud-hint" hidden></div>
           <div id="modelSection">
-            <div class="card-title"><span id="modelCardTitle">模型选择</span><button type="button" class="btn btn-sm" id="toggleAllModels">展开全部</button></div>
+            <div class="card-title"><span id="modelCardTitle">模型</span><button type="button" class="btn btn-sm" id="toggleAllModels">全部</button></div>
             <div class="chips" id="modelChips"></div>
           </div>
           <div id="effortSection" class="sec-block" hidden>
-            <div class="card-title"><span id="effortCardTitle">推理强度（Effort / Thinking）</span></div>
+            <div class="card-title"><span id="effortCardTitle">推理强度</span></div>
             <div class="chips" id="effortChips"></div>
           </div>
           <div id="wsSection" class="sec-block">
-            <div class="card-title"><span>本地工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>展开全部</button></div>
+            <div class="card-title"><span>工作区</span><button type="button" class="btn btn-sm" id="toggleAllWs" hidden>全部</button></div>
             <div class="chips" id="wsChips"></div>
           </div>
         </div>
         <div class="sec-block">
-          <div class="card-title"><span>🖥️ 在线节点健康与维护</span></div>
+          <div class="card-title"><span>🖥️ 在线节点</span></div>
           <div class="node-list" id="nodeHealthList"></div>
         </div>
       </div>
     </section>
 
-    <section id="panel-nodes-files" class="tab-panel" hidden>
+    <section id="panel-work-jobs" class="tab-panel" hidden>
       <div class="card">
         <div class="card-title">
-          <span>📁 远程 Mac 工作区文件 & Git 浏览器（0 Token 直连）</span>
-          <button type="button" class="btn btn-sm" id="wsBrowseRefreshBtn">刷新</button>
+          <span>⏰ 定时任务</span>
+          <button type="button" class="btn btn-sm btn-primary" id="toggleJobFormBtn">+ 新建</button>
         </div>
-        <div class="form-stack">
+        <div id="jobFormBox" class="form-stack sec-block" hidden>
+          <input type="text" id="jobNameInput" maxlength="64" placeholder="任务名称">
+          <textarea id="jobPromptInput" maxlength="6000" placeholder="到点发送的指令…"></textarea>
           <div class="form-row">
-            <select id="wsBrowseWorkerSel"></select>
-            <select id="wsBrowseWsSel"></select>
+            <select id="jobKindSelect">
+              <option value="weekdays">工作日</option>
+              <option value="daily">每天</option>
+              <option value="interval">固定间隔</option>
+              <option value="once">单次</option>
+            </select>
+            <input type="time" id="jobTimeInput" value="16:15">
+            <input type="number" id="jobIntervalInput" min="5" max="10080" value="60" placeholder="分钟" hidden>
+            <input type="datetime-local" id="jobOnceInput" hidden>
+          </div>
+          <div class="form-row">
+            <select id="jobTargetSelect"><option value="">路由：默认</option></select>
+            <select id="jobWsSelect"><option value="">工作区：默认</option></select>
           </div>
           <div class="pipe-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="wsModeFilesBtn">📁 目录文件</button>
-            <button type="button" class="btn btn-sm" id="wsModeGitBtn">🌿 Git 状态</button>
-          </div>
-          <div id="wsBrowseCrumb" class="ws-crumb"></div>
-          <div id="wsBrowseHost" class="pipe-list">
-            <div class="muted">选择一个在线 Mac 节点与工作区即可浏览文件或 Git 改动。</div>
+            <button type="button" class="btn btn-sm btn-primary" id="saveJobBtn">保存</button>
+            <button type="button" class="btn btn-sm" id="cancelJobBtn">取消</button>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- TAB 4: 系统（实时监控 | 效能与日志 | 策略与签证） -->
-    <section id="panel-system-monitor" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title">
-          <span>📡 网关实时进度与人工干预</span>
-          <span class="muted" id="pollHint">等待数据…</span>
-        </div>
-        <div class="metrics" id="metricsHost"></div>
-        <div id="outboxOpsRow" class="pipe-ops outbox-ops" hidden>
-          <button type="button" class="btn btn-sm btn-primary" id="flushOutboxBtn">↻ 立即重试投递队列</button>
-          <button type="button" class="btn btn-sm btn-danger" id="clearOutboxBtn">🗑 清空待投递队列</button>
-        </div>
-        <div class="pipe-list" id="pipelineHost"></div>
-      </div>
-    </section>
-
-    <section id="panel-system-logs" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title"><span>📊 近 7 天节点效能与耗时统计</span><span class="muted" id="teleSummaryHint"></span></div>
-        <div class="tele-grid" id="teleKpisHost"></div>
-        <div class="pipe-list" id="teleNodesHost"></div>
+        <div class="pipe-list" id="jobsListHost"></div>
       </div>
       <div class="card">
-        <div class="card-title">
-          <span>🧾 网关实时事件流</span>
-          <span class="muted" id="eventsCountHint"></span>
-        </div>
-        <div class="ev-list" id="eventsHost"></div>
+        <div class="card-title"><span>最近执行</span><span class="muted" id="jobRunsHint"></span></div>
+        <div class="pipe-list" id="jobRunsHost"></div>
       </div>
-    </section>
-
-    <section id="panel-system-policy" class="tab-panel" hidden>
-      <div class="card">
-        <div class="card-title">
-          <span>🛂 多租户签证 & Face ID 安全中心</span>
-          <button type="button" class="btn btn-sm btn-primary" id="policyOpenVisaBtn">+ 签发签证 / 绑定 Face ID</button>
-        </div>
-        <div class="muted" id="visaSummaryHint">支持为自己签发「一次性 Safari 接力 + Face ID 刷脸」，以及为家人签发「独立隔离空间 + 敏感目录围栏」受限签证。</div>
-        <div class="pipe-list sec-block" id="visasListHost"></div>
-        <div class="pipe-list sec-block" id="bookmarksListHost"></div>
-      </div>
-      <div class="card" id="gwPolicyCard">
-        <div class="card-title">
-          <span>⚙️ 附件暂存与消息防抖策略</span>
-          <span class="muted" id="gwPolicySummary"></span>
-        </div>
-        <div>
-          <div class="card-title"><span>纯图片/文件暂存模式（解决微信不能图文同发）</span></div>
-          <div class="chips-grid-3" id="stagingModeChips"></div>
-        </div>
-        <div class="sec-block">
-          <div class="card-title"><span>消息合并防抖窗口（连发消息 / 大图上传等待合并）</span></div>
-          <div class="chips-grid-2" id="debounceChips"></div>
-        </div>
-        <div id="stageTtlSection" class="sec-block">
-          <div class="card-title"><span>暂存篮有效期</span></div>
-          <div class="chips-grid-3" id="stageTtlChips"></div>
-        </div>
-        <div class="sec-block">
-          <div class="summary-box" id="gwPolicyExplain"></div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title"><span>📖 微信回复显示模式与队列维护</span></div>
-        <div class="chips-grid-3" id="viewChips"></div>
-        <div class="sec-block">
-          <div class="pipe-ops">
-            <button type="button" class="btn btn-sm btn-primary" id="policyFlushOutboxBtn">↻ 重试待投递队列</button>
-            <button type="button" class="btn btn-sm btn-danger" id="policyClearOutboxBtn">🗑 清空待投递队列</button>
-            <button type="button" class="btn btn-sm btn-warn" id="policyClearStagedBtn">🧹 清空暂存附件篮</button>
+      <details class="card policy-fold" id="gwPolicyCard">
+        <summary>⚙️ 网关策略与维护 <span class="muted" id="gwPolicySummary"></span></summary>
+        <div class="form-stack">
+          <div>
+            <div class="card-title"><span>纯附件暂存</span></div>
+            <div class="chips-grid-3" id="stagingModeChips"></div>
           </div>
+          <div class="sec-block">
+            <div class="card-title"><span>消息防抖窗口</span></div>
+            <div class="chips-grid-2" id="debounceChips"></div>
+          </div>
+          <div id="stageTtlSection" class="sec-block">
+            <div class="card-title"><span>暂存时长</span></div>
+            <div class="chips-grid-3" id="stageTtlChips"></div>
+          </div>
+          <div class="sec-block">
+            <div class="card-title"><span>回复显示模式</span></div>
+            <div class="chips-grid-3" id="viewChips"></div>
+          </div>
+          <div class="sec-block">
+            <div class="pipe-ops">
+              <button type="button" class="btn btn-sm btn-primary" id="policyFlushOutboxBtn">↻ 重试队列</button>
+              <button type="button" class="btn btn-sm btn-danger" id="policyClearOutboxBtn">清空队列</button>
+              <button type="button" class="btn btn-sm btn-warn" id="policyClearStagedBtn">清空暂存</button>
+            </div>
+          </div>
+          <div id="gwPolicyExplain" hidden></div>
         </div>
-      </div>
+      </details>
     </section>
   </div>
 </div>
@@ -841,17 +737,6 @@ const activationError = ${activationErrorJson};
 if (shouldStripQuery && window.history && window.history.replaceState) {
   window.history.replaceState(null, '', '/console');
 }
-if (activationNotice) {
-  const bBanner = document.getElementById('bookmarkSetupBanner');
-  if (bBanner) {
-    document.getElementById('bookmarkBannerTitle').textContent = '✅ 签证已激活（原激活链接已自动焚毁）';
-    document.getElementById('bookmarkBannerDesc').textContent = activationNotice;
-    bBanner.hidden = false;
-  }
-} else if (isBookmarkSetup) {
-  const bBanner = document.getElementById('bookmarkSetupBanner');
-  if (bBanner) bBanner.hidden = false;
-}
 if (activationError) {
   const errEl = document.getElementById('authErr');
   if (errEl) errEl.textContent = activationError;
@@ -859,30 +744,24 @@ if (activationError) {
 
 const NAV_SCHEMA = {
   work: [
-    { id: 'compose', label: '派发与宏', panel: 'panel-work-compose' },
-    { id: 'jobs', label: '定时任务', panel: 'panel-work-jobs' },
+    { id: 'compose', label: '工作台', panel: 'panel-work-compose' },
   ],
   sessions: [
     { id: 'list', label: '全部会话', panel: 'panel-sessions-list' },
-    { id: 'search', label: '全局检索', panel: 'panel-sessions-search' },
+    { id: 'search', label: '检索', panel: 'panel-sessions-search' },
   ],
-  nodes: [
-    { id: 'main', label: '路由与引擎', panel: 'panel-nodes-main' },
-    { id: 'files', label: '文件与 Git', panel: 'panel-nodes-files' },
-  ],
-  system: [
-    { id: 'monitor', label: '实时监控', panel: 'panel-system-monitor' },
-    { id: 'logs', label: '效能与日志', panel: 'panel-system-logs' },
-    { id: 'policy', label: '策略与签证', panel: 'panel-system-policy' },
+  settings: [
+    { id: 'nodes', label: '节点', panel: 'panel-nodes-main' },
+    { id: 'jobs', label: '定时与策略', panel: 'panel-work-jobs' },
   ],
 };
 
 let activeTab = 'work';
-let activeSub = { work: 'compose', sessions: 'list', nodes: 'main', system: 'monitor' };
+let activeSub = { work: 'compose', sessions: 'list', settings: 'nodes' };
 try {
-  const savedTab = sessionStorage.getItem('wx_console_tab_v2');
+  const savedTab = sessionStorage.getItem('wx_console_tab_v3');
   if (savedTab && NAV_SCHEMA[savedTab]) activeTab = savedTab;
-  const savedSub = JSON.parse(sessionStorage.getItem('wx_console_sub_v2') || '{}');
+  const savedSub = JSON.parse(sessionStorage.getItem('wx_console_sub_v3') || '{}');
   if (savedSub && typeof savedSub === 'object') activeSub = { ...activeSub, ...savedSub };
 } catch {}
 
@@ -985,7 +864,7 @@ function renderNav() {
     b.textContent = sub.label;
     b.addEventListener('click', () => {
       activeSub[activeTab] = sub.id;
-      try { sessionStorage.setItem('wx_console_sub_v2', JSON.stringify(activeSub)); } catch {}
+      try { sessionStorage.setItem('wx_console_sub_v3', JSON.stringify(activeSub)); } catch {}
       renderNav();
     });
     navL2.appendChild(b);
@@ -995,9 +874,6 @@ function renderNav() {
   for (const panel of document.querySelectorAll('.tab-panel')) {
     panel.hidden = panel.id !== targetPanel;
   }
-  if (activeTab === 'nodes' && curSub === 'files' && lastState) {
-    loadWsBrowser();
-  }
 }
 
 for (const btn of document.querySelectorAll('#navL1 .nav-l1-btn')) {
@@ -1005,7 +881,7 @@ for (const btn of document.querySelectorAll('#navL1 .nav-l1-btn')) {
     const tab = btn.dataset.tab;
     if (!tab || !NAV_SCHEMA[tab]) return;
     activeTab = tab;
-    try { sessionStorage.setItem('wx_console_tab_v2', activeTab); } catch {}
+    try { sessionStorage.setItem('wx_console_tab_v3', activeTab); } catch {}
     renderNav();
   });
 }
@@ -1830,27 +1706,22 @@ function renderPipeline(s) {
   const stagedList = p.stagedMedia || [];
 
   // 1st-level tab badges
-  const monBadge = document.getElementById('badgeMonitor');
-  const monCount = (p.inFlight || []).length + (p.outbox || []).length + (p.pendingMessages || []).length;
-  monBadge.hidden = monCount === 0;
-  monBadge.textContent = String(monCount);
-  monBadge.className = 'nav-pill' + ((p.outbox || []).length > 0 || (p.pendingMessages || []).length > 0 ? ' warn' : '');
-
   const workBadge = document.getElementById('badgeWork');
   if (workBadge) {
-    const wCount = stagedList.length + (p.inFlight || []).length;
+    const wCount = stagedList.length + (p.inFlight || []).length + (p.outbox || []).length + (p.pendingMessages || []).length;
     workBadge.hidden = wCount === 0;
     workBadge.textContent = String(wCount);
+    workBadge.className = 'nav-pill' + ((p.outbox || []).length > 0 ? ' warn' : '');
   }
 
-  // Compact live-task pill at the top of 工作台 so running tasks are visible without switching tabs
+  // Compact live-task pill at the top of 工作台
   const livePill = document.getElementById('workLivePill');
   const firstInf = (p.inFlight || [])[0];
   if (livePill) {
     if (firstInf) {
       livePill.hidden = false;
       document.getElementById('workLivePillText').textContent =
-        '⚡ ' + firstInf.workerId + ' 执行中（' + fmtAge(firstInf.ageMs) + '）：' + (firstInf.currentStep || firstInf.preview || '处理中');
+        '⚡ ' + firstInf.workerId + ' · ' + fmtAge(firstInf.ageMs) + ' · ' + (firstInf.currentStep || '执行中');
       livePill.onclick = () => openLiveStreamSheet(firstInf.messageId);
     } else {
       livePill.hidden = true;
@@ -1858,12 +1729,16 @@ function renderPipeline(s) {
   }
 
   const nodeBadge = document.getElementById('badgeNodes');
-  nodeBadge.hidden = (s.workers || []).length === 0;
-  nodeBadge.textContent = readyWorkers.length + '/' + (s.workers || []).length;
+  if (nodeBadge) {
+    nodeBadge.hidden = (s.workers || []).length === 0;
+    nodeBadge.textContent = readyWorkers.length + '/' + (s.workers || []).length;
+  }
 
   const sessBadge = document.getElementById('badgeSessions');
-  sessBadge.hidden = (s.sessions || []).length === 0;
-  sessBadge.textContent = String((s.sessions || []).length);
+  if (sessBadge) {
+    sessBadge.hidden = (s.sessions || []).length === 0;
+    sessBadge.textContent = String((s.sessions || []).length);
+  }
 
   // Error alerts banner
   const errHost = document.getElementById('errorHost');
@@ -1872,49 +1747,27 @@ function renderPipeline(s) {
     const box = document.createElement('div');
     box.className = 'banner banner-err';
     const title = document.createElement('strong');
-    title.textContent = '⚠️ 最近网关告警';
+    title.textContent = '⚠️ 网关告警';
     box.appendChild(title);
     if (p.lastGrokWebhookError) {
       const d = document.createElement('div');
       d.className = 'muted';
-      d.textContent = 'Grok Webhook 异常：HTTP ' + (p.lastGrokWebhookError.status || 0) + (p.lastGrokWebhookError.error ? ' · ' + p.lastGrokWebhookError.error : '') + '（' + (p.lastGrokWebhookError.at || '') + '）';
+      d.textContent = 'Grok HTTP ' + (p.lastGrokWebhookError.status || 0);
       box.appendChild(d);
     }
     if (p.lastError) {
       const d = document.createElement('div');
       d.className = 'muted';
-      d.textContent = '微信轮询异常：' + String(p.lastError.message || p.lastError);
+      d.textContent = String(p.lastError.message || p.lastError);
       box.appendChild(d);
     }
     errHost.appendChild(box);
   }
 
-  // Top 4 KPI counters
-  const metricsHost = document.getElementById('metricsHost');
-  clearEl(metricsHost);
-  const kpis = [
-    { val: String((p.inFlight || []).length), lbl: '本地执行中' },
-    { val: String((p.pendingMessages || []).length), lbl: '等待回复' },
-    { val: String(stagedList.length), lbl: '已暂存附件' },
-    { val: readyWorkers.length + '/' + (s.workers || []).length, lbl: '就绪 Mac' },
-  ];
-  for (const k of kpis) {
-    const m = document.createElement('div');
-    m.className = 'metric';
-    const v = document.createElement('div');
-    v.className = 'm-val';
-    v.textContent = k.val;
-    const l = document.createElement('div');
-    l.className = 'm-lbl';
-    l.textContent = k.lbl;
-    m.append(v, l);
-    metricsHost.appendChild(m);
-  }
-
   // Poll freshness hint
   const pollHint = document.getElementById('pollHint');
   const busy = (p.inFlight || []).length > 0 || (p.outbox || []).length > 0 || (p.pendingMessages || []).length > 0 || stagedList.length > 0 || (p.burstCount || 0) > 0 || Boolean(s.activeTask);
-  pollHint.textContent = (liveEnabled ? (busy ? '⚡ 3s 刷新' : '10s 轮询') : '已暂停') + ' · ' + fmtBjTime(p.now || Date.now());
+  if (pollHint) pollHint.textContent = (liveEnabled ? (busy ? '3s' : '10s') : '暂停') + ' · ' + fmtBjTime(p.now || Date.now());
   syncPolling(busy);
 
   // Staged media basket (Zero-LLM waiting for user instruction)
@@ -2021,16 +1874,15 @@ function renderPipeline(s) {
     });
   }
 
+  const pipeCard = document.getElementById('pipelineCard');
+  if (pipeCard) pipeCard.hidden = items.length === 0 && (p.burstCount || 0) === 0;
   if (items.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent =
-      p.burstCount > 0
-        ? p.burstMediaOnly
-          ? '已收到图片/文件（' + p.burstCount + ' 条），等待补充文字或进入暂存篮…'
-          : '正在合并连发消息（' + p.burstCount + ' 条）…'
-        : '当前无阻塞或运行中任务，网关管道通畅。';
-    pipeHost.appendChild(empty);
+    if (p.burstCount > 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = p.burstMediaOnly ? '等待补充文字…' : '正在合并连发消息…';
+      pipeHost.appendChild(empty);
+    }
   } else {
     for (const it of items) {
       const card = document.createElement('div');
@@ -2093,34 +1945,6 @@ function renderPipeline(s) {
       pipeHost.appendChild(card);
     }
   }
-
-  // Live gateway event stream
-  const eventsHost = document.getElementById('eventsHost');
-  const eventsCountHint = document.getElementById('eventsCountHint');
-  const evs = p.events || [];
-  eventsCountHint.textContent = '最近 ' + evs.length + ' 条';
-  clearEl(eventsHost);
-  if (evs.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '暂无近期网关事件，发一条消息即可看到实时流转轨迹。';
-    eventsHost.appendChild(empty);
-  } else {
-    for (const ev of evs) {
-      const row = document.createElement('div');
-      row.className = 'ev-row';
-      const dot = document.createElement('span');
-      dot.className = 'dot ev-dot ' + (ev.level === 'ok' ? 'on' : ev.level === 'warn' ? 'warn' : ev.level === 'error' ? 'err' : 'info');
-      const ts = document.createElement('span');
-      ts.className = 'ev-ts';
-      ts.textContent = fmtBjTime(ev.ts);
-      const body = document.createElement('div');
-      body.className = 'ev-body';
-      body.textContent = ev.summary + (ev.messageId ? ' [#' + ev.messageId.slice(-6) + ']' : '');
-      row.append(dot, ts, body);
-      eventsHost.appendChild(row);
-    }
-  }
 }
 
 function renderState(s) {
@@ -2135,15 +1959,11 @@ function renderState(s) {
   renderAuthGate();
   const isMaster = s?.auth?.isMaster !== false;
   const visaBtn = document.getElementById('visaCenterBtn');
-  const restrBadge = document.getElementById('restrictedRoleBadge');
-  const policyVisaBtn = document.getElementById('policyOpenVisaBtn');
   if (visaBtn) {
     visaBtn.hidden = !isMaster;
     const pCnt = (s.pendingPairings || []).length;
     visaBtn.textContent = pCnt > 0 ? '🛂 签证 (' + pCnt + ')' : '🛂 签证';
   }
-  if (restrBadge) restrBadge.hidden = isMaster;
-  if (policyVisaBtn) policyVisaBtn.hidden = !isMaster;
   const dot = document.getElementById('connDot');
   dot.className = 'dot' + (s.connected ? ' on' : '');
 
@@ -2522,14 +2342,8 @@ function renderState(s) {
     sessList.appendChild(row);
   }
 
-  // Render all extended panels cleanly on state sync
-  renderMacrosPanel(s);
-  renderPkPanel(s);
-  renderTelemetryPanel(s);
+  populateRouteAndWsSelects(s);
   renderScheduledJobsPanel(s);
-  renderVisasPanel(s);
-  renderBookmarksPanel(s);
-  syncWsBrowserSelectors(s);
   if (activeLiveTaskMsgId) refreshActiveLiveStreamView(s);
 }
 
@@ -2892,10 +2706,7 @@ function renderFamilyState(s) {
 
 // ===== Extended 5-Phase Interactive Controllers =====
 let pendingDispatchFiles = [];
-let editingMacroId = '';
 let activeLiveTaskMsgId = '';
-let wsBrowseMode = 'files';
-let wsBrowseSubpath = '';
 
 function fmtBytes(n) {
   const b = Number(n || 0);
@@ -2940,116 +2751,12 @@ function readFileAsBase64(file) {
   });
 }
 
-// --- Multi-Tenant Visa & Passkey Center ---
-function renderVisasPanel(s) {
-  const host = document.getElementById('visasListHost');
-  const hint = document.getElementById('visaSummaryHint');
-  if (!host) return;
-  clearEl(host);
-  if (s?.auth && !s.auth.isMaster) {
-    if (hint) hint.textContent = '🔒 当前为受限会话，仅支持在微信发「控制台」或通过主人 Face ID 进入后管理签证与 Passkey。';
-    return;
-  }
-  const visas = s.visas || [];
-  const pks = s.passkeys || [];
-  if (hint) hint.textContent = '当前有效签证 ' + visas.length + ' 张 · 已绑定 Face ID / Passkey ' + pks.length + ' 台（不限配额，按围栏硬隔离）';
-  if (visas.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '暂未签发多租户签证，点右上角「+ 签发签证 / 绑定 Face ID」为自己或家人签发一次性激活链接。';
-    host.appendChild(empty);
-    return;
-  }
-  for (const v of visas) {
-    const card = document.createElement('div');
-    card.className = 'visa-card' + (v.status === 'paused' ? ' paused' : '');
-    const top = document.createElement('div');
-    top.className = 'pipe-top';
-    const b = document.createElement('span');
-    b.className = 'badge ' + (v.role === 'family' ? 'ok' : v.role === 'owner_master' ? 'info' : 'warn');
-    b.textContent =
-      (v.role === 'family' ? '👨‍👩‍👧 家人受限签证' : v.role === 'owner_master' ? '👑 主人高权限签证' : '🔑 主人自用（受限）') +
-      (v.status === 'paused' ? ' · 已暂停' : '');
-    const tm = document.createElement('span');
-    tm.className = 'muted';
-    tm.textContent = '到期 ' + fmtBjDateTime(v.expiresAt);
-    top.append(b, tm);
-
-    const title = document.createElement('div');
-    title.className = 'pipe-preview';
-    title.textContent = v.label;
-
-    const meta = document.createElement('div');
-    meta.className = 'muted';
-    const gr = v.guardrails || {};
-    meta.textContent =
-      v.role === 'family'
-        ? '允许引擎：' + ((gr.allowedEngines || []).length ? gr.allowedEngines.join('、') : '全部在线引擎（可动态切换）') +
-          ' · 禁止路径：' + ((gr.blockedPaths || []).join(', ') || '默认敏感目录')
-        : '独立加密 Cookie（零 URL 密钥）' + (v.lastUsedAt ? ' · 最近活跃 ' + fmtBjDateTime(v.lastUsedAt) : '');
-
-    const ops = document.createElement('div');
-    ops.className = 'pipe-ops';
-    const pauseBtn = document.createElement('button');
-    pauseBtn.type = 'button';
-    pauseBtn.className = 'btn btn-sm';
-    pauseBtn.textContent = v.status === 'paused' ? '▶ 恢复' : '⏸ 暂停';
-    pauseBtn.addEventListener('click', () => runAction('update_visa', { id: v.id, status: v.status === 'paused' ? 'active' : 'paused' }));
-
-    const revBtn = document.createElement('button');
-    revBtn.type = 'button';
-    revBtn.className = 'btn btn-sm btn-danger';
-    revBtn.textContent = '吊销';
-    revBtn.addEventListener('click', () => runAction('revoke_visa', { id: v.id }));
-
-    ops.append(pauseBtn, revBtn);
-    card.append(top, title, meta, ops);
-    host.appendChild(card);
-  }
-}
-
-function renderBookmarksPanel(s) {
-  const host = document.getElementById('bookmarksListHost');
-  if (!host) return;
-  clearEl(host);
-  const list = s.bookmarks || [];
-  if (list.length === 0) return;
-  const lbl = document.createElement('div');
-  lbl.className = 'form-lbl';
-  lbl.textContent = '历史会话登录凭据（微信 / 旧链接）';
-  host.appendChild(lbl);
-  for (const bk of list) {
-    const row = document.createElement('div');
-    row.className = 'node-item';
-    const main = document.createElement('div');
-    main.className = 'node-main';
-    const t = document.createElement('div');
-    t.className = 'node-title';
-    t.textContent = (bk.kind === 'bookmark' ? '🔑 ' : '💬 ') + bk.label;
-    const sub = document.createElement('div');
-    sub.className = 'node-sub';
-    sub.textContent = '创建于 ' + fmtBjDateTime(bk.createdAt) + ' · 过期 ' + fmtBjDateTime(bk.expiresAt);
-    main.append(t, sub);
-    if (s?.auth?.isMaster !== false) {
-      const revBtn = document.createElement('button');
-      revBtn.type = 'button';
-      revBtn.className = 'btn btn-sm btn-danger';
-      revBtn.textContent = '作废';
-      revBtn.addEventListener('click', () => runAction('revoke_bookmark', { id: bk.id }));
-      row.append(main, revBtn);
-    } else {
-      row.append(main);
-    }
-    host.appendChild(row);
-  }
-}
-
 function openVisaCenterSheet() {
-  openToolSheet('🛂 签证与安全中心', '零密钥设备配对审批 · Face ID 刷脸登录 · 家人隔离沙箱与目录围栏', (body, footOps) => {
+  openToolSheet('🛂 签证与刷脸', '', (body, footOps) => {
     const wrap = document.createElement('div');
     wrap.className = 'form-stack';
 
-    // Section 0 (Master only): Live Pending Pattern A Device Pairing Requests
+    // 1. Pending device pairing requests (only shown when non-empty)
     const pendingList = (!isFamilyMode && lastState?.auth?.isMaster !== false && Array.isArray(lastState?.pendingPairings))
       ? lastState.pendingPairings
       : [];
@@ -3057,27 +2764,27 @@ function openVisaCenterSheet() {
       const pWrap = document.createElement('div');
       pWrap.className = 'form-stack';
       const pTitle = document.createElement('strong');
-      pTitle.textContent = '⏳ 待审批设备配对请求（' + pendingList.length + '）';
+      pTitle.textContent = '⏳ 待审批（' + pendingList.length + '）';
       pWrap.appendChild(pTitle);
       const familyVisas = (lastState?.visas || []).filter((v) => v.role === 'family' && v.status === 'active');
       for (const pr of pendingList) {
         const card = document.createElement('div');
         card.className = 'pair-pending-card';
         const head = document.createElement('strong');
-        head.textContent = '📱 排队号 ' + pr.displayCode + ' · ' + pr.deviceLabel;
+        head.textContent = pr.displayCode + ' · ' + pr.deviceLabel;
         const bindSel = document.createElement('select');
         const optOwner = document.createElement('option');
         optOwner.value = 'owner_master';
-        optOwner.textContent = '👑 批准为主人高权限设备（随后可绑主人 Face ID）';
+        optOwner.textContent = '👑 批准为主人';
         bindSel.appendChild(optOwner);
         const optNewFam = document.createElement('option');
         optNewFam.value = 'new_family';
-        optNewFam.textContent = '👨‍👩‍👧 新建默认家人隔离签证（禁止 inote/personal + Mac 独立沙箱）';
+        optNewFam.textContent = '👨‍👩‍👧 新建家人签证';
         bindSel.appendChild(optNewFam);
         for (const fv of familyVisas) {
           const o = document.createElement('option');
           o.value = 'visa:' + fv.id;
-          o.textContent = '👨‍👩‍👧 绑定到已有家人签证：' + fv.label;
+          o.textContent = '👨‍👩‍👧 绑到：' + fv.label;
           bindSel.appendChild(o);
         }
         const ops = document.createElement('div');
@@ -3085,7 +2792,7 @@ function openVisaCenterSheet() {
         const okBtn = document.createElement('button');
         okBtn.type = 'button';
         okBtn.className = 'btn btn-sm btn-primary';
-        okBtn.textContent = '✅ 确认批准';
+        okBtn.textContent = '批准';
         okBtn.addEventListener('click', async () => {
           const v = bindSel.value;
           const payload = v === 'owner_master'
@@ -3099,7 +2806,7 @@ function openVisaCenterSheet() {
         const noBtn = document.createElement('button');
         noBtn.type = 'button';
         noBtn.className = 'btn btn-sm btn-danger';
-        noBtn.textContent = '✕ 拒绝';
+        noBtn.textContent = '拒绝';
         noBtn.addEventListener('click', async () => {
           await runAction('reject_pairing', { code: pr.code });
           openVisaCenterSheet();
@@ -3111,38 +2818,36 @@ function openVisaCenterSheet() {
       wrap.appendChild(pWrap);
     }
 
-    // Section 1: Face ID / Touch ID Passkey binding (auto-detect WeChat WebView which blocks WebAuthn on iOS)
+    // 2. Face ID / Passkey (crisp 1-line UI)
     const isWeChatWebView = /MicroMessenger/i.test(navigator.userAgent || '');
     const pkCard = document.createElement('div');
     pkCard.className = 'summary-box form-stack';
     const pkTitle = document.createElement('strong');
-    pkTitle.textContent = '🔐 1. 绑定本机 Face ID / Touch ID（推荐）';
-    const pkDesc = document.createElement('div');
-    pkDesc.className = 'muted';
+    pkTitle.textContent = '🔐 刷脸登录';
     if (isWeChatWebView) {
-      const publicUrl = (lastState?.appOrigin || location.origin) + '/console';
-      pkDesc.textContent = '苹果 iOS 禁止微信内置浏览器调用 Face ID。请用 Safari 打开公开裸地址（不含任何密钥）→ 点「📱 请求登录」→ 主人在微信回复「批准 6位码」（或回本页点批准）→ 在 Safari 里绑定刷脸，全程零密钥暴露！';
+      const pkDesc = document.createElement('div');
+      pkDesc.className = 'muted';
+      pkDesc.textContent = '请用 Safari 打开 /console 配对后再绑 Face ID';
       const copyPubBtn = document.createElement('button');
       copyPubBtn.type = 'button';
-      copyPubBtn.className = 'btn btn-primary';
-      copyPubBtn.textContent = '📋 复制公开裸地址 /console（零密钥）';
-      copyPubBtn.addEventListener('click', () => copyTextToClipboard(publicUrl));
+      copyPubBtn.className = 'btn btn-sm btn-primary';
+      copyPubBtn.textContent = '📋 复制 /console 地址';
+      copyPubBtn.addEventListener('click', () => copyTextToClipboard((lastState?.appOrigin || location.origin) + '/console'));
       pkCard.append(pkTitle, pkDesc, copyPubBtn);
     } else {
-      pkDesc.textContent = '绑定后，浏览器书签或 iPhone 桌面图标只需存公开裸地址 /console（零泄露风险），随时刷脸 0.3 秒直进！';
       const pkRow = document.createElement('div');
       pkRow.className = 'row';
       const pkLblInp = document.createElement('input');
       pkLblInp.type = 'text';
       pkLblInp.maxLength = 48;
-      pkLblInp.value = isFamilyMode ? ((lastState?.auth?.label || '我的') + ' Face ID') : '主人的 iPhone / Mac Face ID';
+      pkLblInp.value = isFamilyMode ? ((lastState?.auth?.label || '我的') + ' Face ID') : '我的 Face ID';
       const pkBindBtn = document.createElement('button');
       pkBindBtn.type = 'button';
       pkBindBtn.className = 'btn btn-primary';
       pkBindBtn.textContent = '绑定刷脸';
       pkBindBtn.addEventListener('click', () => bindDevicePasskey(pkLblInp.value.trim()));
       pkRow.append(pkLblInp, pkBindBtn);
-      pkCard.append(pkTitle, pkDesc, pkRow);
+      pkCard.append(pkTitle, pkRow);
     }
 
     const pks = lastState?.passkeys || [];
@@ -3154,7 +2859,7 @@ function openVisaCenterSheet() {
         r.className = 'node-item';
         const m = document.createElement('div');
         m.className = 'node-main';
-        m.textContent = '🔑 ' + p.label + '（' + (p.role === 'family' ? '家人' : '主人') + '）';
+        m.textContent = '🔑 ' + p.label;
         const d = document.createElement('button');
         d.type = 'button';
         d.className = 'btn btn-sm btn-danger';
@@ -3170,34 +2875,18 @@ function openVisaCenterSheet() {
     }
     wrap.appendChild(pkCard);
 
-    // Section 2: Create Family Visa Rule Card (Zero-URL Pattern A!)
+    // 3. Family Visas (Master only — create + manage in one clean section)
     if (!isFamilyMode && lastState?.auth?.isMaster !== false) {
-      const issueWrap = document.createElement('div');
-      issueWrap.className = 'form-stack sec-block';
+      const famWrap = document.createElement('div');
+      famWrap.className = 'form-stack sec-block';
       const itTitle = document.createElement('strong');
-      itTitle.textContent = '🛂 2. 预建家人签证规则卡（零链接，配对码审批接入）';
-
-      const roleSel = document.createElement('select');
-      for (const opt of [
-        { v: 'family', t: '👨‍👩‍👧 家人隔离签证（独立私密空间 + 0主人隐私 + Mac空沙箱 + 目录围栏）' },
-      ]) {
-        const o = document.createElement('option');
-        o.value = opt.v;
-        o.textContent = opt.t;
-        roleSel.appendChild(o);
-      }
+      itTitle.textContent = '👨‍👩‍👧 家人签证（独立隔离）';
 
       const nameInp = document.createElement('input');
       nameInp.type = 'text';
       nameInp.maxLength = 48;
-      nameInp.placeholder = '持证人备注（如：老婆的 iPhone）';
+      nameInp.placeholder = '备注（如：老婆）';
 
-      const familyCfg = document.createElement('div');
-      familyCfg.className = 'form-stack';
-
-      const engLbl = document.createElement('label');
-      engLbl.className = 'form-lbl';
-      engLbl.textContent = '允许动态选择的引擎（不勾选 = 允许自由切换全部在线引擎）';
       const engHost = document.createElement('div');
       engHost.className = 'check-chips';
       const selectedEngines = new Set();
@@ -3219,20 +2908,17 @@ function openVisaCenterSheet() {
         engHost.appendChild(chip);
       }
 
-      const blkLbl = document.createElement('label');
-      blkLbl.className = 'form-lbl';
-      blkLbl.textContent = '🛡️ 禁止访问目录围栏（Mac 端同步强制独立空沙箱目录运行）';
       const blkInp = document.createElement('input');
       blkInp.type = 'text';
+      blkInp.placeholder = '禁止目录（逗号分隔）';
       blkInp.value = 'inote/personal, personal, .env, .ssh';
 
       const featRow = document.createElement('div');
       featRow.className = 'check-chips';
-      const featFlags = { allowPromptEnhance: true, allowMediaUpload: true, allowMacros: true };
+      const featFlags = { allowPromptEnhance: true, allowMediaUpload: true, allowMacros: false };
       for (const f of [
-        { k: 'allowPromptEnhance', l: '✨ 提示词增强' },
-        { k: 'allowMediaUpload', l: '📎 上传图/文件' },
-        { k: 'allowMacros', l: '🎯 安全快捷宏' },
+        { k: 'allowPromptEnhance', l: '✨ 增强' },
+        { k: 'allowMediaUpload', l: '📎 附件' },
       ]) {
         const b = document.createElement('button');
         b.type = 'button';
@@ -3245,46 +2931,23 @@ function openVisaCenterSheet() {
         featRow.appendChild(b);
       }
 
-      familyCfg.append(engLbl, engHost, blkLbl, blkInp, featRow);
-      roleSel.addEventListener('change', () => {
-        familyCfg.hidden = roleSel.value !== 'family';
-      });
-
       const mintBtn = document.createElement('button');
       mintBtn.type = 'button';
       mintBtn.className = 'btn btn-primary';
-      mintBtn.textContent = '🛡️ 创建签证规则卡';
-
-      const outBox = document.createElement('div');
-      outBox.className = 'summary-box form-stack';
-      outBox.hidden = true;
-      const hintTxt = document.createElement('div');
-      hintTxt.className = 'muted';
-      const cpPubBtn = document.createElement('button');
-      cpPubBtn.type = 'button';
-      cpPubBtn.className = 'btn btn-sm btn-primary';
-      cpPubBtn.textContent = '📋 复制公开地址 /console 发给家人（不含任何密钥）';
-      cpPubBtn.addEventListener('click', () => copyTextToClipboard((lastState?.appOrigin || location.origin) + '/console'));
-      outBox.append(hintTxt, cpPubBtn);
-
+      mintBtn.textContent = '+ 新建家人签证';
       mintBtn.addEventListener('click', async () => {
         mintBtn.disabled = true;
         try {
           const blockedPaths = blkInp.value.split(/[,，;；\\n]+/).map((x) => x.trim()).filter(Boolean);
           const res = await api('/api/console/action', {
             action: 'mint_visa',
-            role: roleSel.value,
+            role: 'family',
             label: nameInp.value.trim(),
-            guardrails: {
-              allowedEngines: Array.from(selectedEngines),
-              blockedPaths,
-              ...featFlags,
-            },
+            guardrails: { allowedEngines: Array.from(selectedEngines), blockedPaths, ...featFlags },
           });
           if (res.state) renderState(res.state);
-          hintTxt.textContent = '✅ 已创建「' + (res.visa?.label || '新签证') + '」！让家人在 Safari 打开公开裸地址 /console 点「📱 请求登录」报出 6 位码，然后你在本页顶部（或微信发「批准家人 6位码 ' + (res.visa?.label || '') + '」）批准即可！';
-          outBox.hidden = false;
-          toast('签证规则卡已创建（零密钥链接）');
+          toast('已创建，让家人打开 /console 点请求登录即可批准绑定');
+          openVisaCenterSheet();
         } catch (err) {
           toast('创建失败：' + err.message);
         } finally {
@@ -3292,13 +2955,56 @@ function openVisaCenterSheet() {
         }
       });
 
-      issueWrap.append(itTitle, roleSel, nameInp, familyCfg, mintBtn, outBox);
-      wrap.appendChild(issueWrap);
+      famWrap.append(itTitle, nameInp, engHost, blkInp, featRow, mintBtn);
+
+      const visas = lastState?.visas || [];
+      if (visas.length > 0) {
+        const vList = document.createElement('div');
+        vList.className = 'pipe-list sec-block';
+        for (const v of visas) {
+          const row = document.createElement('div');
+          row.className = 'node-item';
+          const main = document.createElement('div');
+          main.className = 'node-main';
+          const t = document.createElement('div');
+          t.className = 'node-title';
+          t.textContent = (v.role === 'family' ? '👨‍👩‍👧 ' : '👑 ') + v.label + (v.status === 'paused' ? '（已暂停）' : '');
+          const sub = document.createElement('div');
+          sub.className = 'node-sub';
+          sub.textContent = v.role === 'family'
+            ? '禁：' + (v.guardrails?.blockedPaths || []).slice(0, 3).join('、')
+            : '主人设备';
+          main.append(t, sub);
+          const ops = document.createElement('div');
+          ops.className = 'pipe-ops';
+          const pBtn = document.createElement('button');
+          pBtn.type = 'button';
+          pBtn.className = 'btn btn-sm';
+          pBtn.textContent = v.status === 'paused' ? '恢复' : '暂停';
+          pBtn.addEventListener('click', async () => {
+            await runAction('update_visa', { id: v.id, status: v.status === 'paused' ? 'active' : 'paused' });
+            openVisaCenterSheet();
+          });
+          const rBtn = document.createElement('button');
+          rBtn.type = 'button';
+          rBtn.className = 'btn btn-sm btn-danger';
+          rBtn.textContent = '吊销';
+          rBtn.addEventListener('click', async () => {
+            await runAction('revoke_visa', { id: v.id });
+            openVisaCenterSheet();
+          });
+          ops.append(pBtn, rBtn);
+          row.append(main, ops);
+          vList.appendChild(row);
+        }
+        famWrap.appendChild(vList);
+      }
+      wrap.appendChild(famWrap);
 
       const revFamBtn = document.createElement('button');
       revFamBtn.type = 'button';
       revFamBtn.className = 'btn btn-sm btn-danger';
-      revFamBtn.textContent = '🛑 吊销全部家人签证';
+      revFamBtn.textContent = '吊销全部家人';
       revFamBtn.addEventListener('click', async () => {
         await runAction('revoke_family_visas', {});
         openVisaCenterSheet();
@@ -3308,12 +3014,11 @@ function openVisaCenterSheet() {
       const nukeBtn = document.createElement('button');
       nukeBtn.type = 'button';
       nukeBtn.className = 'btn btn-sm btn-danger';
-      nukeBtn.textContent = '☢️ 清零全部会话+Face ID';
+      nukeBtn.textContent = '清零全部设备';
       nukeBtn.addEventListener('click', async () => {
         if (!armedNuclear) {
           armedNuclear = true;
-          nukeBtn.textContent = '⚠️ 再次点击确认清零所有设备';
-          toast('再次点击将吊销全部签证、Cookie 及已绑定的 Face ID');
+          nukeBtn.textContent = '再点确认清零';
           return;
         }
         await runAction('revoke_all_visas', { includePasskeys: true });
@@ -3486,20 +3191,6 @@ function openPromptEnhanceSheet(initialDraft = '') {
       }
     });
 
-    const saveMacroBtn = document.createElement('button');
-    saveMacroBtn.type = 'button';
-    saveMacroBtn.className = 'btn btn-sm';
-    saveMacroBtn.textContent = '⭐ 存为快捷宏';
-    saveMacroBtn.hidden = isFamilyMode;
-    saveMacroBtn.addEventListener('click', async () => {
-      const finalPrompt = (resArea.value || draftInp.value || '').trim();
-      if (!finalPrompt) { toast('暂无可保存的提示词'); return; }
-      const defaultName = (draftInp.value.trim() || '自定义提示词').slice(0, 18);
-      const name = window.prompt('给这个快捷宏起个名字：', defaultName);
-      if (!name || !name.trim()) return;
-      await runAction('save_macro', { name: name.trim(), icon: category === 'video' ? '🎬' : category === 'finance' ? '📈' : category === 'code' ? '💻' : '✨', prompt: finalPrompt });
-    });
-
     const fillBtn = document.createElement('button');
     fillBtn.type = 'button';
     fillBtn.className = 'btn btn-sm';
@@ -3509,7 +3200,7 @@ function openPromptEnhanceSheet(initialDraft = '') {
       if (!finalPrompt) return;
       document.getElementById(isFamilyMode ? 'familyInput' : 'dispatchInput').value = finalPrompt;
       setSheetDetent('peek');
-      toast('已填入输入框（可附带选图一起发）');
+      toast('已填入输入框');
     });
 
     const copyBtn = document.createElement('button');
@@ -3518,22 +3209,21 @@ function openPromptEnhanceSheet(initialDraft = '') {
     copyBtn.textContent = '📋 复制';
     copyBtn.addEventListener('click', () => copyTextToClipboard((resArea.value || draftInp.value || '').trim()));
 
-    footOps.append(sendBtn, saveMacroBtn, fillBtn, copyBtn);
+    footOps.append(sendBtn, fillBtn, copyBtn);
   }, 'full');
 }
 
-// --- Phase 1: Quick Macros Panel ---
 function populateRouteAndWsSelects(s) {
   const routes = s.routes || [];
   const wss = s.workspaces || [];
-  for (const selId of ['macroTargetSelect', 'jobTargetSelect']) {
+  for (const selId of ['jobTargetSelect']) {
     const sel = document.getElementById(selId);
     if (!sel) continue;
     const prev = sel.value;
     clearEl(sel);
     const defOpt = document.createElement('option');
     defOpt.value = '';
-    defOpt.textContent = '路由：跟随当前会话';
+    defOpt.textContent = '路由：默认';
     sel.appendChild(defOpt);
     for (const r of routes) {
       const o = document.createElement('option');
@@ -3543,7 +3233,7 @@ function populateRouteAndWsSelects(s) {
     }
     if (prev) sel.value = prev;
   }
-  for (const selId of ['macroWsSelect', 'jobWsSelect']) {
+  for (const selId of ['jobWsSelect']) {
     const sel = document.getElementById(selId);
     if (!sel) continue;
     const prev = sel.value;
@@ -3559,94 +3249,6 @@ function populateRouteAndWsSelects(s) {
       sel.appendChild(o);
     }
     if (prev) sel.value = prev;
-  }
-}
-
-function runMacroInteractive(m) {
-  let finalPrompt = String(m.prompt || '');
-  const vars = [];
-  const re = /\\{\\{([^{}]{1,24})\\}\\}/g;
-  let match;
-  while ((match = re.exec(finalPrompt)) !== null) {
-    if (!vars.includes(match[1])) vars.push(match[1]);
-  }
-  if (vars.length > 0) {
-    for (const v of vars) {
-      const val = window.prompt('请输入「' + v + '」的值（用于运行「' + m.name + '」）：', '');
-      if (val === null) return;
-      finalPrompt = finalPrompt.split('{{' + v + '}}').join(val.trim() || v);
-    }
-  }
-  runAction('run_macro', { id: m.id, prompt: finalPrompt });
-}
-
-function renderMacrosPanel(s) {
-  populateRouteAndWsSelects(s);
-  const host = document.getElementById('macroListHost');
-  if (!host) return;
-  clearEl(host);
-  const macros = s.macros || [];
-  if (macros.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '暂无快捷宏，点击「+ 新建宏」或从提示词增强一键保存。';
-    host.appendChild(empty);
-    return;
-  }
-  for (const m of macros) {
-    const card = document.createElement('div');
-    card.className = 'macro-card';
-    const head = document.createElement('div');
-    head.className = 'macro-head';
-    const title = document.createElement('div');
-    title.className = 'macro-title';
-    title.textContent = (m.icon || '⚡') + ' ' + m.name;
-    const tag = document.createElement('span');
-    tag.className = 'muted';
-    tag.textContent = (m.target || '当前路由') + (m.use_count ? ' · ' + m.use_count + '次' : '');
-    head.append(title, tag);
-
-    const prev = document.createElement('div');
-    prev.className = 'macro-preview';
-    prev.textContent = m.prompt;
-
-    const ops = document.createElement('div');
-    ops.className = 'macro-ops';
-    const runBtn = document.createElement('button');
-    runBtn.type = 'button';
-    runBtn.className = 'btn btn-sm btn-primary';
-    runBtn.textContent = '▶ 运行';
-    runBtn.addEventListener('click', () => runMacroInteractive(m));
-
-    const enhBtn = document.createElement('button');
-    enhBtn.type = 'button';
-    enhBtn.className = 'btn btn-sm';
-    enhBtn.textContent = '✨ 微调';
-    enhBtn.addEventListener('click', () => openPromptEnhanceSheet(m.prompt));
-
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'btn btn-sm';
-    editBtn.textContent = '编辑';
-    editBtn.addEventListener('click', () => {
-      editingMacroId = m.id;
-      document.getElementById('macroIconInput').value = m.icon || '⚡';
-      document.getElementById('macroNameInput').value = m.name || '';
-      document.getElementById('macroPromptInput').value = m.prompt || '';
-      document.getElementById('macroTargetSelect').value = m.target || '';
-      document.getElementById('macroWsSelect').value = m.workspace || '';
-      document.getElementById('macroEditorBox').hidden = false;
-    });
-
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'btn btn-sm btn-danger';
-    delBtn.textContent = '删';
-    delBtn.addEventListener('click', () => runAction('delete_macro', { id: m.id }));
-
-    ops.append(runBtn, enhBtn, editBtn, delBtn);
-    card.append(head, prev, ops);
-    host.appendChild(card);
   }
 }
 
@@ -3847,428 +3449,6 @@ function renderScheduledJobsPanel(s) {
   }
 }
 
-// --- Phase 4: Dual-Engine PK Panel & Comparison Sheet ---
-function openPkResultSheet(pk) {
-  let activeSide = 'a';
-  let metaA = {};
-  let metaB = {};
-  try { metaA = JSON.parse(pk.meta_a || '{}'); } catch {}
-  try { metaB = JSON.parse(pk.meta_b || '{}'); } catch {}
-
-  openToolSheet('🔀 多模型对照评审', pk.target_a + ' vs ' + pk.target_b, (body, footOps) => {
-    const qBox = document.createElement('div');
-    qBox.className = 'summary-box';
-    qBox.textContent = '问题：' + pk.prompt;
-
-    const tabs = document.createElement('div');
-    tabs.className = 'pk-tabs sec-block';
-    const tabA = document.createElement('button');
-    tabA.type = 'button';
-    tabA.className = 'pk-tab active';
-    tabA.textContent = 'A · ' + (metaA.workerLabel || pk.target_a) + (metaA.latencyMs ? ' (' + fmtAge(metaA.latencyMs) + ')' : '');
-    const tabB = document.createElement('button');
-    tabB.type = 'button';
-    tabB.className = 'pk-tab';
-    tabB.textContent = 'B · ' + (metaB.workerLabel || pk.target_b) + (metaB.latencyMs ? ' (' + fmtAge(metaB.latencyMs) + ')' : '');
-    tabs.append(tabA, tabB);
-
-    const contentEl = document.createElement('div');
-    contentEl.className = 'pk-body';
-
-    const renderSide = () => {
-      tabA.classList.toggle('active', activeSide === 'a');
-      tabB.classList.toggle('active', activeSide === 'b');
-      contentEl.textContent = activeSide === 'a'
-        ? (pk.result_a || '(暂无输出)')
-        : (pk.result_b || '(暂无输出)');
-    };
-    tabA.addEventListener('click', () => { activeSide = 'a'; renderSide(); });
-    tabB.addEventListener('click', () => { activeSide = 'b'; renderSide(); });
-    renderSide();
-
-    body.append(qBox, tabs, contentEl);
-
-    const adoptBtn = document.createElement('button');
-    adoptBtn.type = 'button';
-    adoptBtn.className = 'btn btn-sm btn-primary';
-    adoptBtn.textContent = '📤 采纳当前这版发微信';
-    adoptBtn.addEventListener('click', async () => {
-      await runAction('adopt_pk', { id: pk.id, side: activeSide, sendWechat: true });
-      closeDetailSheet();
-    });
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'btn btn-sm';
-    copyBtn.textContent = '复制当前回答';
-    copyBtn.addEventListener('click', () => copyTextToClipboard(contentEl.textContent));
-    footOps.append(adoptBtn, copyBtn);
-  }, 'full');
-}
-
-function renderPkPanel(s) {
-  const selA = document.getElementById('pkTargetA');
-  const selB = document.getElementById('pkTargetB');
-  const host = document.getElementById('pkHistoryHost');
-  const hint = document.getElementById('pkCountHint');
-  if (!selA || !selB || !host) return;
-
-  const readyLocal = (s.workers || []).filter((w) => w.ready !== false);
-  const prevA = selA.value;
-  const prevB = selB.value;
-  clearEl(selA);
-  clearEl(selB);
-  for (const w of readyLocal) {
-    for (const sel of [selA, selB]) {
-      const opt = document.createElement('option');
-      opt.value = w.workerId;
-      opt.textContent = (w.label || w.workerId) + ' (' + w.runtime + ')';
-      sel.appendChild(opt);
-    }
-  }
-  if (readyLocal.length === 0) {
-    for (const sel of [selA, selB]) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '暂无在线本地节点';
-      sel.appendChild(opt);
-    }
-  } else {
-    selA.value = prevA && readyLocal.some((w) => w.workerId === prevA) ? prevA : readyLocal[0].workerId;
-    const second = readyLocal.find((w) => w.workerId !== selA.value) || readyLocal[0];
-    selB.value = prevB && readyLocal.some((w) => w.workerId === prevB) ? prevB : second.workerId;
-  }
-
-  const runs = s.pkRuns || [];
-  if (hint) hint.textContent = '共 ' + runs.length + ' 条';
-  clearEl(host);
-  if (runs.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '暂无 PK 记录。选好两个引擎，点上方「⚔️ 开始并行 PK」即可同题对比。';
-    host.appendChild(empty);
-    return;
-  }
-  for (const pk of runs) {
-    const card = document.createElement('div');
-    card.className = 'pipe-item';
-    const top = document.createElement('div');
-    top.className = 'pipe-top';
-    const b = document.createElement('span');
-    b.className = 'badge info';
-    b.textContent = pk.target_a + ' vs ' + pk.target_b;
-    const tm = document.createElement('span');
-    tm.className = 'muted';
-    tm.textContent = fmtBjDateTime(pk.created_at);
-    top.append(b, tm);
-    const prev = document.createElement('div');
-    prev.className = 'pipe-preview';
-    prev.textContent = pk.prompt.slice(0, 90);
-    const ops = document.createElement('div');
-    ops.className = 'pipe-ops';
-    const viewBtn = document.createElement('button');
-    viewBtn.type = 'button';
-    viewBtn.className = 'btn btn-sm btn-primary';
-    viewBtn.textContent = '👀 打开对比抽屉';
-    viewBtn.addEventListener('click', () => openPkResultSheet(pk));
-    ops.appendChild(viewBtn);
-    card.append(top, prev, ops);
-    host.appendChild(card);
-  }
-}
-
-// --- Phase 5: 7-Day Telemetry Dashboard ---
-function renderTelemetryPanel(s) {
-  const kpiHost = document.getElementById('teleKpisHost');
-  const nodesHost = document.getElementById('teleNodesHost');
-  const hint = document.getElementById('teleSummaryHint');
-  if (!kpiHost || !nodesHost) return;
-  const t = s.telemetry || { totalCalls: 0, successRate: 100, avgLatencyMs: 0, failoverCalls: 0, byNode: [] };
-  if (hint) hint.textContent = '近 ' + (t.windowDays || 7) + ' 天 · 故障转移 ' + (t.failoverCalls || 0) + ' 次';
-  clearEl(kpiHost);
-  for (const k of [
-    { val: String(t.totalCalls || 0), lbl: '总调用次数' },
-    { val: (t.successRate ?? 100) + '%', lbl: '综合成功率' },
-    { val: t.avgLatencyMs ? fmtAge(t.avgLatencyMs) : '-', lbl: '平均响应耗时' },
-  ]) {
-    const m = document.createElement('div');
-    m.className = 'metric';
-    const v = document.createElement('div');
-    v.className = 'm-val';
-    v.textContent = k.val;
-    const l = document.createElement('div');
-    l.className = 'm-lbl';
-    l.textContent = k.lbl;
-    m.append(v, l);
-    kpiHost.appendChild(m);
-  }
-  clearEl(nodesHost);
-  const byNode = t.byNode || [];
-  if (byNode.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '暂无统计样本，后续每次对话完成后将自动记录耗时与稳定性。';
-    nodesHost.appendChild(empty);
-    return;
-  }
-  for (const n of byNode) {
-    const row = document.createElement('div');
-    row.className = 'tele-row';
-    const left = document.createElement('div');
-    const title = document.createElement('div');
-    title.className = 'node-title';
-    title.textContent = n.label + ' (' + n.runtime + ')';
-    const sub = document.createElement('div');
-    sub.className = 'node-sub';
-    sub.textContent = '调用 ' + n.total + ' 次 · 成功率 ' + n.successRate + '% · 均耗 ' + (n.avgLatencyMs ? fmtAge(n.avgLatencyMs) : '-') + ' · P95 ' + (n.p95LatencyMs ? fmtAge(n.p95LatencyMs) : '-');
-    left.append(title, sub);
-    const badge = document.createElement('span');
-    badge.className = 'badge ' + (n.successRate >= 90 ? 'ok' : n.successRate >= 70 ? 'warn' : 'err');
-    badge.textContent = n.failovers > 0 ? '降级 ' + n.failovers : n.successRate + '%';
-    row.append(left, badge);
-    nodesHost.appendChild(row);
-  }
-}
-
-// --- Phase 5: Remote Mac Workspace File & Git Browser (0 Token) ---
-function syncWsBrowserSelectors(s) {
-  const wSel = document.getElementById('wsBrowseWorkerSel');
-  const wsSel = document.getElementById('wsBrowseWsSel');
-  if (!wSel || !wsSel) return;
-  const ready = (s.workers || []).filter((w) => w.ready !== false && w.supportsWorkspace !== false);
-  const prevW = wSel.value;
-  clearEl(wSel);
-  if (ready.length === 0) {
-    const o = document.createElement('option');
-    o.value = '';
-    o.textContent = '暂无在线 Mac 节点';
-    wSel.appendChild(o);
-    clearEl(wsSel);
-    return;
-  }
-  for (const w of ready) {
-    const o = document.createElement('option');
-    o.value = w.workerId;
-    o.textContent = w.label || w.workerId;
-    wSel.appendChild(o);
-  }
-  wSel.value = prevW && ready.some((w) => w.workerId === prevW) ? prevW : ready[0].workerId;
-  const chosenWorker = ready.find((w) => w.workerId === wSel.value) || ready[0];
-  const wsList = chosenWorker.workspaces || s.workspaces || [];
-  const prevWs = wsSel.value;
-  clearEl(wsSel);
-  for (const ws of wsList) {
-    const o = document.createElement('option');
-    o.value = ws.name;
-    o.textContent = ws.label || ws.name;
-    wsSel.appendChild(o);
-  }
-  if (prevWs && wsList.some((x) => x.name === prevWs)) wsSel.value = prevWs;
-}
-
-async function openWsFilePreview(workerId, workspace, filePath) {
-  openToolSheet('📄 ' + filePath.split('/').pop(), workspace + '/' + filePath, (body, footOps) => {
-    const loading = document.createElement('div');
-    loading.className = 'muted';
-    loading.textContent = '正在 0 Token 直连 Mac 读取文件…';
-    body.appendChild(loading);
-
-    const sendBtn = document.createElement('button');
-    sendBtn.type = 'button';
-    sendBtn.className = 'btn btn-sm btn-primary';
-    sendBtn.textContent = '📤 0 Token 发回微信';
-    sendBtn.addEventListener('click', async () => {
-      sendBtn.disabled = true;
-      sendBtn.textContent = '回传中…';
-      try {
-        const res = await api('/api/console/rpc', { op: 'ws_send_wechat', workerId, workspace, subpath: filePath });
-        toast(res.message || '已发送到微信');
-      } catch (err) {
-        toast('发送失败：' + err.message);
-      } finally {
-        sendBtn.disabled = false;
-        sendBtn.textContent = '📤 0 Token 发回微信';
-      }
-    });
-    footOps.appendChild(sendBtn);
-
-    api('/api/console/rpc', { op: 'ws_read', workerId, workspace, subpath: filePath })
-      .then((res) => {
-        clearEl(body);
-        const d = res.data || {};
-        const info = document.createElement('div');
-        info.className = 'muted';
-        info.textContent = (d.mimeType || '') + ' · ' + fmtBytes(d.size) + (d.truncated ? '（仅预览前 48 KB）' : '');
-        body.appendChild(info);
-        if (d.kind === 'image' && d.dataUrl) {
-          const img = document.createElement('img');
-          img.className = 'preview-img';
-          img.src = d.dataUrl;
-          img.alt = d.name || 'image';
-          body.appendChild(img);
-        } else if (d.kind === 'text') {
-          const pre = document.createElement('pre');
-          pre.className = 'code-pre';
-          pre.textContent = d.content || '';
-          body.appendChild(pre);
-          const cpBtn = document.createElement('button');
-          cpBtn.type = 'button';
-          cpBtn.className = 'btn btn-sm';
-          cpBtn.textContent = '📋 复制文本';
-          cpBtn.addEventListener('click', () => copyTextToClipboard(d.content || ''));
-          footOps.appendChild(cpBtn);
-        } else {
-          const note = document.createElement('div');
-          note.className = 'summary-box';
-          note.textContent = d.note || '暂不支持在线预览，请点左下角「📤 0 Token 发回微信」查看。';
-          body.appendChild(note);
-        }
-      })
-      .catch((err) => {
-        clearEl(body);
-        const er = document.createElement('div');
-        er.className = 'auth-err';
-        er.textContent = '读取失败：' + err.message;
-        body.appendChild(er);
-      });
-  }, 'full');
-}
-
-async function loadWsBrowser() {
-  const workerId = document.getElementById('wsBrowseWorkerSel')?.value || '';
-  const workspace = document.getElementById('wsBrowseWsSel')?.value || '';
-  const host = document.getElementById('wsBrowseHost');
-  const crumb = document.getElementById('wsBrowseCrumb');
-  if (!host || !crumb) return;
-  if (!workerId || !workspace) {
-    clearEl(host);
-    const m = document.createElement('div');
-    m.className = 'muted';
-    m.textContent = '暂无可用的在线 Mac 节点或白名单工作区。';
-    host.appendChild(m);
-    return;
-  }
-
-  document.getElementById('wsModeFilesBtn').classList.toggle('btn-primary', wsBrowseMode === 'files');
-  document.getElementById('wsModeGitBtn').classList.toggle('btn-primary', wsBrowseMode === 'git');
-  clearEl(host);
-  const loading = document.createElement('div');
-  loading.className = 'muted';
-  loading.textContent = wsBrowseMode === 'git' ? '正在拉取 Git 状态…' : '正在列出目录…';
-  host.appendChild(loading);
-
-  try {
-    if (wsBrowseMode === 'git') {
-      clearEl(crumb);
-      const res = await api('/api/console/rpc', { op: 'ws_git', workerId, workspace });
-      const d = res.data || {};
-      clearEl(host);
-      if (!d.isGitRepo) {
-        const m = document.createElement('div');
-        m.className = 'muted';
-        m.textContent = '当前工作区「' + workspace + '」不是 Git 仓库。';
-        host.appendChild(m);
-        return;
-      }
-      const head = document.createElement('div');
-      head.className = 'summary-box';
-      head.textContent = '🌿 当前分支：' + (d.branch || 'HEAD');
-      host.appendChild(head);
-
-      const blocks = [
-        { title: '变更状态 (git status)', text: d.status || '工作区干净（无未提交变更）' },
-        { title: 'Diff 统计 (git diff --stat)', text: d.diffStat || '无未暂存 Diff' },
-        { title: '最近 10 次提交', text: d.log || '暂无提交' },
-      ];
-      for (const blk of blocks) {
-        const lbl = document.createElement('div');
-        lbl.className = 'form-lbl';
-        lbl.textContent = blk.title;
-        const pre = document.createElement('pre');
-        pre.className = 'code-pre';
-        pre.textContent = blk.text;
-        host.append(lbl, pre);
-      }
-      return;
-    }
-
-    const res = await api('/api/console/rpc', { op: 'ws_browse', workerId, workspace, subpath: wsBrowseSubpath });
-    const d = res.data || {};
-    clearEl(crumb);
-    const rootBtn = document.createElement('button');
-    rootBtn.type = 'button';
-    rootBtn.className = 'btn btn-sm';
-    rootBtn.textContent = '📁 ' + workspace;
-    rootBtn.addEventListener('click', () => { wsBrowseSubpath = ''; loadWsBrowser(); });
-    crumb.appendChild(rootBtn);
-    if (wsBrowseSubpath) {
-      const segs = wsBrowseSubpath.split('/').filter(Boolean);
-      let acc = '';
-      for (const seg of segs) {
-        acc = acc ? acc + '/' + seg : seg;
-        const curAcc = acc;
-        const sep = document.createElement('span');
-        sep.className = 'muted';
-        sep.textContent = '/';
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'btn btn-sm';
-        b.textContent = seg;
-        b.addEventListener('click', () => { wsBrowseSubpath = curAcc; loadWsBrowser(); });
-        crumb.append(sep, b);
-      }
-    }
-
-    clearEl(host);
-    const items = d.items || [];
-    if (items.length === 0) {
-      const m = document.createElement('div');
-      m.className = 'muted';
-      m.textContent = '该目录为空。';
-      host.appendChild(m);
-      return;
-    }
-    for (const ent of items) {
-      const row = document.createElement('div');
-      row.className = 'ws-entry';
-      const main = document.createElement('div');
-      main.className = 'ws-entry-main';
-      const nm = document.createElement('div');
-      nm.className = 'ws-entry-name';
-      nm.textContent = (ent.isDir ? '📁 ' : ent.isImage ? '🖼️ ' : '📄 ') + ent.name;
-      const mt = document.createElement('div');
-      mt.className = 'ws-entry-meta';
-      mt.textContent = (ent.isDir ? '目录' : fmtBytes(ent.size)) + (ent.mtimeMs ? ' · ' + fmtBjDateTime(ent.mtimeMs) : '');
-      main.append(nm, mt);
-      row.appendChild(main);
-      if (ent.isDir) {
-        const go = document.createElement('span');
-        go.className = 'muted';
-        go.textContent = '进入 ›';
-        row.appendChild(go);
-        row.addEventListener('click', () => { wsBrowseSubpath = ent.path; loadWsBrowser(); });
-      } else {
-        const preview = document.createElement('button');
-        preview.type = 'button';
-        preview.className = 'btn btn-sm';
-        preview.textContent = '预览 / 发微信';
-        preview.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          openWsFilePreview(workerId, workspace, ent.path);
-        });
-        row.appendChild(preview);
-        row.addEventListener('click', () => openWsFilePreview(workerId, workspace, ent.path));
-      }
-      host.appendChild(row);
-    }
-  } catch (err) {
-    clearEl(host);
-    const m = document.createElement('div');
-    m.className = 'auth-err';
-    m.textContent = '加载失败：' + err.message;
-    host.appendChild(m);
-  }
-}
-
 async function loadState(silent = false) {
   if (silent && editingSessionId) return;
   try {
@@ -4382,20 +3562,7 @@ document.getElementById('cancelPairBtn').addEventListener('click', () => stopDev
 document.getElementById('openPromptEnhanceBtn').addEventListener('click', () => {
   openPromptEnhanceSheet((document.getElementById('dispatchInput').value || '').trim());
 });
-document.getElementById('toggleCompareModeBtn').addEventListener('click', () => {
-  const box = document.getElementById('inlineCompareBox');
-  box.hidden = !box.hidden;
-  document.getElementById('toggleCompareModeBtn').classList.toggle('btn-primary', !box.hidden);
-});
-document.getElementById('togglePkHistBtn').addEventListener('click', () => {
-  const hist = document.getElementById('pkHistoryHost');
-  hist.hidden = !hist.hidden;
-});
 document.getElementById('visaCenterBtn').addEventListener('click', () => openVisaCenterSheet());
-document.getElementById('policyOpenVisaBtn').addEventListener('click', () => openVisaCenterSheet());
-document.getElementById('dismissBookmarkBannerBtn').addEventListener('click', () => {
-  document.getElementById('bookmarkSetupBanner').hidden = true;
-});
 // Family View bindings
 for (const fb of document.querySelectorAll('#familyNav .nav-l2-btn')) {
   fb.addEventListener('click', () => switchFamilyTab(fb.dataset.ftab));
@@ -4487,56 +3654,6 @@ document.getElementById('familySearchBtn').addEventListener('click', async () =>
     toast('检索失败：' + err.message);
   }
 });
-document.getElementById('newMacroBtn').addEventListener('click', () => {
-  editingMacroId = '';
-  document.getElementById('macroIconInput').value = '⚡';
-  document.getElementById('macroNameInput').value = '';
-  document.getElementById('macroPromptInput').value = '';
-  document.getElementById('macroTargetSelect').value = '';
-  document.getElementById('macroWsSelect').value = '';
-  document.getElementById('macroEditorBox').hidden = false;
-});
-document.getElementById('cancelMacroBtn').addEventListener('click', () => {
-  document.getElementById('macroEditorBox').hidden = true;
-});
-document.getElementById('saveMacroBtn').addEventListener('click', async () => {
-  const name = (document.getElementById('macroNameInput').value || '').trim();
-  const prompt = (document.getElementById('macroPromptInput').value || '').trim();
-  if (!name || !prompt) { toast('请填写宏名称与提示词'); return; }
-  await runAction('save_macro', {
-    id: editingMacroId || undefined,
-    icon: (document.getElementById('macroIconInput').value || '⚡').trim(),
-    name,
-    prompt,
-    target: document.getElementById('macroTargetSelect').value || '',
-    workspace: document.getElementById('macroWsSelect').value || '',
-  });
-  document.getElementById('macroEditorBox').hidden = true;
-});
-document.getElementById('startPkBtn').addEventListener('click', async () => {
-  const prompt = (document.getElementById('dispatchInput').value || '').trim();
-  const targetA = document.getElementById('pkTargetA').value || '';
-  const targetB = document.getElementById('pkTargetB').value || '';
-  if (!prompt) { toast('请先在上方输入框填写要对照的问题'); return; }
-  if (!targetA || !targetB || targetA === targetB) { toast('请选择两个不同的在线本地节点'); return; }
-  const btn = document.getElementById('startPkBtn');
-  btn.disabled = true;
-  btn.textContent = '🔀 双路并发中…';
-  try {
-    let ticks = 0;
-    const res = await startAndPollJob({ op: 'multi_compare', prompt, targetA, targetB }, () => {
-      ticks++;
-      btn.textContent = '🔀 双路并发中 ' + Math.round(ticks * 1.2) + 's…';
-    });
-    await loadState(true);
-    if (res.pk) openPkResultSheet(res.pk);
-  } catch (err) {
-    toast('多模型对照失败：' + err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '▶ 发起多模型对照';
-  }
-});
 document.getElementById('toggleJobFormBtn').addEventListener('click', () => {
   const box = document.getElementById('jobFormBox');
   box.hidden = !box.hidden;
@@ -4576,18 +3693,6 @@ document.getElementById('saveJobBtn').addEventListener('click', async () => {
   document.getElementById('jobPromptInput').value = '';
   document.getElementById('jobFormBox').hidden = true;
 });
-document.getElementById('wsBrowseWorkerSel').addEventListener('change', () => {
-  if (lastState) syncWsBrowserSelectors(lastState);
-  wsBrowseSubpath = '';
-  loadWsBrowser();
-});
-document.getElementById('wsBrowseWsSel').addEventListener('change', () => {
-  wsBrowseSubpath = '';
-  loadWsBrowser();
-});
-document.getElementById('wsBrowseRefreshBtn').addEventListener('click', () => loadWsBrowser());
-document.getElementById('wsModeFilesBtn').addEventListener('click', () => { wsBrowseMode = 'files'; loadWsBrowser(); });
-document.getElementById('wsModeGitBtn').addEventListener('click', () => { wsBrowseMode = 'git'; loadWsBrowser(); });
 
 document.getElementById('detailEditSummaryBtn').addEventListener('click', () => {
   document.getElementById('detailSummaryTextarea').value = detailData?.session?.summary || '';

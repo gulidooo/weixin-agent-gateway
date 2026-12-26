@@ -2285,15 +2285,11 @@ export class WeixinAccount extends DurableObject<Env> {
     isFamily:false,
     guardrails:effectiveAuth.guardrails,
    },
-   macros:listMacros(this.ctx.storage.sql),
    scheduledJobs:listScheduledJobs(this.ctx.storage.sql),
    scheduledJobRuns:listScheduledJobRuns(this.ctx.storage.sql,15),
-   bookmarks:this.listConsoleKeys(now),
    visas:effectiveAuth.isMaster?listVisas(this.ctx.storage.sql,now):[],
    passkeys:effectiveAuth.isMaster?listPasskeys(this.ctx.storage.sql):[],
    pendingPairings:effectiveAuth.isMaster?listPendingPairings(this.ctx.storage.sql,now):[],
-   pkRuns:this.ctx.storage.sql.exec<PkRunRecord>('SELECT * FROM pk_runs ORDER BY created_at DESC LIMIT 10').toArray(),
-   telemetry:queryTelemetrySummary(this.ctx.storage.sql,now,7),
    appOrigin:(this.env.APP_ORIGIN?.trim()||'https://weixin-agent-gateway.yyx3254.workers.dev').replace(/\/+$/,''),
   };
  }
@@ -2357,37 +2353,6 @@ export class WeixinAccount extends DurableObject<Env> {
    }
    const fb=buildOfflinePromptEnhancement({draft,category,currentPrompt:currentPrompt||undefined,refinement:refinement||undefined});
    return {ok:true,status:'done',result:fb};
-  }
-
-  if(op==='multi_compare'){
-   if(effectiveAuth.isFamily)throw new Error('FORBIDDEN: 家人签证暂不支持多模型并行对照');
-   const prompt=typeof body.prompt==='string'?body.prompt.trim().slice(0,8000):'';
-   const targetA=typeof body.targetA==='string'?body.targetA.trim():'';
-   const targetB=typeof body.targetB==='string'?body.targetB.trim():'';
-   if(!prompt)throw new Error('请输入要对照的问题');
-   if(!targetA||!targetB||targetA===targetB)throw new Error('请选择两个不同的在线节点');
-   const active=this.sessions().getActiveSession(now);
-   const pkId='pk-'+crypto.randomUUID().slice(0,12);
-   this.ctx.storage.sql.exec(
-    "INSERT INTO pk_runs (id,prompt,session_id,target_a,target_b,status_a,status_b,result_a,result_b,meta_a,meta_b,created_at,updated_at) VALUES(?,?,?,?,?,'running','running','','','{}','{}',?,?)",
-    pkId,prompt,active.id,targetA,targetB,now,now,
-   );
-   this.ctx.storage.sql.exec('DELETE FROM pk_runs WHERE id NOT IN (SELECT id FROM pk_runs ORDER BY created_at DESC LIMIT 20)');
-   const sentA=this.wsPool().sendRpcAsync(targetA,'ephemeral_run',{prompt,workspace:active.workspace||''},now);
-   const sentB=this.wsPool().sendRpcAsync(targetB,'ephemeral_run',{prompt,workspace:active.workspace||''},now);
-   if(!sentA.ok&&!sentB.ok)throw new Error('所选的两个节点均不在线，无法启动对照');
-   const job=createAsyncJob(this.ctx.storage.sql,{
-    tenantId:effectiveAuth.tenantId,
-    kind:'multi_compare',
-    status:'running',
-    meta:{pkId,targetA,targetB,prompt},
-    now,
-   });
-   if(sentA.ok)registerJobRpcSlot(this.ctx.storage.sql,{rpcId:sentA.rpcId,jobId:job.id,slot:'a',target:sentA.workerLabel,now});
-   else this.ctx.storage.sql.exec("UPDATE pk_runs SET status_a='error',result_a=? WHERE id=?",sentA.error,pkId);
-   if(sentB.ok)registerJobRpcSlot(this.ctx.storage.sql,{rpcId:sentB.rpcId,jobId:job.id,slot:'b',target:sentB.workerLabel,now});
-   else this.ctx.storage.sql.exec("UPDATE pk_runs SET status_b='error',result_b=? WHERE id=?",sentB.error,pkId);
-   return {ok:true,jobId:job.id,pkId,status:'running'};
   }
 
   if(op==='family_chat'){
@@ -2505,43 +2470,6 @@ export class WeixinAccount extends DurableObject<Env> {
     });
     const origin=(this.env.APP_ORIGIN?.trim()||'https://weixin-agent-gateway.yyx3254.workers.dev').replace(/\/+$/,'');
     return {ok:true,token:created.token,path:`/r/${created.token}`,url:`${origin}/r/${created.token}`};
-   }
-   case 'ws_browse':
-   case 'ws_git':
-   case 'ws_read':{
-    const workerId=typeof body.workerId==='string'?body.workerId.trim():'';
-    const workspace=typeof body.workspace==='string'?body.workspace.trim():'';
-    const subpath=typeof body.subpath==='string'?body.subpath.trim():'';
-    const res=await this.wsPool().rpc(workerId,op,{workspace,subpath},15_000,now);
-    if(!res.ok)throw new Error(res.error||'远程工作区读取失败');
-    return {ok:true,workerId:res.workerId,workerLabel:res.workerLabel,data:res.data};
-   }
-   case 'ws_send_wechat':{
-    const workerId=typeof body.workerId==='string'?body.workerId.trim():'';
-    const workspace=typeof body.workspace==='string'?body.workspace.trim():'';
-    const subpath=typeof body.subpath==='string'?body.subpath.trim():'';
-    if(!subpath)throw new Error('请选择要发送的文件');
-    const b=await this.ctx.storage.get<Binding>('binding');
-    if(!b)throw new Error('微信未连接');
-    const latestCtx=this.ctx.storage.sql.exec<{context:string}>(
-     "SELECT context FROM messages WHERE sender=? AND context<>'' AND created>=? ORDER BY created DESC,rowid DESC LIMIT 1",
-     b.owner,now-PUSH_CONTEXT_MAX_AGE_MS,
-    ).toArray()[0];
-    if(!latestCtx?.context)throw new Error('缺少有效的微信会话上下文（请先在微信发一条消息）');
-    const rpcRes=await this.wsPool().rpc(workerId,'ws_send_wechat',{workspace,subpath},25_000,now);
-    if(!rpcRes.ok||!rpcRes.data||typeof rpcRes.data!=='object')throw new Error(rpcRes.error||'读取 Mac 文件失败');
-    const fileData=rpcRes.data as {name:string;kind:'image'|'file';base64:string;size:number};
-    const client=new WeixinClient({token:b.token,baseUrl:b.baseUrl});
-    const clientId='wsfile-'+crypto.randomUUID();
-    if(fileData.kind==='image'){
-     const img=decodeOutboundImage(fileData.base64);
-     await client.sendImage({toUserId:b.owner,image:img,contextToken:latestCtx.context,clientId},async()=>((await this.ctx.storage.get<Binding>('binding'))?.generation===b.generation));
-    }else{
-     const file=decodeOutboundFile(fileData.name,fileData.base64);
-     await client.sendFile({toUserId:b.owner,file,contextToken:latestCtx.context,clientId},async()=>((await this.ctx.storage.get<Binding>('binding'))?.generation===b.generation));
-    }
-    this.recordGatewayEvent('ok','ws_file_push',`0 Token 直传微信：${fileData.name}（${workspace}）`,{target:rpcRes.workerId||workerId});
-    return {ok:true,message:`已直接发送「${fileData.name}」到微信（0 Token 消耗）`};
    }
    default:
     throw new Error('未知 RPC 操作');
@@ -2937,41 +2865,6 @@ export class WeixinAccount extends DurableObject<Env> {
     message='已作废全部旧会话（请重新登录）';
     break;
    }
-   case 'save_macro':{
-    const saved=saveMacro(this.ctx.storage.sql,{
-     id:typeof body.id==='string'?body.id:undefined,
-     name:typeof body.name==='string'?body.name:'',
-     icon:typeof body.icon==='string'?body.icon:'⚡',
-     prompt:typeof body.prompt==='string'?body.prompt:'',
-     target:typeof body.target==='string'?body.target:'',
-     model:typeof body.model==='string'?body.model:'',
-     workspace:typeof body.workspace==='string'?body.workspace:'',
-    },now);
-    message=`已保存快捷宏「${saved.name}」`;
-    break;
-   }
-   case 'delete_macro':{
-    const id=typeof body.id==='string'?body.id:'';
-    if(!deleteMacro(this.ctx.storage.sql,id))throw new Error('快捷宏不存在');
-    message='已删除快捷宏';
-    break;
-   }
-   case 'run_macro':{
-    const id=typeof body.id==='string'?body.id.trim():'';
-    const overridePrompt=typeof body.prompt==='string'?body.prompt.trim():'';
-    const macro=listMacros(this.ctx.storage.sql).find(m=>m.id===id);
-    if(!macro)throw new Error('快捷宏不存在');
-    bumpMacroUseCount(this.ctx.storage.sql,macro.id,now);
-    const res=await this.dispatchSyntheticPrompt({
-     text:overridePrompt||macro.prompt,
-     preferredTarget:macro.target||undefined,
-     overrideModel:macro.model||undefined,
-     overrideWorkspace:macro.workspace||undefined,
-     includeStaged:true,
-    });
-    message=`已运行「${macro.name}」-> ${res.target}`;
-    break;
-   }
    case 'save_job':{
     const saved=upsertScheduledJob(this.ctx.storage.sql,{
      id:typeof body.id==='string'?body.id:undefined,
@@ -3035,26 +2928,6 @@ export class WeixinAccount extends DurableObject<Env> {
     const res=await this.dispatchSyntheticPrompt({text:promptText,sessionId:sid,preferredTarget:target||undefined,includeStaged:false});
     this.recordGatewayEvent('info','operator',`控制台单轮换引擎重答 -> ${res.target}`,{messageId:res.messageId,target:res.target});
     message=`已交由 ${res.target} 重新作答，结果将回传微信`;
-    break;
-   }
-   case 'adopt_pk':{
-    const pkId=typeof body.id==='string'?body.id.trim():'';
-    const side=body.side==='b'?'b':'a';
-    const pk=this.ctx.storage.sql.exec<PkRunRecord>('SELECT * FROM pk_runs WHERE id=?',pkId).toArray()[0];
-    if(!pk)throw new Error('PK 记录不存在');
-    const chosenText=side==='b'?pk.result_b:pk.result_a;
-    const chosenTarget=side==='b'?pk.target_b:pk.target_a;
-    if(!chosenText.trim())throw new Error('该侧没有可采纳的结果');
-    const sid=pk.session_id||active.id;
-    try{
-     this.context().append({sessionId:sid,role:'user',content:pk.prompt,now});
-     this.context().append({sessionId:sid,role:'assistant',content:chosenText,now:now+1});
-    }catch{/* ignore */}
-    if(body.sendWechat!==false){
-     const pushText=`⚔️ 双引擎 PK 采纳结果（胜出：${chosenTarget}）：\n\n${chosenText.slice(0,1800)}`;
-     try{await this.push(`pk:${pk.id}:${side}`,pushText);}catch{/* best-effort push */}
-    }
-    message=`已采纳 ${chosenTarget} 的回答并同步到会话与微信`;
     break;
    }
    case 'edit_summary':{

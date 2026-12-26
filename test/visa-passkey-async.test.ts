@@ -226,16 +226,11 @@ test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, ino
     const ownerCookie = (unlock.headers.get('Set-Cookie') ?? '').split(';')[0]!;
     const ownerHeaders = { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: ownerCookie };
 
-    // Seed Owner private summary & custom macro so we can assert Family NEVER sees them
+    // Seed Owner private summary so we can assert Family NEVER sees it
     await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
       headers: ownerHeaders,
       body: JSON.stringify({ action: 'edit_summary', sessionId: 'default', summary: '主人机密投资组合摘要_SECRET' }),
-    });
-    await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
-      method: 'POST',
-      headers: ownerHeaders,
-      body: JSON.stringify({ action: 'save_macro', name: '主人私有宏_PRIVATE', icon: '🔒', prompt: '读取主人私密仓库' }),
     });
 
     // 2. Verify Pattern A Device Pairing for Owner Safari (zero URL secret!)
@@ -304,24 +299,7 @@ test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, ino
     assert.equal(enhDone.status, 'done');
     assert.match(enhDone.result.enhancedPrompt, /婚礼开场/);
 
-    // 4. Test Async Multi-Model Compare job
-    const startCmp = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
-      method: 'POST',
-      headers: ownerHeaders,
-      body: JSON.stringify({ op: 'multi_compare', prompt: '比较两种方案', targetA: 'mac-agy', targetB: 'mac-codex' }),
-    });
-    const cmpJson = (await startCmp.json()) as { ok: boolean; jobId: string };
-    assert.equal(cmpJson.ok, true);
-    await new Promise((r) => setTimeout(r, 80));
-    const pollCmp = await mf.dispatchFetch(`${ORIGIN}/api/console/job?id=${encodeURIComponent(cmpJson.jobId)}`, {
-      headers: { Cookie: ownerCookie },
-    });
-    const cmpDone = (await pollCmp.json()) as { status: string; result: { pk: { result_a: string; result_b: string } } };
-    assert.equal(cmpDone.status, 'done');
-    assert.match(cmpDone.result.pk.result_a, /Mac \(agy\)/);
-    assert.match(cmpDone.result.pk.result_b, /Mac \(codex\)/);
-
-    // 5. Create a Zero-URL Family Visa Rule Card (no activateUrl!) & pair Family device via Pattern A!
+    // 4. Create a Zero-URL Family Visa Rule Card (no activateUrl!) & pair Family device via Pattern A!
     const mintFam = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
       headers: ownerHeaders,
