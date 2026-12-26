@@ -32,7 +32,11 @@ export const DEBOUNCE_MS = 3000;
 export const MAX_DEBOUNCE_MS = 10000;
 export const MEDIA_DEBOUNCE_MS = 10000;
 export const MAX_MEDIA_DEBOUNCE_MS = 25000;
+export const DEFAULT_MEDIA_STAGE_TTL_MS = 5 * 60 * 1000;
+export type MediaStagingMode = 'all' | 'images' | 'off';
 const CREATE_GROK_BURST = 'CREATE TABLE IF NOT EXISTS grok_burst (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL, attachments TEXT NOT NULL, created INTEGER NOT NULL)';
+const CREATE_STAGED_MEDIA = 'CREATE TABLE IF NOT EXISTS staged_media (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL, attachments TEXT NOT NULL, created INTEGER NOT NULL, expires_at INTEGER NOT NULL)';
+const CREATE_GATEWAY_SETTINGS = 'CREATE TABLE IF NOT EXISTS gateway_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)';
 const CREATE_MERGED_MESSAGES = 'CREATE TABLE IF NOT EXISTS merged_messages (message_id TEXT PRIMARY KEY, leader_id TEXT NOT NULL, created_at INTEGER NOT NULL)';
 const CREATE_INSTANT_ACKS = 'CREATE TABLE IF NOT EXISTS instant_acks (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
 const CREATE_OFFLINE_NOTICES = 'CREATE TABLE IF NOT EXISTS offline_notices (message_id TEXT PRIMARY KEY, created INTEGER NOT NULL)';
@@ -58,6 +62,8 @@ export class WeixinAccount extends DurableObject<Env> {
   ctx.storage.sql.exec(CREATE_IN_FLIGHT);
   ctx.storage.sql.exec(CREATE_GATEWAY_EVENTS);
   ctx.storage.sql.exec(CREATE_GROK_BURST);
+  ctx.storage.sql.exec(CREATE_STAGED_MEDIA);
+  ctx.storage.sql.exec(CREATE_GATEWAY_SETTINGS);
   ctx.storage.sql.exec(CREATE_MERGED_MESSAGES);
   ctx.storage.sql.exec(CREATE_READER_DOCS);
   ctx.storage.sql.exec(CREATE_APPROVALS);
@@ -349,20 +355,71 @@ export class WeixinAccount extends DurableObject<Env> {
   const {targets,workers,offlineFallbackTarget}=this.availableRouteTargets();
   return {...(includeDiagnostics?{lastCallbackAttempt:await this.ctx.storage.get('lastCallbackAttempt')??null}:{}),...await this.events().summary(),connected:!!b,multiReply:true,...this.grokSummary(),activeSession:{id:active.id,name:active.name,target:active.target||null,model:active.model||null,workspace:active.workspace||null,viewMode:active.viewMode||'auto',workerSessions:active.workerSessions},webhookTargets:Array.from(targets.keys()),wsWorkers:workers,wsOfflineFallback:offlineFallbackTarget,lastWsDispatch:await this.ctx.storage.get('lastWsDispatch')??null,lastWsResult:await this.ctx.storage.get('lastWsResult')??null,imageReply:true,fileReply:true,fileMaxBytes:MAX_FILE_BYTES,mediaInbox:true,imageMaxBytes:MAX_IMAGE_BYTES,pending:this.ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) AS n FROM messages WHERE state='pending'").one().n,lastPoll:await this.ctx.storage.get('lastPoll') ?? null,lastError:await this.ctx.storage.get('lastError') ?? null};
  }
- /** Quiet window and burst cap; GROK_DEBOUNCE_MS / GROK_MAX_DEBOUNCE_MS / GROK_MEDIA_DEBOUNCE_MS override defaults. */
+ /** Reads persistent gateway behavior settings (editable live in /console, with safe env fallbacks). */
+ private getGatewaySettings():{mediaStaging:MediaStagingMode;debounceMs:number;mediaStageTtlMs:number} {
+  const env=this.env as Env & {GROK_DEBOUNCE_MS?:string;GROK_MEDIA_DEBOUNCE_MS?:string;GROK_MEDIA_STAGING?:string};
+  const map=new Map<string,string>();
+  for(const r of this.ctx.storage.sql.exec<{key:string;value:string}>('SELECT key,value FROM gateway_settings').toArray()){
+   map.set(r.key,r.value);
+  }
+  const hasExplicitDebounce=env.GROK_DEBOUNCE_MS!==undefined&&env.GROK_DEBOUNCE_MS.trim()!=='';
+  const hasExplicitMediaDebounce=env.GROK_MEDIA_DEBOUNCE_MS!==undefined&&env.GROK_MEDIA_DEBOUNCE_MS.trim()!=='';
+  const readMs=(raw:string|undefined,fallback:number,min:number,max:number)=>{const n=raw===undefined||raw.trim()===''?NaN:Number(raw);return Number.isFinite(n)&&n>=min&&n<=max?Math.round(n):fallback;};
+  const parseMode=(raw:string|undefined):MediaStagingMode|null=>{
+   const v=(raw??'').trim().toLowerCase();
+   return v==='all'||v==='images'||v==='off'?v:null;
+  };
+  const envDebounce=readMs(env.GROK_DEBOUNCE_MS,DEBOUNCE_MS,0,60000);
+  const defaultStaging:MediaStagingMode=(hasExplicitDebounce&&envDebounce===0)||hasExplicitMediaDebounce?'off':'all';
+  const mediaStaging=parseMode(map.get('media_staging'))??parseMode(env.GROK_MEDIA_STAGING)??defaultStaging;
+  const debounceMs=readMs(map.get('debounce_ms'),envDebounce,0,30000);
+  const mediaStageTtlMs=readMs(map.get('media_stage_ttl_ms'),DEFAULT_MEDIA_STAGE_TTL_MS,60000,1800000);
+  return {mediaStaging,debounceMs,mediaStageTtlMs};
+ }
+ private setGatewaySetting(key:string,value:string,now=Date.now()) {
+  this.ctx.storage.sql.exec('INSERT OR REPLACE INTO gateway_settings (key,value,updated_at) VALUES(?,?,?)',key,value,now);
+ }
+ /** Quiet window and burst cap; persisted gateway_settings and env overrides apply cleanly. */
  private debounceConfig() {
   const env=this.env as Env & {GROK_DEBOUNCE_MS?:string;GROK_MAX_DEBOUNCE_MS?:string;GROK_MEDIA_DEBOUNCE_MS?:string};
+  const settings=this.getGatewaySettings();
   const read=(raw:string|undefined,fallback:number)=>{const n=raw===undefined||raw.trim()===''?NaN:Number(raw);return Number.isFinite(n)&&n>=0&&n<=60000?n:fallback;};
   const hasExplicitDebounce=env.GROK_DEBOUNCE_MS!==undefined&&env.GROK_DEBOUNCE_MS.trim()!=='';
-  const debounce=read(env.GROK_DEBOUNCE_MS,DEBOUNCE_MS);
-  const max=Math.max(debounce,read(env.GROK_MAX_DEBOUNCE_MS,MAX_DEBOUNCE_MS));
+  const debounce=settings.debounceMs;
+  const max=Math.max(debounce,read(env.GROK_MAX_DEBOUNCE_MS,Math.max(MAX_DEBOUNCE_MS,debounce*3)));
   const defaultMediaDebounce=hasExplicitDebounce?debounce:MEDIA_DEBOUNCE_MS;
   const mediaDebounce=read(env.GROK_MEDIA_DEBOUNCE_MS,defaultMediaDebounce);
   const mediaMax=Math.max(mediaDebounce,hasExplicitDebounce?Math.max(max,mediaDebounce*2):MAX_MEDIA_DEBOUNCE_MS);
-  return {debounce,max,mediaDebounce,mediaMax};
+  return {debounce,max,mediaDebounce,mediaMax,mediaStaging:settings.mediaStaging,mediaStageTtlMs:settings.mediaStageTtlMs};
  }
  private burstRows() {
   return this.ctx.storage.sql.exec<{message_id:string;text:string;attachments:string;created:number}>('SELECT message_id,text,attachments,created FROM grok_burst ORDER BY seq').toArray();
+ }
+ private pruneExpiredStagedMedia(now=Date.now()) {
+  const expired=this.ctx.storage.sql.exec<{message_id:string}>('SELECT message_id FROM staged_media WHERE expires_at<=?',now).toArray();
+  if(!expired.length)return 0;
+  for(const e of expired){
+   this.ctx.storage.sql.exec("UPDATE messages SET state='expired',reply='[暂存附件已过期]' WHERE id=? AND state='pending'",e.message_id);
+  }
+  this.ctx.storage.sql.exec('DELETE FROM staged_media WHERE expires_at<=?',now);
+  return expired.length;
+ }
+ private getStagedMedia(now=Date.now()) {
+  this.pruneExpiredStagedMedia(now);
+  return this.ctx.storage.sql.exec<{message_id:string;text:string;attachments:string;created:number;expires_at:number}>(
+   'SELECT message_id,text,attachments,created,expires_at FROM staged_media ORDER BY seq',
+  ).toArray();
+ }
+ private clearStagedMedia(now=Date.now()):number {
+  const rows=this.ctx.storage.sql.exec<{message_id:string}>('SELECT message_id FROM staged_media').toArray();
+  if(!rows.length)return 0;
+  for(const r of rows){
+   this.ctx.storage.sql.exec("UPDATE messages SET state='cleared',reply='[已清空暂存附件]' WHERE id=? AND state='pending'",r.message_id);
+  }
+  this.ctx.storage.sql.exec('DELETE FROM staged_media');
+  this.recordGatewayEvent('info','staged_clear',`已清空暂存篮中的 ${rows.length} 条附件消息`,{});
+  void now;
+  return rows.length;
  }
  private isMediaOnlyBurst(rows:readonly {text:string;attachments:string}[]):boolean {
   if(!rows.length)return false;
@@ -374,6 +431,22 @@ export class WeixinAccount extends DurableObject<Env> {
   }
   return hasMedia;
  }
+ private shouldStageBurst(rows:readonly {text:string;attachments:string}[],mode:MediaStagingMode):boolean {
+  if(mode==='off'||!this.isMediaOnlyBurst(rows))return false;
+  if(mode==='all')return true;
+  // mode === 'images': stage only when every attachment in the burst is an image
+  let hasImage=false;
+  for(const r of rows){
+   try{
+    const list=JSON.parse(r.attachments) as MediaReference[];
+    for(const a of list){
+     if(a.kind==='image')hasImage=true;
+     else return false;
+    }
+   }catch{return false;}
+  }
+  return hasImage;
+ }
  /** Time at which the pending burst must flush, or null when no burst is pending. */
  private burstDueAt():number|null {
   const rows=this.burstRows();
@@ -381,16 +454,62 @@ export class WeixinAccount extends DurableObject<Env> {
   const cfg=this.debounceConfig();
   const hasMedia=rows.some(r=>Boolean(r.attachments&&r.attachments!=='[]'));
   const mediaOnly=this.isMediaOnlyBurst(rows);
-  const quiet=mediaOnly?cfg.mediaDebounce:cfg.debounce;
-  const cap=hasMedia?cfg.mediaMax:cfg.max;
+  const willStage=this.shouldStageBurst(rows,cfg.mediaStaging);
+  // When staging is active, wait only the normal snappy debounce (3s) before staging & notifying the user.
+  const quiet=mediaOnly&&!willStage?cfg.mediaDebounce:cfg.debounce;
+  const cap=hasMedia&&!willStage?cfg.mediaMax:cfg.max;
   return Math.min(rows[rows.length-1]!.created+quiet,rows[0]!.created+cap);
  }
- /** Moves a due (or, with force, any) pending burst into the durable webhook outbox as one event, then clears it. */
- private flushBurst(force=false) {
+ /** Moves a due pending burst into staged_media (if pure-media & staging enabled) OR merges staged_media + burst into grok_outbox. */
+ private flushBurst(force=false):{flushed:boolean;stagedNotice?:{messageId:string;text:string}} {
   const due=this.burstDueAt();
-  if(due===null||(!force&&Date.now()<due))return false;
+  if(due===null||(!force&&Date.now()<due))return {flushed:false};
   const rows=this.burstRows();
   const now=Date.now();
+  const cfg=this.debounceConfig();
+  this.pruneExpiredStagedMedia(now);
+
+  // Zero-LLM Media Staging: hold pure-media bursts until the user sends an instruction (or triggers from /console).
+  if(!force&&this.shouldStageBurst(rows,cfg.mediaStaging)){
+   const existingCount=this.ctx.storage.sql.exec<{n:number}>('SELECT COUNT(*) AS n FROM staged_media').one().n;
+   const expiresAt=now+cfg.mediaStageTtlMs;
+   for(const r of rows){
+    this.ctx.storage.sql.exec(
+     'INSERT OR REPLACE INTO staged_media (message_id,text,attachments,created,expires_at) VALUES(?,?,?,?,?)',
+     r.message_id,r.text,r.attachments,r.created,expiresAt,
+    );
+   }
+   if(existingCount>0){
+    this.ctx.storage.sql.exec('UPDATE staged_media SET expires_at=?',expiresAt);
+   }
+   this.ctx.storage.sql.exec('DELETE FROM grok_burst');
+   const allStaged=this.getStagedMedia(now);
+   let imgCnt=0;let fileCnt=0;
+   for(const s of allStaged){
+    try{
+     for(const a of JSON.parse(s.attachments) as MediaReference[]){
+      if(a.kind==='image')imgCnt++;else fileCnt++;
+     }
+    }catch{/* ignore */}
+   }
+   const summaryParts:string[]=[];
+   if(imgCnt>0)summaryParts.push(`${imgCnt} 张图片`);
+   if(fileCnt>0)summaryParts.push(`${fileCnt} 个文件`);
+   const mediaDesc=summaryParts.join('、')||`${allStaged.length} 个附件`;
+   const ttlMin=Math.max(1,Math.round(cfg.mediaStageTtlMs/60000));
+   const latest=rows[rows.length-1]!;
+   this.recordGatewayEvent('info','media_staged',`已暂存 ${mediaDesc}（等待文字指令，${ttlMin} 分钟有效）`,{messageId:latest.message_id});
+   const noticeText=existingCount>0
+    ?`📎 已追加至暂存篮（共 ${mediaDesc}，${ttlMin} 分钟内有效）。直接发文字指令即合并处理，清空发 /clear。`
+    :`📎 已暂存 ${mediaDesc}（${ttlMin} 分钟内有效）。可继续发图，或直接发送文字指令一起处理；直接分析发「看图」，清空发 /clear。`;
+   return {flushed:false,stagedNotice:{messageId:latest.message_id,text:noticeText}};
+  }
+
+  const stagedRows=this.getStagedMedia(now);
+  const combined=[...stagedRows,...rows];
+  if(stagedRows.length>0){
+   this.ctx.storage.sql.exec('DELETE FROM staged_media');
+  }
   const session=this.sessions().getActiveSession(now);
   // message_count is synced from context_entries by ContextStore (append/init reconciliation);
   // incrementing here as well would double-count inbound messages.
@@ -400,30 +519,43 @@ export class WeixinAccount extends DurableObject<Env> {
   const requestedTarget=session.target||readyRuntime||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
   if(requestedTarget){
    const normalized=buildNormalizedBurstEvent(
-    rows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
+    combined.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
     {id:session.id,name:session.name,model:session.model||undefined,effort:session.effort||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount,workerSessions:session.workerSessions},
    );
    const httpTarget=targets.get(requestedTarget);
    const strategy=httpTarget?.strategy??getWebhookStrategy(requestedTarget)??getWebhookStrategy('generic')!;
    const body=strategy.formatBody(normalized);
-   const latest=rows[rows.length-1]!;
-   if(rows.length>1){
-    for(let i=0;i<rows.length-1;i++){
-     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO merged_messages (message_id,leader_id,created_at) VALUES(?,?,?)',rows[i]!.message_id,latest.message_id,now);
+   const latest=combined[combined.length-1]!;
+   if(combined.length>1){
+    for(let i=0;i<combined.length-1;i++){
+     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO merged_messages (message_id,leader_id,created_at) VALUES(?,?,?)',combined[i]!.message_id,latest.message_id,now);
     }
     this.ctx.storage.sql.exec('DELETE FROM merged_messages WHERE created_at < ?',now-7*24*60*60*1000);
    }
    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO grok_outbox (id,body,attempts,next,created,target,normalized) VALUES(?,?,0,?,?,?,?)',latest.message_id,body,now,now,requestedTarget,JSON.stringify(normalized));
   }
   this.ctx.storage.sql.exec('DELETE FROM grok_burst');
-  return true;
+  return {flushed:true};
+ }
+ private async sendStageNotice(b:Binding,notice:{messageId:string;text:string}) {
+  try{
+   const row=this.ctx.storage.sql.exec<{sender:string;context:string}>('SELECT sender,context FROM messages WHERE id=?',notice.messageId).toArray()[0];
+   if(!row||row.sender!==b.owner||!row.context)return;
+   await this.stopTypingIndicator();
+   await new WeixinClient({token:b.token,baseUrl:b.baseUrl,timeoutMs:INSTANT_ACK_TIMEOUT_MS})
+    .sendText({toUserId:row.sender,text:notice.text,contextToken:row.context,clientId:'stage-'+crypto.randomUUID()});
+  }catch{/* Best-effort staging confirmation must never block polling. */}
  }
  async alarm() {
   // A pending burst may have been persisted across hibernation; never drop it.
   try{
-   const flushed=await this.ctx.blockConcurrencyWhile(async()=>(await this.ctx.storage.get('binding'))?this.flushBurst():false);
+   const res=await this.ctx.blockConcurrencyWhile(async()=>{
+    const binding=await this.ctx.storage.get<Binding>('binding');
+    return binding?{binding,...this.flushBurst()}:{binding:null,flushed:false};
+   });
    // Deliver before long-polling, so a debounce alarm does not wait for the next poll to return.
-   if(flushed)await this.flushGrok((await this.ctx.storage.get<Binding>('binding'))!.generation);
+   if(res.binding&&res.stagedNotice)await this.sendStageNotice(res.binding,res.stagedNotice);
+   if(res.binding&&res.flushed)await this.flushGrok(res.binding.generation);
   }catch{/* Webhook trouble must never affect polling. */}
   const grant=await this.ctx.storage.get<OAuthGrant>('oauthGrant');
   if(grant && (grant.expires<=Date.now() || grant.ownerHash!==await sha256(this.env.BRIDGE_TOKEN ?? '')))await this.setOAuthGrant(null);
@@ -450,7 +582,7 @@ export class WeixinAccount extends DurableObject<Env> {
     const commandReplies:{id:string;sender:string;context:string;text:string}[]=[];
     const pendingConsoleCmds:{id:string;sender:string;context:string;revoke:boolean}[]=[];
     // A burst that is already due is flushed before new messages join it, so they start a fresh burst.
-    this.flushBurst();
+    const preFlush=this.flushBurst();
     let burstAcked=this.burstRows().length>0;
     this.ctx.storage.transactionSync(()=>{
      for(const msg of updates.msgs){
@@ -482,7 +614,8 @@ export class WeixinAccount extends DurableObject<Env> {
          const availableEfforts=this.wsPool().getAvailableEfforts(harnessProfile.runtime,now);
          const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
          const activeTask=this.wsPool().getActiveTask(activeSession.id,now);
-         const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:effectiveDefaultTarget,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableEfforts,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},now});
+         const replyText=executeGatewayCommand(cmd,{store:this.sessions(),availableTargets,defaultTargetName:effectiveDefaultTarget,onlineWorkers:workers,offlineFallbackTarget,availableModels,availableEfforts,availableWorkspaces,activeTask,onCancel:(sid)=>{this.ctx.waitUntil(this.stopTypingIndicator());return this.wsPool().cancelSession(sid,now);},onClearStaged:()=>this.clearStagedMedia(now),now});
+         if(cmd.type==='new')this.clearStagedMedia(now);
          this.ctx.storage.sql.exec('UPDATE messages SET reply=? WHERE id=?',replyText,msg.message_id);
          if(msg.context_token)commandReplies.push({id:msg.message_id,sender:msg.from_user_id,context:msg.context_token,text:replyText});
         }
@@ -537,6 +670,9 @@ export class WeixinAccount extends DurableObject<Env> {
     for(const cmdReply of commandReplies){
      try{await this.sendCommandReply(active,cmdReply);}catch{/* Command reply is best effort and must never block polling. */}
     }
+    if(preFlush.stagedNotice){
+     try{await this.sendStageNotice(active,preFlush.stagedNotice);}catch{/* ignore */}
+    }
     for(const target of ackTargets){
      try{await this.sendInstantAck(active,target);}catch{/* The ack is best effort and must never block ingestion or the webhook. */}
     }
@@ -554,8 +690,10 @@ export class WeixinAccount extends DurableObject<Env> {
   }finally{
    if((await this.ctx.storage.get<Binding>('binding'))?.generation===b.generation)await this.events().flush();
    try{
-    if((await this.ctx.storage.get<Binding>('binding'))?.generation===b.generation){
-     await this.ctx.blockConcurrencyWhile(async()=>{this.flushBurst();});
+    const binding=await this.ctx.storage.get<Binding>('binding');
+    if(binding?.generation===b.generation){
+     const postFlush=await this.ctx.blockConcurrencyWhile(async()=>this.flushBurst());
+     if(postFlush.stagedNotice)await this.sendStageNotice(binding,postFlush.stagedNotice);
      await this.flushGrok(b.generation);
     }
    }catch{/* Webhook trouble must never affect polling. */}
@@ -1138,7 +1276,7 @@ export class WeixinAccount extends DurableObject<Env> {
   return {token:row.token,title:row.title,markdown:row.markdown,meta,createdAt:row.created_at,expiresAt:row.expires_at,...(timeline?{timeline}:{})};
  }
  /** Dispatches a synthetic owner prompt (from HTML reader quick actions, approval resume, or /console) to local Mac or cloud Grok. */
- async dispatchSyntheticPrompt(params:{text:string;sessionId?:string;preferredTarget?:string}) {
+ async dispatchSyntheticPrompt(params:{text:string;sessionId?:string;preferredTarget?:string;includeStaged?:boolean}) {
   const prompt=params.text.trim().slice(0,12000);
   if(!prompt)throw new Error('Prompt must not be empty');
   const b=await this.ctx.storage.get<Binding>('binding');
@@ -1161,11 +1299,23 @@ export class WeixinAccount extends DurableObject<Env> {
   const requestedTarget=params.preferredTarget?.trim().toLowerCase()||session.target||readyRuntime||defaultTarget?.name||onlineWorkers[0]?.runtime||'';
   if(!requestedTarget)throw new Error('没有可用的 Agent 路由目标');
 
+  const stagedRows=params.includeStaged?this.getStagedMedia(now):[];
+  if(stagedRows.length>0){
+   this.ctx.storage.sql.exec('DELETE FROM staged_media');
+  }
+
   const messageId='act-'+crypto.randomUUID();
   this.ctx.storage.sql.exec("INSERT INTO messages VALUES(?,?,?,?,'pending',NULL,NULL,?)",messageId,b.owner,prompt,latestCtx.context,now);
+  for(const sr of stagedRows){
+   this.ctx.storage.sql.exec('INSERT OR REPLACE INTO merged_messages (message_id,leader_id,created_at) VALUES(?,?,?)',sr.message_id,messageId,now);
+  }
   try{this.context().append({sessionId:session.id,role:'user',content:prompt,messageId,now});}catch{/* ignore */}
+  const burstInput=[
+   ...stagedRows.map(r=>({messageId:r.message_id,text:r.text,attachments:JSON.parse(r.attachments) as MediaReference[],createdAt:r.created})),
+   {messageId,text:prompt,attachments:[] as MediaReference[],createdAt:now},
+  ];
   const normalized=buildNormalizedBurstEvent(
-   [{messageId,text:prompt,attachments:[],createdAt:now}],
+   burstInput,
    {id:session.id,name:session.name,model:session.model||undefined,effort:session.effort||undefined,workspace:session.workspace||undefined,viewMode:session.viewMode||undefined,messageCount:session.messageCount+1,workerSessions:session.workerSessions},
   );
   const httpTarget=targets.get(requestedTarget);
@@ -1174,7 +1324,7 @@ export class WeixinAccount extends DurableObject<Env> {
   this.ctx.storage.sql.exec('INSERT OR IGNORE INTO grok_outbox (id,body,attempts,next,created,target,normalized) VALUES(?,?,0,?,?,?,?)',messageId,body,now,now,requestedTarget,JSON.stringify(normalized));
   await this.setTypingIndicator(b,1,latestCtx.context,true);
   await this.flushGrok(b.generation);
-  return {ok:true,messageId,target:requestedTarget,sessionId:session.id,sessionName:session.name};
+  return {ok:true,messageId,target:requestedTarget,sessionId:session.id,sessionName:session.name,stagedCount:stagedRows.length};
  }
  /** Triggers a quick follow-up action directly from a /r/<token> interactive reader page. */
  async triggerReaderAction(token:string,action:string,userPrompt?:string) {
@@ -1352,13 +1502,15 @@ export class WeixinAccount extends DurableObject<Env> {
    'SELECT o.id,o.target,o.attempts,o.next,o.created,m.text FROM grok_outbox o LEFT JOIN messages m ON m.id=o.id ORDER BY o.created DESC LIMIT 10',
   ).toArray();
   const outboxByMsg=new Map(outboxRows.map(r=>[r.id,r]));
+  const stagedRows=this.getStagedMedia(now);
   const pendingRows=this.ctx.storage.sql.exec<{id:string;text:string;created:number;source:string|null;fallback_from:string|null}>(
-   "SELECT m.id,m.text,m.created,r.source,r.fallback_from FROM messages m LEFT JOIN message_routes r ON r.message_id=m.id LEFT JOIN merged_messages mm ON mm.message_id=m.id LEFT JOIN grok_burst gb ON gb.message_id=m.id WHERE m.state='pending' AND m.created>=? AND mm.message_id IS NULL AND gb.message_id IS NULL ORDER BY m.created DESC LIMIT 10",
+   "SELECT m.id,m.text,m.created,r.source,r.fallback_from FROM messages m LEFT JOIN message_routes r ON r.message_id=m.id LEFT JOIN merged_messages mm ON mm.message_id=m.id LEFT JOIN grok_burst gb ON gb.message_id=m.id LEFT JOIN staged_media sm ON sm.message_id=m.id WHERE m.state='pending' AND m.created>=? AND mm.message_id IS NULL AND gb.message_id IS NULL AND sm.message_id IS NULL ORDER BY m.created DESC LIMIT 10",
    now-24*60*60*1000,
   ).toArray();
   const burstRows=this.burstRows();
   const burstCount=burstRows.length;
   const burstMediaOnly=this.isMediaOnlyBurst(burstRows);
+  const gatewaySettings=this.getGatewaySettings();
   const eventRows=this.ctx.storage.sql.exec<{id:number;ts:number;level:string;kind:string;message_id:string;target:string;summary:string}>(
    'SELECT id,ts,level,kind,message_id,target,summary FROM gateway_events ORDER BY id DESC LIMIT 30',
   ).toArray();
@@ -1418,6 +1570,18 @@ export class WeixinAccount extends DurableObject<Env> {
      stepCount:task?.stepCount??0,
     };
    }),
+   stagedMedia:stagedRows.map(s=>{
+    let list:MediaReference[]=[];
+    try{list=JSON.parse(s.attachments) as MediaReference[];}catch{/* ignore */}
+    return {
+     messageId:s.message_id,
+     createdAt:s.created,
+     expiresAt:s.expires_at,
+     remainingMs:Math.max(0,s.expires_at-now),
+     preview:(s.text??'').replace(/\s+/g,' ').trim().slice(0,56),
+     attachments:list.map(a=>({kind:a.kind,filename:a.name||'',size:a.size??0})),
+    };
+   }),
    events:eventRows.map(e=>({id:e.id,ts:e.ts,level:e.level,kind:e.kind,messageId:e.message_id,target:e.target,summary:e.summary})),
    lastPoll:lastPoll??null,
    lastError:lastError??null,
@@ -1445,6 +1609,7 @@ export class WeixinAccount extends DurableObject<Env> {
    effectiveWorkspace:eff.workspaceLabel,
    sessions:this.sessions().listSessions(20),
    pendingApprovals:await this.listPendingApprovals(now),
+   gatewaySettings,
    pipeline,
   };
  }
@@ -1497,6 +1662,7 @@ export class WeixinAccount extends DurableObject<Env> {
    case 'new':{
     const name=typeof body.name==='string'?body.name.trim():undefined;
     const {current}=this.sessions().createNewSession(name,active.target,now,{model:active.model,effort:active.effort,workspace:active.workspace,viewMode:active.viewMode});
+    this.clearStagedMedia(now);
     message=`已开启新会话「${current.name}」`;
     break;
    }
@@ -1604,10 +1770,52 @@ export class WeixinAccount extends DurableObject<Env> {
     message='已清空待投递队列';
     break;
    }
+   case 'flush_staged':{
+    const staged=this.getStagedMedia(now);
+    if(!staged.length)throw new Error('当前暂存篮为空');
+    const customText=typeof body.text==='string'?body.text.trim():'';
+    const prompt=customText||'请分析并处理这些附件内容';
+    const res=await this.dispatchSyntheticPrompt({text:prompt,includeStaged:true});
+    this.recordGatewayEvent('ok','staged_flush',`控制台已打包 ${res.stagedCount} 条暂存附件派发至 ${res.target}`,{messageId:res.messageId,target:res.target});
+    message=`已打包 ${res.stagedCount} 条暂存附件发给 ${res.target}，结果将发回微信`;
+    break;
+   }
+   case 'clear_staged':{
+    const cleared=this.clearStagedMedia(now);
+    message=cleared>0?`已清空 ${cleared} 条暂存附件`:'暂存篮本来就是空的';
+    break;
+   }
+   case 'gateway_settings':{
+    const changes:string[]=[];
+    if(typeof body.mediaStaging==='string'){
+     const v=body.mediaStaging.trim().toLowerCase();
+     if(v!=='all'&&v!=='images'&&v!=='off')throw new Error('无效的暂存模式');
+     this.setGatewaySetting('media_staging',v,now);
+     changes.push(`附件暂存=${v}`);
+    }
+    if(body.debounceMs!==undefined){
+     const ms=Number(body.debounceMs);
+     if(!Number.isFinite(ms)||ms<0||ms>30000)throw new Error('防抖窗口须在 0~30 秒内');
+     this.setGatewaySetting('debounce_ms',String(Math.round(ms)),now);
+     changes.push(`防抖=${Math.round(ms/1000)}s`);
+    }
+    if(body.mediaStageTtlMs!==undefined){
+     const ttl=Number(body.mediaStageTtlMs);
+     if(!Number.isFinite(ttl)||ttl<60000||ttl>1800000)throw new Error('暂存时长须在 1~30 分钟内');
+     this.setGatewaySetting('media_stage_ttl_ms',String(Math.round(ttl)),now);
+     changes.push(`暂存有效期=${Math.round(ttl/60000)}分钟`);
+    }
+    if(!changes.length)throw new Error('未提供要修改的配置项');
+    this.recordGatewayEvent('info','operator',`控制台更新网关策略：${changes.join(' · ')}`);
+    message=`网关策略已更新（${changes.join(' · ')}）`;
+    break;
+   }
    case 'dispatch':{
     const text=typeof body.text==='string'?body.text.trim():'';
-    const res=await this.dispatchSyntheticPrompt({text});
-    message=`已派发至 ${res.target}，结果将发回微信`;
+    const res=await this.dispatchSyntheticPrompt({text,includeStaged:true});
+    message=res.stagedCount>0
+     ?`已连同 ${res.stagedCount} 条暂存附件一起派发至 ${res.target}`
+     :`已派发至 ${res.target}，结果将发回微信`;
     break;
    }
    default:
@@ -1631,6 +1839,8 @@ export class WeixinAccount extends DurableObject<Env> {
    this.ctx.storage.sql.exec(CREATE_IN_FLIGHT);
    this.ctx.storage.sql.exec(CREATE_GATEWAY_EVENTS);
    this.ctx.storage.sql.exec(CREATE_GROK_BURST);
+   this.ctx.storage.sql.exec(CREATE_STAGED_MEDIA);
+   this.ctx.storage.sql.exec(CREATE_GATEWAY_SETTINGS);
    this.ctx.storage.sql.exec(CREATE_MERGED_MESSAGES);
    this.ctx.storage.sql.exec(CREATE_READER_DOCS);
    this.ctx.storage.sql.exec(CREATE_APPROVALS);

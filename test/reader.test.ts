@@ -784,6 +784,18 @@ test('Console live pipeline observability & operator interventions (retry_other_
     assert.ok(!abortJson.state.pipeline.pendingMessages.some((m: any) => m.messageId === '9202'));
     assert.ok(!abortJson.state.pipeline.inFlight.some((m: any) => m.messageId === '9202'));
 
+    // 7. Console gateway_settings live updates (mediaStaging + debounceMs + mediaStageTtlMs)
+    const gwSetRes = await mf.dispatchFetch(ORIGIN + '/api/console/action', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + AGENT_TOK, 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'gateway_settings', mediaStaging: 'images', debounceMs: 5000, mediaStageTtlMs: 600000 }),
+    });
+    assert.equal(gwSetRes.status, 200);
+    const gwSetJson = await gwSetRes.json() as any;
+    assert.equal(gwSetJson.state.gatewaySettings.mediaStaging, 'images');
+    assert.equal(gwSetJson.state.gatewaySettings.debounceMs, 5000);
+    assert.equal(gwSetJson.state.gatewaySettings.mediaStageTtlMs, 600000);
+
     wsA.close();
   } finally {
     await mf.dispose();

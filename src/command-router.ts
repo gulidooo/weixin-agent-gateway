@@ -13,6 +13,7 @@ export type ParsedGatewayCommand =
   | { type: 'workspace'; workspace?: string }
   | { type: 'view'; mode?: string }
   | { type: 'console'; revoke?: boolean }
+  | { type: 'clear_staged' }
   | { type: 'progress' }
   | { type: 'cancel' }
   | { type: 'nodes' }
@@ -101,6 +102,7 @@ export interface CommandContext {
   activeTask?: ActiveTaskInfo | null;
   onCancel?: (sessionId: string) => string[];
   onConsole?: (revoke: boolean) => string;
+  onClearStaged?: () => number;
   now?: number;
 }
 
@@ -210,6 +212,11 @@ export function parseGatewayCommand(text: string, hasAttachments: boolean): Pars
     const arg = (consoleMatch[1] ?? '').trim().toLowerCase();
     const revoke = arg === 'revoke' || arg === 'reset' || arg === '注销' || arg === '作废';
     return { type: 'console', ...(revoke ? { revoke: true } : {}) };
+  }
+
+  // /clear | /清空 | 清空暂存 — clears staged media basket
+  if (/^(?:\/clear|\/清空|清空暂存|清除暂存)$/i.test(trimmed)) {
+    return { type: 'clear_staged' };
   }
 
   // /ps | /progress | /task | 进度 | 查看进度
@@ -884,6 +891,13 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
       return ctx.onConsole(Boolean(cmd.revoke));
     }
 
+    case 'clear_staged': {
+      const cleared = ctx.onClearStaged ? ctx.onClearStaged() : 0;
+      return cleared > 0
+        ? `已清空暂存篮中的 ${cleared} 条图片/文件消息。`
+        : '当前暂存篮为空，没有待处理的暂存附件。';
+    }
+
     case 'progress': {
       const active = store.getActiveSession(now);
       const task = ctx.activeTask;
@@ -1008,7 +1022,8 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '注：云端 Grok 不支持切换模型、推理强度与本地工作区',
         '',
         '【控制与帮助】',
-        '/console — 打开个人移动控制台（免背指令可视化操作）',
+        '/console — 打开个人移动控制台（免背指令、暂存篮与策略开关）',
+        '/clear — 清空已暂存的图片/文件附件篮',
         '/ps — 查看当前任务实时步骤与耗时（零打扰）',
         '/stop — 立即中断正在运行的本地任务',
         '/help — 查看本说明',
@@ -1019,7 +1034,7 @@ export function executeGatewayCommand(cmd: ParsedGatewayCommand, ctx: CommandCon
         '· 跨端记忆：切换 Mac 或云端 Grok 自动同步上下文',
         '· 自动容灾：首选 Mac 离线/未登录自动切备机，全离线降级 Grok',
         '· 角标：回复末尾带「节点·模型·工作区」',
-        '· 多模态：支持收发图片、PDF、zip，本地图表/文件可原生回传',
+        '· 多模态暂存：纯发图片/文件自动暂存待命（0 Token 浪费），补发文字指令即自动打包 1 次调用；本地成图/文件原生回传',
         '· 快捷输入：带数字序号支持省斜杠（如 use 2 / route 1 / model 1 / ws 2 / view 2）',
         '',
         statusLine,
