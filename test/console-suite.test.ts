@@ -28,11 +28,11 @@ const prodBundle = build({
 }).then((r) => r.outputFiles[0]!.text);
 
 test('Phase 1 & 3 unit: PWA manifest/icon, prompt enhancer parsing/offline fallback, and Beijing-time scheduler math', async () => {
-  const mRes = renderPwaManifest('/console?k=abc123');
+  const mRes = renderPwaManifest();
   assert.equal(mRes.status, 200);
   const manifest = (await mRes.json()) as { start_url: string; display: string; icons: Array<{ src: string }> };
   assert.equal(manifest.display, 'standalone');
-  assert.equal(manifest.start_url, '/console?k=abc123');
+  assert.equal(manifest.start_url, '/console');
   assert.equal(manifest.icons[0]?.src, '/console-icon.svg');
 
   const iconRes = renderConsoleAppIconSvg();
@@ -112,6 +112,29 @@ test('Phase 5 daemon RPC unit: sandboxed workspace browse, read, and path-traver
       () => handleDaemonRpc({ method: 'ws_read', params: { workspace: 'demo', subpath: '.env' } }, ctx),
       /禁止远程访问/,
     );
+
+    // P0-2 Hard Sandbox test: tenant_turn MUST run in ~/.weixin-agent-gateway/family-sandbox with sandboxedTenant=true, NEVER Owner's workspace!
+    let capturedOpts: Record<string, unknown> = {};
+    const tenantCtx = {
+      config: { workdir: tmpDir, workerLabel: 'Test-Mac', runtime: 'codex', bridgeToken: 'my-secret-tok-123456' },
+      harness: {
+        runTurn: async (_ev: unknown, _st: unknown, _cfg: unknown, _run: unknown, opts: Record<string, unknown>) => {
+          capturedOpts = opts;
+          return { ok: true, replyText: '沙箱安全回复 my-secret-tok-123456' };
+        },
+      },
+      capabilities: { workspaces: [{ name: 'demo', label: 'demo', path: tmpDir }] },
+    };
+    const tRes = (await handleDaemonRpc(
+      { method: 'tenant_turn', params: { prompt: '你好', workspace: 'demo', blockedPaths: ['inote/personal'] } },
+      tenantCtx,
+    )) as { text: string; workspace: string; sandboxed: boolean };
+    assert.equal(tRes.workspace, 'family-sandbox');
+    assert.equal(tRes.sandboxed, true);
+    assert.equal(capturedOpts.sandboxedTenant, true);
+    assert.match(String(capturedOpts.cwd || ''), /family-sandbox$/);
+    assert.ok(!String(capturedOpts.cwd || '').includes(tmpDir));
+    assert.ok(!tRes.text.includes('my-secret-tok-123456'));
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -275,14 +298,16 @@ test('End-to-end Phases 1-5: 365d bookmark/PWA, prompt enhancer RPC, macros, mul
     const wsAgy = await connectWorker('mac-a-agy', 'agy', 'MacA (agy)', 100);
     const wsCodex = await connectWorker('mac-codex', 'codex', 'MacA (codex)', 90);
 
-    // 3. PWA manifest & SVG icon routes
+    // 3. PWA manifest (always clean /console with zero secrets) & SVG icon routes
     const manifestRes = await mf.dispatchFetch(`${ORIGIN}/manifest.webmanifest?k=testkey`);
     assert.equal(manifestRes.status, 200);
-    assert.match(await manifestRes.text(), /"standalone"/);
+    const manifestBody = await manifestRes.text();
+    assert.match(manifestBody, /"standalone"/);
+    assert.ok(!manifestBody.includes('testkey'));
     const svgRes = await mf.dispatchFetch(`${ORIGIN}/console-icon.svg`);
     assert.equal(svgRes.status, 200);
 
-    // 4. Unlock Console & mint 365-day Device Bookmark
+    // 4. Unlock Console & verify legacy plaintext mint_bookmark is removed
     const unlock = await mf.dispatchFetch(`${ORIGIN}/api/console/unlock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
@@ -292,34 +317,30 @@ test('End-to-end Phases 1-5: 365d bookmark/PWA, prompt enhancer RPC, macros, mul
     const cookie = (unlock.headers.get('Set-Cookie') ?? '').split(';')[0]!;
     const authHeaders = { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: cookie };
 
-    const mintRes = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
+    const legacyMintRes = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({ action: 'mint_bookmark', label: 'iPhone Safari' }),
     });
-    assert.equal(mintRes.status, 200);
-    const mintJson = (await mintRes.json()) as { ok: boolean; bookmarkUrl: string; state: { bookmarks: Array<{ label: string; kind: string }> } };
-    assert.equal(mintJson.ok, true);
-    assert.match(mintJson.bookmarkUrl, /\/console\?k=.+&bookmark=1$/);
-    assert.ok(mintJson.state.bookmarks.some((b) => b.label === 'iPhone Safari' && b.kind === 'bookmark'));
+    assert.equal(legacyMintRes.status, 400);
 
-    const bkPage = await mf.dispatchFetch(mintJson.bookmarkUrl);
-    assert.equal(bkPage.status, 200);
-    const bkHtml = await bkPage.text();
-    assert.match(bkHtml, /const isBookmarkSetup = true;/);
-    assert.match(bkHtml, /const shouldStripQuery = false;/);
-
-    // 5. Phase 1: Prompt Enhancer via live WS RPC + Quick Macros CRUD
-    const enhRes = await mf.dispatchFetch(`${ORIGIN}/api/console/rpc`, {
+    // 5. Phase 1: Async Prompt Enhancer via /api/console/job + Quick Macros CRUD
+    const enhStartRes = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({ op: 'prompt_enhance', draft: '做一个猫咪纸箱视频', category: 'video' }),
     });
-    assert.equal(enhRes.status, 200);
-    const enhJson = (await enhRes.json()) as { ok: boolean; enhancedPrompt: string; suggestions: string[] };
-    assert.equal(enhJson.ok, true);
-    assert.match(enhJson.enhancedPrompt, /增强版分镜/);
-    assert.equal(enhJson.suggestions.length, 2);
+    assert.equal(enhStartRes.status, 200);
+    const enhStart = (await enhStartRes.json()) as { ok: boolean; jobId: string };
+    assert.equal(enhStart.ok, true);
+    await new Promise((r) => setTimeout(r, 80));
+    const enhPollRes = await mf.dispatchFetch(`${ORIGIN}/api/console/job?id=${encodeURIComponent(enhStart.jobId)}`, {
+      headers: { Cookie: cookie },
+    });
+    const enhJson = (await enhPollRes.json()) as { status: string; result: { enhancedPrompt: string; suggestions: string[] } };
+    assert.equal(enhJson.status, 'done');
+    assert.match(enhJson.result.enhancedPrompt, /增强版分镜/);
+    assert.equal(enhJson.result.suggestions.length, 2);
 
     const macroSave = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
@@ -377,16 +398,22 @@ test('End-to-end Phases 1-5: 365d bookmark/PWA, prompt enhancer RPC, macros, mul
     const createdJob = jobJson.state.scheduledJobs.find((j) => j.name === '港股收盘分析');
     assert.ok(createdJob && createdJob.enabled === 1 && typeof createdJob.next_run_at === 'number');
 
-    // 8. Phase 4: Dual-Engine PK + Summary Edit + Export Session Reader
-    const pkRes = await mf.dispatchFetch(`${ORIGIN}/api/console/rpc`, {
+    // 8. Phase 4: Async Multi-Model Compare via /api/console/job + Summary Edit + Export Session Reader
+    const pkStartRes = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ op: 'start_pk', prompt: '如何设计高可用网关？', targetA: 'mac-a-agy', targetB: 'mac-codex' }),
+      body: JSON.stringify({ op: 'multi_compare', prompt: '如何设计高可用网关？', targetA: 'mac-a-agy', targetB: 'mac-codex' }),
     });
-    assert.equal(pkRes.status, 200);
-    const pkJson = (await pkRes.json()) as { ok: boolean; pk: { result_a: string; result_b: string } };
-    assert.match(pkJson.pk.result_a, /MacA \(agy\)/);
-    assert.match(pkJson.pk.result_b, /MacA \(codex\)/);
+    assert.equal(pkStartRes.status, 200);
+    const pkStart = (await pkStartRes.json()) as { ok: boolean; jobId: string };
+    await new Promise((r) => setTimeout(r, 80));
+    const pkPollRes = await mf.dispatchFetch(`${ORIGIN}/api/console/job?id=${encodeURIComponent(pkStart.jobId)}`, {
+      headers: { Cookie: cookie },
+    });
+    const pkJson = (await pkPollRes.json()) as { status: string; result: { pk: { result_a: string; result_b: string } } };
+    assert.equal(pkJson.status, 'done');
+    assert.match(pkJson.result.pk.result_a, /MacA \(agy\)/);
+    assert.match(pkJson.result.pk.result_b, /MacA \(codex\)/);
 
     const sumEdit = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',

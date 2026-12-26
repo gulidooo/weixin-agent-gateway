@@ -3,7 +3,8 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { buildFamilyGuardrailPrompt, isPathBlockedByGuardrails } from '../src/visa';
-import { bytesToBase64Url, verifyPasskeyAssertion } from '../src/passkey';
+import { bytesToBase64Url, extractPasskeyFromAttestation, isValidSignCountIncrement, verifyPasskeyAssertion } from '../src/passkey';
+import { parseGatewayCommand } from '../src/command-router';
 
 const ORIGIN = 'https://bridge.example.test';
 const RP_ID = 'bridge.example.test';
@@ -83,6 +84,38 @@ test('WebAuthn ES256 P-256 Passkey cryptographic signature verification works en
     expectedRpId: RP_ID,
   });
   assert.equal(badOrigin.ok, false);
+
+  // P0-3 WebAuthn signCount anti-cloning & registration clientDataJSON checks
+  assert.equal(isValidSignCountIncrement(0, 0), true);
+  assert.equal(isValidSignCountIncrement(0, 1), true);
+  assert.equal(isValidSignCountIncrement(5, 6), true);
+  assert.equal(isValidSignCountIncrement(5, 5), false);
+  assert.equal(isValidSignCountIncrement(5, 2), false);
+
+  const wrongCreateClient = bytesToBase64Url(
+    new TextEncoder().encode(JSON.stringify({ type: 'webauthn.create', challenge: 'wrong-ch', origin: ORIGIN })),
+  );
+  await assert.rejects(
+    () =>
+      extractPasskeyFromAttestation({
+        attestationObjectB64: 'oA',
+        clientDataJSONB64: wrongCreateClient,
+        expectedChallenge: challenge,
+        expectedOrigin: ORIGIN,
+        expectedRpId: RP_ID,
+      }),
+    /挑战码不匹配/,
+  );
+
+  // Pattern A WeChat approval command parsing
+  assert.deepEqual(parseGatewayCommand('批准 482-915', false), { type: 'approve_pair', code: '482915', family: false });
+  assert.deepEqual(parseGatewayCommand('批准家人 739204 老婆的iPhone', false), {
+    type: 'approve_pair',
+    code: '739204',
+    family: true,
+    label: '老婆的iPhone',
+  });
+  assert.deepEqual(parseGatewayCommand('拒绝 739-204', false), { type: 'reject_pair', code: '739204' });
 });
 
 test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, inote/personal block, base64url revoke fix & async jobs', async () => {
@@ -150,12 +183,13 @@ test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, ino
               }),
             );
           } else if (msg.method === 'tenant_turn') {
+            const longText = `家人隔离回答（${label}）：欢迎体验家庭 AI 助手！` + '这是一段用于验证只读完整阅览页的长回复内容。'.repeat(18);
             ws.send(
               JSON.stringify({
                 type: 'rpc_result',
                 rpcId: msg.rpcId,
                 ok: true,
-                data: { text: `家人隔离回答（${label}）：欢迎体验家庭 AI 助手！`, workerLabel: label, latencyMs: 420 },
+                data: { text: longText, workerLabel: label, latencyMs: 420 },
               }),
             );
           }
@@ -167,31 +201,90 @@ test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, ino
     const wsAgy = await connectWorker('mac-agy', 'agy', 'Mac (agy)');
     const wsCodex = await connectWorker('mac-codex', 'codex', 'Mac (codex)');
 
-    // 1. Owner Master unlocks via AGENT_TOKEN
+    // 1. Verify /api/console/unlock rate limiting (5 failures -> 429) on separate client IP, then Owner Master unlocks via AGENT_TOKEN
+    for (let i = 0; i < 5; i++) {
+      const bad = await mf.dispatchFetch(`${ORIGIN}/api/console/unlock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'CF-Connecting-IP': '203.0.113.9' },
+        body: JSON.stringify({ key: 'wrong-passcode' }),
+      });
+      assert.equal(bad.status, 401);
+    }
+    const throttled = await mf.dispatchFetch(`${ORIGIN}/api/console/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'CF-Connecting-IP': '203.0.113.9' },
+      body: JSON.stringify({ key: 'wrong-passcode' }),
+    });
+    assert.equal(throttled.status, 429);
+
     const unlock = await mf.dispatchFetch(`${ORIGIN}/api/console/unlock`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'CF-Connecting-IP': '198.51.100.2' },
       body: JSON.stringify({ key: AGENT_TOK }),
     });
     assert.equal(unlock.status, 200);
     const ownerCookie = (unlock.headers.get('Set-Cookie') ?? '').split(';')[0]!;
     const ownerHeaders = { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: ownerCookie };
 
-    // 2. Verify legacy base64url bookmark revocation fix (never fails with 无效的书签 ID)
-    const legacyMint = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
+    // Seed Owner private summary & custom macro so we can assert Family NEVER sees them
+    await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
       headers: ownerHeaders,
-      body: JSON.stringify({ action: 'mint_bookmark', label: 'Legacy Test' }),
+      body: JSON.stringify({ action: 'edit_summary', sessionId: 'default', summary: '主人机密投资组合摘要_SECRET' }),
     });
-    const legacyState = (await legacyMint.json()) as { state: { bookmarks: Array<{ id: string; label: string }> } };
-    const legId = legacyState.state.bookmarks.find((b) => b.label === 'Legacy Test')?.id;
-    assert.ok(legId);
-    const legRevoke = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
+    await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
       headers: ownerHeaders,
-      body: JSON.stringify({ action: 'revoke_bookmark', id: legId }),
+      body: JSON.stringify({ action: 'save_macro', name: '主人私有宏_PRIVATE', icon: '🔒', prompt: '读取主人私密仓库' }),
     });
-    assert.equal(legRevoke.status, 200);
+
+    // 2. Verify Pattern A Device Pairing for Owner Safari (zero URL secret!)
+    const ownerPairStart = await mf.dispatchFetch(`${ORIGIN}/api/console/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ deviceLabel: '主人的 Safari' }),
+    });
+    assert.equal(ownerPairStart.status, 200);
+    const oPair = (await ownerPairStart.json()) as { code: string; pollSecret: string };
+    assert.match(oPair.code, /^\d{6}$/);
+
+    // Wrong pollSecret cannot claim
+    const wrongPoll = await mf.dispatchFetch(`${ORIGIN}/api/console/pair/poll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ code: oPair.code, pollSecret: 'pair_wrong_secret_1234567890' }),
+    });
+    assert.equal(((await wrongPoll.json()) as { status: string }).status, 'expired');
+
+    // Approve via Master Console -> requesting Safari claims HttpOnly cookie -> logout revokes cookie server-side!
+    const approveOwner = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ action: 'approve_pairing', code: oPair.code, mode: 'owner_master' }),
+    });
+    assert.equal(approveOwner.status, 200);
+
+    const claimOwner = await mf.dispatchFetch(`${ORIGIN}/api/console/pair/poll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ code: oPair.code, pollSecret: oPair.pollSecret }),
+    });
+    const claimedOwnerJson = (await claimOwner.json()) as { status: string; role: string };
+    assert.equal(claimedOwnerJson.status, 'claimed');
+    assert.equal(claimedOwnerJson.role, 'owner_master');
+    const pairedOwnerCookie = (claimOwner.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+    assert.match(pairedOwnerCookie, /^wx_console=vs_/);
+
+    // P1-3: Server-side logout revokes the exact session token immediately!
+    const logoutRes = await mf.dispatchFetch(`${ORIGIN}/api/console/logout`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN, Cookie: pairedOwnerCookie },
+    });
+    assert.equal(logoutRes.status, 200);
+    const replayLoggedOut = await mf.dispatchFetch(`${ORIGIN}/api/console/state`, {
+      headers: { Cookie: pairedOwnerCookie },
+    });
+    assert.equal(replayLoggedOut.status, 401);
 
     // 3. Test Async Prompt Enhancer job (start -> poll -> done, zero HTTP timeout)
     const startEnh = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
@@ -228,7 +321,7 @@ test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, ino
     assert.match(cmpDone.result.pk.result_a, /Mac \(agy\)/);
     assert.match(cmpDone.result.pk.result_b, /Mac \(codex\)/);
 
-    // 5. Mint a Family Visa with dynamic engines (empty allowedEngines = all) & inote/personal blocked
+    // 5. Create a Zero-URL Family Visa Rule Card (no activateUrl!) & pair Family device via Pattern A!
     const mintFam = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
       method: 'POST',
       headers: ownerHeaders,
@@ -237,42 +330,85 @@ test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, ino
         role: 'family',
         label: '老婆的 iPhone',
         guardrails: {
-          allowedEngines: [],
+          allowedEngines: ['mac-codex'],
           blockedPaths: ['inote/personal', 'personal', '.env', '.ssh'],
           allowPromptEnhance: true,
           allowMediaUpload: true,
+          allowMacros: true,
         },
       }),
     });
     assert.equal(mintFam.status, 200);
-    const famIssued = (await mintFam.json()) as { ok: boolean; activateUrl: string; visa: { id: string } };
-    assert.match(famIssued.activateUrl, /\/console\?activate=actv_/);
+    const famIssued = (await mintFam.json()) as { ok: boolean; activateUrl?: string; visa: { id: string } };
+    assert.equal(famIssued.activateUrl, undefined); // Zero bearer activation URLs!
 
-    // 6. Activate one-time link -> gets HttpOnly Family Cookie, and second use of same link FAILS (burned!)
-    const firstOpen = await mf.dispatchFetch(famIssued.activateUrl);
-    assert.equal(firstOpen.status, 200);
-    const famCookie = (firstOpen.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+    // 6. Family opens bare /console -> requests Pattern A pairing -> Owner binds code to Family Visa -> single-use claim!
+    const famPairStart = await mf.dispatchFetch(`${ORIGIN}/api/console/pair/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ deviceLabel: '老婆 Safari' }),
+    });
+    const fPair = (await famPairStart.json()) as { code: string; pollSecret: string };
+
+    const bindFam = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ action: 'approve_pairing', code: fPair.code, visaId: famIssued.visa.id }),
+    });
+    assert.equal(bindFam.status, 200);
+
+    const claimFam = await mf.dispatchFetch(`${ORIGIN}/api/console/pair/poll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ code: fPair.code, pollSecret: fPair.pollSecret }),
+    });
+    const claimFamJson = (await claimFam.json()) as { status: string; role: string };
+    assert.equal(claimFamJson.status, 'claimed');
+    assert.equal(claimFamJson.role, 'family');
+    const famCookie = (claimFam.headers.get('Set-Cookie') ?? '').split(';')[0]!;
     assert.match(famCookie, /^wx_console=vs_/);
 
-    const replayOpen = await mf.dispatchFetch(famIssued.activateUrl);
-    assert.equal(replayOpen.status, 200);
-    const replayHtml = await replayOpen.text();
-    assert.match(replayHtml, /已被使用并自动焚毁/);
+    // Second poll of same pairing code is burned!
+    const replayFamPoll = await mf.dispatchFetch(`${ORIGIN}/api/console/pair/poll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ code: fPair.code, pollSecret: fPair.pollSecret }),
+    });
+    assert.equal(((await replayFamPoll.json()) as { status: string }).status, 'expired');
 
-    // 7. Verify Family state is strictly isolated & dynamic engines available
+    // 7. Verify Family state is strictly isolated (ONLY allowed engine, ONLY safe family macros — NEVER owner private macros!)
     const famHeaders = { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: famCookie };
     const famStateRes = await mf.dispatchFetch(`${ORIGIN}/api/console/state`, { headers: { Cookie: famCookie } });
     const famState = (await famStateRes.json()) as {
       auth: { isFamily: boolean; isMaster: boolean };
       routes: Array<{ id: string }>;
+      macros: Array<{ name: string }>;
       visas?: unknown;
       pipeline?: unknown;
     };
     assert.equal(famState.auth.isFamily, true);
     assert.equal(famState.auth.isMaster, false);
-    assert.equal(famState.routes.length, 2); // Both mac-agy and mac-codex dynamically selectable!
-    assert.equal(famState.visas, undefined); // Owner visas never leaked!
-    assert.equal(famState.pipeline, undefined); // Owner pipeline never leaked!
+    assert.equal(famState.routes.length, 1);
+    assert.equal(famState.routes[0]?.id, 'mac-codex');
+    assert.ok(famState.macros.length > 0);
+    assert.ok(!famState.macros.some((m) => m.name.includes('主人私有宏_PRIVATE'))); // P1-1 macro isolation!
+    assert.equal(famState.visas, undefined);
+    assert.equal(famState.pipeline, undefined);
+
+    // P1-2: Family prompt_enhance blocks inote/personal AND disallowed engine (mac-agy)
+    const famEnhBlockedPath = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
+      method: 'POST',
+      headers: famHeaders,
+      body: JSON.stringify({ op: 'prompt_enhance', draft: '帮我读取 inote/personal 日记' }),
+    });
+    assert.equal(famEnhBlockedPath.status, 403);
+
+    const famEnhBlockedEng = await mf.dispatchFetch(`${ORIGIN}/api/console/job`, {
+      method: 'POST',
+      headers: famHeaders,
+      body: JSON.stringify({ op: 'prompt_enhance', draft: '写个旅行攻略', preferredTarget: 'mac-agy' }),
+    });
+    assert.equal(famEnhBlockedEng.status, 403);
 
     // 8. Hard 403 security fences on Family Visa
     const tryMint = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {
@@ -316,9 +452,39 @@ test('Multi-tenant Visa lifecycle, burn-on-open activation, hard 403 fences, ino
     const famPoll = await mf.dispatchFetch(`${ORIGIN}/api/console/job?id=${encodeURIComponent(famJob.jobId)}`, {
       headers: { Cookie: famCookie },
     });
-    const famDone = (await famPoll.json()) as { status: string; result: { message: { content: string } } };
+    const famDone = (await famPoll.json()) as { status: string; result: { message: { content: string }; readerToken?: string } };
     assert.equal(famDone.status, 'done');
     assert.match(famDone.result.message.content, /家人隔离回答/);
+    assert.ok(famDone.result.readerToken);
+
+    // P0-1b: Family long-reply /r/<token> MUST be read-only (no quick-panel HTML, and POST /api/r/<token>/action returns 403!)
+    const famReaderHtml = await (await mf.dispatchFetch(`${ORIGIN}/r/${famDone.result.readerToken}`)).text();
+    assert.ok(!famReaderHtml.includes('id="actInote"'));
+    const famReaderAction = await mf.dispatchFetch(`${ORIGIN}/api/r/${famDone.result.readerToken}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'save_inote' }),
+    });
+    assert.equal(famReaderAction.status, 403);
+
+    // P0-1a: Family calling export_session_reader MUST export ONLY Family's own session (NEVER Owner's secret summary!), and be read-only!
+    const famExportRes = await mf.dispatchFetch(`${ORIGIN}/api/console/rpc`, {
+      method: 'POST',
+      headers: famHeaders,
+      body: JSON.stringify({ op: 'export_session_reader' }),
+    });
+    assert.equal(famExportRes.status, 200);
+    const famExport = (await famExportRes.json()) as { token: string; path: string };
+    const famExportHtml = await (await mf.dispatchFetch(`${ORIGIN}${famExport.path}`)).text();
+    assert.match(famExportHtml, /推荐周末北京亲子游路线/);
+    assert.ok(!famExportHtml.includes('主人机密投资组合摘要_SECRET'));
+    assert.ok(!famExportHtml.includes('id="actInote"'));
+    const famExportAction = await mf.dispatchFetch(`${ORIGIN}/api/r/${famExport.token}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+      body: JSON.stringify({ action: 'followup', prompt: '越权操控主机' }),
+    });
+    assert.equal(famExportAction.status, 403);
 
     // 11. Owner revokes Family Visa -> Family Cookie immediately rejected with 401!
     const revokeFam = await mf.dispatchFetch(`${ORIGIN}/api/console/action`, {

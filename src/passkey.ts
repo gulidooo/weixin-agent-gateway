@@ -171,13 +171,27 @@ export function derEcdsaToP1363(der: Uint8Array): Uint8Array {
   return out;
 }
 
-/** Extracts credentialId, signCount, and P-256 JWK from WebAuthn attestationObject (or SPKI fallback). */
+/** Extracts credentialId, signCount, and P-256 JWK from WebAuthn attestationObject while strictly verifying clientDataJSON. */
 export function extractPasskeyFromAttestation(params: {
   attestationObjectB64: string;
+  clientDataJSONB64: string;
   publicKeySpkiB64?: string;
+  expectedChallenge: string;
+  expectedOrigin: string;
   expectedRpId: string;
 }): Promise<{ credentialId: string; publicKeyJwk: JsonWebKey; signCount: number }> {
   return (async () => {
+    if (!params.clientDataJSONB64) throw new Error('缺少 clientDataJSON 校验数据');
+    const clientDataBytes = base64UrlToBytes(params.clientDataJSONB64);
+    const clientData = JSON.parse(new TextDecoder().decode(clientDataBytes)) as {
+      type?: string;
+      challenge?: string;
+      origin?: string;
+    };
+    if (clientData.type !== 'webauthn.create') throw new Error('无效的 Passkey 注册类型');
+    if (clientData.challenge !== params.expectedChallenge) throw new Error('注册安全挑战码不匹配或已过期');
+    if (clientData.origin !== params.expectedOrigin) throw new Error('注册来源域名不匹配');
+
     const attBytes = base64UrlToBytes(params.attestationObjectB64);
     const decoded = decodeCbor(attBytes).value;
     if (!(decoded instanceof Map)) throw new Error('Invalid attestationObject');
@@ -295,6 +309,12 @@ export async function verifyPasskeyAssertion(params: {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Passkey 验证失败' };
   }
+}
+
+/** W3C WebAuthn §7.2 signCount anti-cloning check: both 0 is valid (e.g. iCloud synced passkeys); otherwise must strictly increase. */
+export function isValidSignCountIncrement(storedSignCount: number, incomingSignCount: number): boolean {
+  if (storedSignCount === 0 && incomingSignCount === 0) return true;
+  return incomingSignCount > storedSignCount;
 }
 
 export function createPasskeyChallenge(
