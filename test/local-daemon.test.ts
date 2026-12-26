@@ -695,6 +695,23 @@ test('multimodal inbox/outbox: downloads attachments, passes native CLI args to 
     assert.ok(extracted.images[0]!.path.endsWith('clean.png'));
     assert.equal(extracted.files.length, 1);
     assert.ok(extracted.files[0]!.path.endsWith('report.csv'));
+    assert.equal(extracted.rejected.length, 2);
+
+    // Explicitly allowed generated_images directory under a dotdir (e.g. ~/.codex/generated_images) is permitted,
+    // while sibling credential files in that dotdir remain blocked.
+    const fakeCodexGenDir = path.join(tmpRoot, '.codex', 'generated_images');
+    mkdirSync(fakeCodexGenDir, { recursive: true });
+    const genImg = path.join(fakeCodexGenDir, 'out.png');
+    const codexCred = path.join(tmpRoot, '.codex', 'auth.json');
+    writeFileSync(genImg, fakeJpg);
+    writeFileSync(codexCred, '{"secret":true}');
+    const genRes = extractAndStripMediaDirectives(
+      `完成\n[[SEND_IMAGE: ${genImg}]]\n[[SEND_FILE: ${codexCred}]]`,
+      [wsDir, fakeCodexGenDir],
+    );
+    assert.equal(genRes.images.length, 1);
+    assert.equal(genRes.files.length, 0);
+    assert.equal(genRes.rejected.length, 1);
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }

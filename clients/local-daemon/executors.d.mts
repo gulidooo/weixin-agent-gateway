@@ -183,7 +183,12 @@ export function downloadInboundAttachments(
 export function extractAndStripMediaDirectives(
   text: string,
   allowedRoots?: string[],
-): { text: string; images: Array<{ path: string; size: number }>; files: Array<{ path: string; size: number }> };
+): {
+  text: string;
+  images: Array<{ path: string; size: number }>;
+  files: Array<{ path: string; size: number }>;
+  rejected: Array<{ path: string; reason: string }>;
+};
 
 export function createGatewayReaderDoc(
   gatewayUrl: string,
