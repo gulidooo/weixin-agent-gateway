@@ -210,6 +210,12 @@ export class WeixinAccount extends DurableObject<Env> {
   try{this.ctx.storage.sql.exec("ALTER TABLE reader_docs ADD COLUMN message_id TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
   try{this.ctx.storage.sql.exec("ALTER TABLE console_keys ADD COLUMN label TEXT NOT NULL DEFAULT ''");}catch{/* Column already exists. */}
   try{this.ctx.storage.sql.exec("ALTER TABLE console_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");}catch{/* Column already exists. */}
+  // Hard-purge legacy 365-day plaintext bookmarks & half-restricted owner_standard sessions immediately.
+  try{this.ctx.storage.sql.exec("DELETE FROM console_keys WHERE kind='bookmark'");}catch{/* ignore */}
+  try{
+   this.ctx.storage.sql.exec("DELETE FROM visa_tokens WHERE visa_id IN (SELECT id FROM console_visas WHERE role='owner_standard')");
+   this.ctx.storage.sql.exec("UPDATE console_visas SET status='revoked' WHERE role='owner_standard'");
+  }catch{/* ignore */}
  }
  async fetch(request:Request):Promise<Response> {
   const url=new URL(request.url);
@@ -1797,23 +1803,25 @@ export class WeixinAccount extends DurableObject<Env> {
   const remaining=Math.max(60,Math.floor((row.expires_at-now)/1000));
   return {valid:true,kind,ttlSeconds:remaining};
  }
- /** Resolves any Console cookie/key into a role-scoped AuthContext (Visa cookie OR legacy WeChat console_key). */
+ /** Resolves any Console cookie/key into a role-scoped AuthContext (strictly owner_master OR isolated family; legacy bookmarks rejected). */
  async resolveConsoleAuth(rawKey:string):Promise<AuthContext|null> {
   if(!rawKey)return null;
   const now=Date.now();
   const visaAuth=await validateVisaCookieToken(this.ctx.storage.sql,rawKey,now);
-  if(visaAuth)return visaAuth;
+  if(visaAuth){
+   if(visaAuth.role==='owner_standard')return null;
+   return visaAuth;
+  }
   const legacy=await this.getConsoleKeyMeta(rawKey);
-  if(!legacy.valid)return null;
-  const isMaster=legacy.kind==='session';
+  if(!legacy.valid||legacy.kind!=='session')return null;
   return {
    authenticated:true,
-   visaId:isMaster?'owner-wechat':'owner-legacy',
-   label:isMaster?'微信高权限会话':'旧版书签会话（受限）',
-   role:isMaster?'owner_master':'owner_standard',
+   visaId:'owner-wechat',
+   label:'微信高权限会话',
+   role:'owner_master',
    tenantId:'owner',
    guardrails:OWNER_DEFAULT_GUARDRAILS,
-   isMaster,
+   isMaster:true,
    isFamily:false,
    ttlSeconds:legacy.ttlSeconds,
   };
@@ -2825,7 +2833,7 @@ export class WeixinAccount extends DurableObject<Env> {
    }
    case 'mint_visa':{
     const roleRaw=typeof body.role==='string'?body.role.trim():'family';
-    const role:VisaRole=roleRaw==='owner_master'?'owner_master':roleRaw==='owner_standard'?'owner_standard':'family';
+    const role:VisaRole=roleRaw==='owner_master'?'owner_master':'family';
     const label=typeof body.label==='string'?body.label.trim():'';
     const ttlDays=typeof body.ttlDays==='number'?body.ttlDays:Number(body.ttlDays)||undefined;
     const gr=body.guardrails&&typeof body.guardrails==='object'?body.guardrails as Partial<VisaGuardrails>:undefined;
@@ -2853,7 +2861,7 @@ export class WeixinAccount extends DurableObject<Env> {
      const customLabel=typeof body.label==='string'&&body.label.trim()?body.label.trim():pending.device_label;
      visa=createVisaRecord(this.ctx.storage.sql,{role:'family',label:customLabel,now});
     }else{
-     const role:VisaRole=mode==='owner_standard'?'owner_standard':'owner_master';
+     const role:VisaRole='owner_master';
      const customLabel=typeof body.label==='string'&&body.label.trim()?body.label.trim():pending.device_label;
      visa=createVisaRecord(this.ctx.storage.sql,{role,label:customLabel,now});
     }

@@ -3179,8 +3179,7 @@ function openVisaCenterSheet() {
 
       const roleSel = document.createElement('select');
       for (const opt of [
-        { v: 'family', t: '👨‍👩‍👧 家人隔离签证（独立沙箱 + 动态切引擎 + 目录围栏）' },
-        { v: 'owner_standard', t: '🔑 主人自用受限签证（可用控制台，不可管理签证）' },
+        { v: 'family', t: '👨‍👩‍👧 家人隔离签证（独立私密空间 + 0主人隐私 + Mac空沙箱 + 目录围栏）' },
       ]) {
         const o = document.createElement('option');
         o.value = opt.v;
