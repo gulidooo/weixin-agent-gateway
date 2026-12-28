@@ -27,6 +27,8 @@ export interface WorkerEffortInfo {
 export interface WorkerWorkspaceInfo {
   name: string;
   label: string;
+  owners?: string[];
+  exclusive?: boolean;
 }
 
 export interface WorkerMeta {
@@ -60,7 +62,8 @@ export interface WsDispatchResult {
   label?: string;
   runtime?: string;
   tried: string[];
-  reason?: 'no_online_workers' | 'all_workers_failed';
+  reason?: 'no_online_workers' | 'all_workers_failed' | 'workspace_unavailable';
+  missingWorkspace?: string;
 }
 
 export interface WsPoolOptions {
@@ -826,24 +829,54 @@ export class WsWorkerPool {
     return merged;
   }
 
-  /** Aggregates dynamically reported workspaces from online workers (preferred worker first). */
+  /**
+   * Aggregates dynamically reported workspaces scoped to targetName's online worker pool
+   * (exact workerId, runtime pool, or all workspace-capable workers when targetName is empty/cloud).
+   * Annotates single-machine workspaces with `exclusive: true` and `owners: [label]` when >1 Mac is in the pool.
+   */
   getAvailableWorkspaces(targetName = '', now = Date.now()): WorkerWorkspaceInfo[] {
     const all = this.listWorkers(now).filter((w) => w.supportsWorkspace && w.workspaces && w.workspaces.length > 0);
     if (!all.length) return [];
     const normalized = targetName.trim().toLowerCase();
-    const preferred = normalized ? all.find((w) => w.workerId.toLowerCase() === normalized) : undefined;
-    const ordered = preferred ? [preferred, ...all.filter((w) => w !== preferred)] : all;
-    const merged: WorkerWorkspaceInfo[] = [];
-    const seen = new Set<string>();
-    for (const w of ordered) {
+    let pool: WorkerSummary[];
+    if (normalized) {
+      const exact = all.find((w) => w.workerId.toLowerCase() === normalized);
+      if (exact) {
+        pool = [exact];
+      } else {
+        const byRuntime = all.filter((w) => w.runtime.toLowerCase() === normalized);
+        pool = byRuntime.length > 0 ? byRuntime : all;
+      }
+    } else {
+      pool = all;
+    }
+
+    const byKey = new Map<string, { name: string; label: string; owners: string[] }>();
+    const order: string[] = [];
+    for (const w of pool) {
+      const ownerName = (w.label || w.workerId).trim();
       for (const ws of w.workspaces ?? []) {
         const key = ws.name.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        merged.push(ws);
+        const existing = byKey.get(key);
+        if (existing) {
+          if (!existing.owners.includes(ownerName)) existing.owners.push(ownerName);
+        } else {
+          byKey.set(key, { name: ws.name, label: ws.label, owners: [ownerName] });
+          order.push(key);
+        }
       }
     }
-    return merged;
+
+    const totalMachines = new Set(pool.map((w) => (w.label || w.workerId).trim())).size;
+    return order.map((key) => {
+      const item = byKey.get(key)!;
+      const exclusive = totalMachines > 1 && item.owners.length < totalMachines;
+      return {
+        name: item.name,
+        label: item.label,
+        ...(exclusive ? { exclusive: true, owners: item.owners } : {}),
+      };
+    });
   }
 
   /** Broadcasts a cancel signal for a sessionId to all online workers; returns how many sockets were notified. */
@@ -893,14 +926,34 @@ export class WsWorkerPool {
     excludeWorkerIds?: ReadonlySet<string>,
   ): Promise<WsDispatchResult> {
     const allCandidates = this.matchCandidates(targetName, now);
-    const candidates = excludeWorkerIds?.size
+    let candidates = excludeWorkerIds?.size
       ? allCandidates.filter((c) => !excludeWorkerIds.has(c.meta.workerId))
       : allCandidates;
     if (!candidates.length) {
       return { ok: false, tried: [], reason: 'no_online_workers' };
     }
 
+    // Workspace-aware affinity routing: when event.workspace is specified, only route to workers
+    // that actually possess that workspace (or legacy workers that haven't reported a workspace catalog).
+    const requestedWs = (event.workspace ?? '').trim();
+    const requestedWsLower = requestedWs.toLowerCase();
+    if (requestedWsLower) {
+      const anyReportedWs = candidates.some((c) => Array.isArray(c.meta.workspaces) && c.meta.workspaces.length > 0);
+      if (anyReportedWs) {
+        const affinity = candidates.filter((c) => {
+          const list = c.meta.workspaces;
+          if (!Array.isArray(list) || list.length === 0) return true;
+          return list.some((w) => w.name.toLowerCase() === requestedWsLower);
+        });
+        if (affinity.length === 0) {
+          return { ok: false, tried: [], reason: 'workspace_unavailable', missingWorkspace: requestedWs };
+        }
+        candidates = affinity;
+      }
+    }
+
     const tried: string[] = [];
+    let workspaceMismatchCount = 0;
     for (const { ws, meta } of candidates) {
       tried.push(meta.workerId);
       const deliveryId = crypto.randomUUID();
@@ -927,9 +980,17 @@ export class WsWorkerPool {
         };
       }
 
+      if (outcome.reason && outcome.reason.startsWith('workspace_not_found:')) {
+        workspaceMismatchCount++;
+      }
+
       if (outcome.reason === 'ack_timeout' || outcome.reason === 'send_error') {
         safeClose(ws, 4002, outcome.reason);
       }
+    }
+
+    if (requestedWs && workspaceMismatchCount > 0 && workspaceMismatchCount === tried.length) {
+      return { ok: false, tried, reason: 'workspace_unavailable', missingWorkspace: requestedWs };
     }
 
     return { ok: false, tried, reason: 'all_workers_failed' };

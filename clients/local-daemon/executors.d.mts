@@ -44,13 +44,26 @@ export interface InboundEventLike {
   createdAt?: string;
 }
 
-export function discoverLocalWorkspaces(defaultWorkdir: string, extraSpec?: string): WorkspaceEntry[];
+export interface DiscoverWorkspacesOptions {
+  excludeSpec?: string;
+  antigravityDbPath?: string;
+  includeAntigravity?: boolean;
+  maxEntries?: number;
+}
+
+export function discoverAntigravityRecentWorkspaces(dbPath?: string): Array<{ name: string; path: string }>;
+
+export function discoverLocalWorkspaces(
+  defaultWorkdir: string,
+  extraSpec?: string,
+  options?: DiscoverWorkspacesOptions,
+): WorkspaceEntry[];
 
 export function resolveWorkspaceDir(
   workspaceName: string | undefined,
   catalog: WorkspaceEntry[],
   defaultWorkdir: string,
-): { name: string; path: string };
+): { name: string; path: string; found: boolean };
 
 export function parseAgyModelsOutput(stdout: string): ModelEntry[];
 

@@ -358,6 +358,16 @@ export class WeixinAccount extends DurableObject<Env> {
      continue;
     }
 
+    if(wsRes.reason==='workspace_unavailable'){
+     const missingWs=wsRes.missingWorkspace||event.workspace||'';
+     const holdNow=Date.now();
+     const bodyStr=JSON.stringify(event);
+     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO grok_outbox (id,body,attempts,next,created,target,normalized) VALUES(?,?,1,?,?,?,?)',row.message_id,bodyStr,holdNow+60_000,holdNow,row.target,row.normalized);
+     this.recordGatewayEvent('warn','workspace_unavailable',`节点 ${failedWorkerId} 断开，且其他在线节点不含工作区「${missingWs}」，已暂存等待上线`,{messageId:row.message_id,target:row.target});
+     await this.sendOfflineNotice(b,row.message_id,`⚠️ 节点 ${failedWorkerId} 已断开，且其他在线 Mac 均不含工作区「${missingWs}」。任务已暂存等待该 Mac 恢复，也可发 /ws workspace 切默认工作区或 /route grok 转云端。`);
+     continue;
+    }
+
     // 2. Otherwise immediately fall back to cloud Grok so the user never waits for a sleeping Mac.
     const fallback=resolveWsOfflineFallback(this.env.WS_OFFLINE_FALLBACK,targets,defaultTarget,row.target);
     if(fallback){
@@ -756,7 +766,7 @@ export class WeixinAccount extends DurableObject<Env> {
          const harnessProfile=resolveHarnessProfile(activeSession.target,effectiveDefaultTarget,workers);
          const availableModels=this.wsPool().getAvailableModels(harnessProfile.runtime,now);
          const availableEfforts=this.wsPool().getAvailableEfforts(harnessProfile.runtime,now);
-         const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target,now);
+         const availableWorkspaces=this.wsPool().getAvailableWorkspaces(activeSession.target||effectiveDefaultTarget||'',now);
          const activeTask=this.wsPool().getActiveTask(activeSession.id,now);
          const replyText=executeGatewayCommand(cmd,{
           store:this.sessions(),
@@ -1017,6 +1027,18 @@ export class WeixinAccount extends DurableObject<Env> {
      this.recordMessageRoute(row.id,'local','');
      this.recordGatewayEvent('info','dispatch_ws',`已派发至本地节点 ${wsRes.label||wsRes.workerId}（路由 ${targetName}）`,{messageId:row.id,target:wsRes.workerId});
      await this.ctx.storage.put('lastWsDispatch',{at:new Date().toISOString(),messageId:row.id,target:targetName,workerId:wsRes.workerId??null,label:wsRes.label??null,runtime:wsRes.runtime??null,tried:wsRes.tried,fallback:false});
+     continue;
+    }
+    if(wsRes.reason==='workspace_unavailable'){
+     const missingWs=wsRes.missingWorkspace||normalizedEvent.workspace||'';
+     this.ctx.storage.sql.exec('UPDATE grok_outbox SET next=? WHERE id=?',Date.now()+backoffMs(row.attempts+1),row.id);
+     this.recordGatewayEvent('warn','workspace_unavailable',`当前在线节点均不含工作区「${missingWs}」，已暂存等待对应 Mac 上线`,{messageId:row.id,target:targetName});
+     if(row.attempts===0){
+      const active=await this.ctx.storage.get<Binding>('binding');
+      if(active?.generation===generation){
+       await this.sendOfflineNotice(active,row.id,`⚠️ 当前在线节点均不含工作区「${missingWs}」（对应 Mac 可能已离线/休眠）。任务已暂存等待上线，也可发 /ws workspace 切默认工作区或 /route grok 转云端。`);
+      }
+     }
      continue;
     }
    }
@@ -1976,7 +1998,7 @@ export class WeixinAccount extends DurableObject<Env> {
   const reportedModels=capabilities.supportsModel?this.wsPool().getAvailableModels(activeRuntime,now):[];
   const {topModels,allModels}=capabilities.supportsModel?buildOrderedModels(reportedModels,activeRuntime):{topModels:[],allModels:[]};
   const efforts=capabilities.supportsEffort?this.wsPool().getAvailableEfforts(activeRuntime,now):[];
-  const workspaces=capabilities.supportsWorkspace?this.wsPool().getAvailableWorkspaces(active.target,now):[];
+  const workspaces=capabilities.supportsWorkspace?this.wsPool().getAvailableWorkspaces(active.target||effectiveDefaultTarget||'',now):[];
   const eff=resolveEffectiveModelAndWorkspace(active,workers,allModels,workspaces);
   const effectiveEffort=active.effort||capabilities.defaultEffort||efforts[0]?.id||'';
   const activeRoute=(active.target||effectiveDefaultTarget||'grok').toLowerCase();
@@ -2325,6 +2347,11 @@ export class WeixinAccount extends DurableObject<Env> {
     const retryRuntime=this.inferRuntimeName(currentInf?.target||active.target||'agy',this.wsPool().listWorkers(now));
     const wsRes=await this.wsPool().dispatch(retryRuntime,event,now,excluded);
     if(!wsRes.ok||!wsRes.workerId){
+     if(wsRes.reason==='workspace_unavailable'){
+      const missingWs=wsRes.missingWorkspace||event.workspace||'';
+      this.recordGatewayEvent('warn','operator',`控制台换机失败：其他在线节点不含工作区「${missingWs}」`,{messageId:msgId});
+      throw new Error(`其他在线 Mac 均不含工作区「${missingWs}」，无法换机重试`);
+     }
      this.recordGatewayEvent('warn','operator','控制台换机重试失败：无其他就绪本地节点',{messageId:msgId});
      throw new Error('没有其他就绪的本地 Mac 可接单，可改点「立即转 Grok」');
     }

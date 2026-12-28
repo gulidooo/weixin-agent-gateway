@@ -2,7 +2,7 @@
 // 0ms-checked cross-device context injection, WeChat Markdown formatting, 3-layer secret redaction,
 // MCP fallback client, and state persistence for the Weixin Agent Gateway Mac daemon.
 // Zero external dependencies — requires Node.js >= 22.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,24 +67,127 @@ export class LocalStateStore {
   }
 }
 
+export const DEFAULT_WORKSPACE_EXCLUDES = ['baidu'];
+
+function parseWorkspaceExcludeSet(excludeSpec) {
+  const raw = excludeSpec === undefined ? DEFAULT_WORKSPACE_EXCLUDES.join(',') : String(excludeSpec ?? '');
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === 'none' || trimmed === 'off') return new Set();
+  return new Set(
+    trimmed
+      .split(/[,，;；\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+export function isWorkspaceExcluded(name, dirPath, excludeSet) {
+  if (!excludeSet || excludeSet.size === 0) return false;
+  const cleanName = String(name ?? '').trim().toLowerCase();
+  if (cleanName && excludeSet.has(cleanName)) return true;
+  if (dirPath) {
+    const segs = path.resolve(dirPath).split(path.sep).map((s) => s.toLowerCase()).filter(Boolean);
+    for (const seg of segs) {
+      if (excludeSet.has(seg)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Reads recently opened Antigravity project directories from local read-only SQLite metadata.
+ * Fails open to [] when Antigravity is not installed or sqlite3 is unavailable.
+ */
+export function discoverAntigravityRecentWorkspaces(dbPath) {
+  const targetDb = dbPath ?? path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
+  if (!targetDb || !existsSync(targetDb)) return [];
+  let stdout = '';
+  const sql =
+    "SELECT workspace_uris FROM conversation_summaries WHERE workspace_uris <> '' GROUP BY workspace_uris ORDER BY MAX(last_modified_time) DESC LIMIT 20;";
+  try {
+    stdout = execFileSync('/usr/bin/sqlite3', ['-readonly', targetDb, sql], {
+      timeout: 1500,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    try {
+      stdout = execFileSync('sqlite3', ['-readonly', targetDb, sql], {
+        timeout: 1500,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  const homeResolved = path.resolve(os.homedir());
+  const out = [];
+  const seenPaths = new Set();
+  for (const rawLine of String(stdout || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('[')) continue;
+    let uris;
+    try {
+      uris = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(uris)) continue;
+    for (const uri of uris) {
+      if (typeof uri !== 'string' || !uri.startsWith('file://')) continue;
+      let fsPath = '';
+      try {
+        fsPath = decodeURIComponent(uri.slice('file://'.length));
+      } catch {
+        continue;
+      }
+      if (!fsPath) continue;
+      const resolved = path.resolve(fsPath);
+      if (resolved === homeResolved || resolved === path.sep) continue;
+      if (seenPaths.has(resolved)) continue;
+      try {
+        if (!existsSync(resolved) || !statSync(resolved).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      seenPaths.add(resolved);
+      const name = path.basename(resolved);
+      if (name && !name.startsWith('.')) {
+        out.push({ name, path: resolved });
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Discovers allowed local workspaces (strict whitelist — prevents path traversal from WeChat).
- * Includes default workdir, iNote vault if present, optional env WORKSPACES overrides, and top git repos.
+ * Priority: default workdir -> iNote vault -> manual WORKSPACES -> Antigravity recent projects
+ * -> top-level AGENTS.md/.agents projects -> top-level git repos, while strictly applying exclude list (default: baidu).
  */
-export function discoverLocalWorkspaces(defaultWorkdir, extraSpec = '') {
+export function discoverLocalWorkspaces(defaultWorkdir, extraSpec = '', options = {}) {
+  const maxEntries = Number.isFinite(options.maxEntries) ? Math.max(4, Math.min(25, Math.trunc(options.maxEntries))) : 20;
+  const excludeSet = parseWorkspaceExcludeSet(options.excludeSpec);
+  const includeAntigravity = options.includeAntigravity !== false;
   const catalog = [];
   const seen = new Set();
-  const add = (name, label, dirPath) => {
+  const seenPaths = new Set();
+  const add = (name, label, dirPath, bypassExclude = false) => {
     const cleanName = String(name ?? '').trim();
     if (!cleanName || !dirPath || !existsSync(dirPath)) return;
+    const resolved = path.resolve(dirPath);
+    if (!bypassExclude && isWorkspaceExcluded(cleanName, resolved, excludeSet)) return;
     const key = cleanName.toLowerCase();
-    if (seen.has(key)) return;
+    if (seen.has(key) || seenPaths.has(resolved)) return;
     seen.add(key);
-    catalog.push({ name: cleanName, label: label || cleanName, path: path.resolve(dirPath) });
+    seenPaths.add(resolved);
+    catalog.push({ name: cleanName, label: label || cleanName, path: resolved });
   };
 
   const rootName = path.basename(path.resolve(defaultWorkdir)) || 'workspace';
-  add(rootName, '默认总工作区', defaultWorkdir);
+  add(rootName, '默认总工作区', defaultWorkdir, true);
 
   // Auto-include iNote Obsidian vault if present on this Mac
   const inotePath = path.join(
@@ -111,21 +214,37 @@ export function discoverLocalWorkspaces(defaultWorkdir, extraSpec = '') {
     }
   }
 
-  // Scan top-level git repos inside defaultWorkdir (capped at 15 total entries for clean mobile UI)
+  // Auto-sync recently opened Antigravity projects (filtered by excludeSet so e.g. baidu is never exposed)
+  if (includeAntigravity && catalog.length < maxEntries) {
+    const agyProjects = discoverAntigravityRecentWorkspaces(options.antigravityDbPath);
+    for (const proj of agyProjects) {
+      if (catalog.length >= maxEntries) break;
+      add(proj.name, proj.name, proj.path);
+    }
+  }
+
+  // Scan top-level projects inside defaultWorkdir: agent workspaces (AGENTS.md / .agents) first, then git repos
   try {
     const entries = readdirSync(defaultWorkdir).sort((a, b) => a.localeCompare(b));
+    const agentDirs = [];
+    const gitDirs = [];
     for (const entry of entries) {
-      if (catalog.length >= 15) break;
       if (entry.startsWith('.')) continue;
       const full = path.join(defaultWorkdir, entry);
       try {
         if (!statSync(full).isDirectory()) continue;
-        if (existsSync(path.join(full, '.git'))) {
-          add(entry, entry, full);
+        if (existsSync(path.join(full, 'AGENTS.md')) || existsSync(path.join(full, '.agents'))) {
+          agentDirs.push({ entry, full });
+        } else if (existsSync(path.join(full, '.git'))) {
+          gitDirs.push({ entry, full });
         }
       } catch {
         // skip unreadable entry
       }
+    }
+    for (const { entry, full } of [...agentDirs, ...gitDirs]) {
+      if (catalog.length >= maxEntries) break;
+      add(entry, entry, full);
     }
   } catch {
     // ignore
@@ -138,13 +257,13 @@ export function resolveWorkspaceDir(workspaceName, catalog, defaultWorkdir) {
   const defaultName = catalog[0]?.name || path.basename(path.resolve(defaultWorkdir)) || 'workspace';
   const requested = String(workspaceName ?? '').trim();
   if (!requested) {
-    return { name: defaultName, path: path.resolve(defaultWorkdir) };
+    return { name: defaultName, path: path.resolve(defaultWorkdir), found: true };
   }
   const hit = catalog.find((w) => w.name.toLowerCase() === requested.toLowerCase());
   if (hit) {
-    return { name: hit.name, path: hit.path };
+    return { name: hit.name, path: hit.path, found: true };
   }
-  return { name: defaultName, path: path.resolve(defaultWorkdir) };
+  return { name: defaultName, path: path.resolve(defaultWorkdir), found: false };
 }
 
 /**
