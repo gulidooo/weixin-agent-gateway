@@ -2198,9 +2198,14 @@ function renderState(s) {
       b.type = 'button';
       b.className = 'chip' + (w.name === s.effectiveWorkspace ? ' active' : '');
       b.textContent = w.name;
-      if (w.label && w.label !== w.name) {
+      const subParts = [];
+      if (w.label && w.label !== w.name) subParts.push(w.label);
+      if (w.exclusive && Array.isArray(w.owners) && w.owners.length > 0) {
+        subParts.push('仅 ' + w.owners.join(' / '));
+      }
+      if (subParts.length > 0) {
         const sm = document.createElement('small');
-        sm.textContent = w.label;
+        sm.textContent = subParts.join(' · ');
         b.appendChild(sm);
       }
       b.addEventListener('click', () => runAction('workspace', { workspace: w.name }));

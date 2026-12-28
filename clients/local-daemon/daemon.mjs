@@ -75,6 +75,8 @@ function loadConfig() {
     priority,
     workdir: process.env.WORKDIR || process.cwd(),
     workspacesSpec: (process.env.WORKSPACES || '').trim(),
+    workspaceExclude: process.env.WORKSPACE_EXCLUDE,
+    workspaceRefreshMs: Math.max(30_000, Number(process.env.WORKSPACE_REFRESH_MS || 300_000)),
     agyBin: process.env.AGY_BIN || 'agy',
     agyModel: (process.env.AGY_MODEL || '').trim(),
     agyMode: (process.env.AGY_MODE || 'auto').trim(),
@@ -129,7 +131,11 @@ async function main() {
   let lastWatchdogTick = Date.now();
 
   const harness = getHarnessAdapter(config.runtime);
-  let workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
+  const scanWorkspaces = () =>
+    discoverLocalWorkspaces(config.workdir, config.workspacesSpec, {
+      excludeSpec: config.workspaceExclude,
+    });
+  let workspaceCatalog = scanWorkspaces();
   let capabilities = {
     ready: !harness.probesReadiness,
     reason: harness.probesReadiness ? '启动探活中...' : '',
@@ -179,7 +185,7 @@ async function main() {
   };
 
   const refreshReadiness = async () => {
-    workspaceCatalog = discoverLocalWorkspaces(config.workdir, config.workspacesSpec);
+    workspaceCatalog = scanWorkspaces();
     const wsSummaries = workspaceCatalog.map((w) => ({ name: w.name, label: w.label }));
 
     if (!harness.probesReadiness) {
@@ -227,6 +233,21 @@ async function main() {
     void refreshReadiness();
   }, config.readinessRefreshMs);
   readinessTimer.unref();
+
+  // Lightweight periodic local workspace sync (picks up newly opened Antigravity projects automatically)
+  const workspaceTimer = setInterval(() => {
+    const nextCatalog = scanWorkspaces();
+    const nextSummaries = nextCatalog.map((w) => ({ name: w.name, label: w.label }));
+    const prevKey = JSON.stringify(capabilities.workspaces || []);
+    const nextKey = JSON.stringify(nextSummaries);
+    workspaceCatalog = nextCatalog;
+    if (prevKey !== nextKey) {
+      capabilities = { ...capabilities, workspaces: nextSummaries };
+      log('INFO', 'Local workspace catalog changed, publishing update', { count: nextSummaries.length });
+      publishCapabilities();
+    }
+  }, config.workspaceRefreshMs);
+  workspaceTimer.unref();
 
   let lastDarkWakeCheckAt = 0;
   let lastDarkWakeResult = false;
@@ -386,6 +407,25 @@ async function main() {
       });
       sendFrame({ type: 'nack', deliveryId, messageId, reason: capabilities.reason || 'not_ready' });
       return;
+    }
+
+    // Strict workspace affinity check: never silently fall back to root workdir if an explicit workspace is missing on this Mac.
+    const requestedWs = typeof event?.workspace === 'string' ? event.workspace.trim() : '';
+    if (requestedWs) {
+      let checkWs = resolveWorkspaceDir(requestedWs, workspaceCatalog, config.workdir);
+      if (!checkWs.found) {
+        // Re-scan once in case the directory was just created or opened in Antigravity
+        workspaceCatalog = scanWorkspaces();
+        checkWs = resolveWorkspaceDir(requestedWs, workspaceCatalog, config.workdir);
+      }
+      if (!checkWs.found) {
+        log('WARN', 'Rejecting dispatch because requested workspace does not exist on this Mac', {
+          messageId,
+          workspace: requestedWs,
+        });
+        sendFrame({ type: 'nack', deliveryId, messageId, reason: `workspace_not_found:${requestedWs}` });
+        return;
+      }
     }
 
     // Immediate ack so the Durable Object knows this Mac accepted the job.

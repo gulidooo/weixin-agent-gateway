@@ -313,11 +313,34 @@ test('formatForWeChat cleans Markdown noise and appendSourceFooter adds compact 
   assert.match(withFooter, /— Daniels-MacBook-Pro-14 · neon-high · weixin-agent-gateway$/);
 });
 
-test('discoverLocalWorkspaces & resolveWorkspaceDir enforce strict whitelist against traversal', () => {
-  const catalog = discoverLocalWorkspaces(process.cwd());
-  assert.ok(catalog.length >= 1);
-  const traversal = resolveWorkspaceDir('../../etc', catalog, process.cwd());
-  assert.equal(traversal.path, path.resolve(process.cwd()));
+test('discoverLocalWorkspaces & resolveWorkspaceDir enforce strict whitelist, exclude baidu, and detect AGENTS.md projects', () => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'wx-ws-discover-'));
+  try {
+    const videoDir = path.join(tmpRoot, 'ai-video-studio');
+    const baiduDir = path.join(tmpRoot, 'baidu');
+    const gitDir = path.join(tmpRoot, 'my-tool');
+    mkdirSync(videoDir, { recursive: true });
+    mkdirSync(baiduDir, { recursive: true });
+    mkdirSync(path.join(gitDir, '.git'), { recursive: true });
+    writeFileSync(path.join(videoDir, 'AGENTS.md'), '# video studio\n');
+    writeFileSync(path.join(baiduDir, 'AGENTS.md'), '# company\n');
+
+    const catalog = discoverLocalWorkspaces(tmpRoot, '', { includeAntigravity: false });
+    const names = catalog.map((c) => c.name);
+    assert.ok(names.includes('ai-video-studio'), 'AGENTS.md project without .git must be discovered');
+    assert.ok(names.includes('my-tool'), '.git repo must be discovered');
+    assert.ok(!names.includes('baidu'), 'baidu must be excluded by default');
+
+    const found = resolveWorkspaceDir('ai-video-studio', catalog, tmpRoot);
+    assert.equal(found.found, true);
+    assert.equal(found.path, path.resolve(videoDir));
+
+    const traversal = resolveWorkspaceDir('../../etc', catalog, tmpRoot);
+    assert.equal(traversal.found, false);
+    assert.equal(traversal.path, path.resolve(tmpRoot));
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test('isAutoSessionName, extractAndStripTitle, and buildAgentPrompt auto-naming behavior', () => {

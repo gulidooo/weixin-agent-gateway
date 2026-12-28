@@ -722,3 +722,114 @@ test('native WeChat typing indicator suppresses text ack, /ps reads live WS stat
     await mf.dispose();
   }
 });
+
+test('workspace-aware affinity routing picks the Mac owning the workspace and holds safely when that Mac is offline', { timeout: 20000 }, async () => {
+  let nextMsgs: unknown[] = [];
+  const grokHooks: string[] = [];
+  const wechatSent: string[] = [];
+
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: await fixtureBundle,
+      compatibilityDate: '2026-10-30',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: {
+        GROK_DEBOUNCE_MS: '0',
+        GROK_WEBHOOK_URL: GROK_HOOK,
+        GROK_WEBHOOK_SECRET: GROK_SECRET,
+      },
+      durableObjects: { ACCOUNTS: { className: 'TestAccount', useSQLite: true } },
+      outboundService: async (request) => {
+        const url = new URL(request.url);
+        if (url.hostname === 'grok.example.test') {
+          grokHooks.push(await request.text());
+          return new Response('ok');
+        }
+        if (url.pathname.endsWith('/getupdates')) {
+          const msgs = nextMsgs;
+          nextMsgs = [];
+          return Response.json({ msgs, get_updates_buf: 'cursor-ws-aff' });
+        }
+        if (url.pathname.endsWith('/sendmessage')) {
+          const body = (await request.json()) as any;
+          wechatSent.push(body?.msg?.item_list?.[0]?.text_item?.text ?? '');
+          return Response.json({ ret: 0 });
+        }
+        if (url.pathname.endsWith('/getconfig')) return Response.json({ ret: 0, typing_ticket: 'tk-aff' });
+        if (url.pathname.endsWith('/sendtyping')) return Response.json({ ret: 0 });
+        throw new Error('Unexpected outbound: ' + request.url);
+      },
+    }),
+  );
+
+  const call = async (path: string) => {
+    const r = await mf.dispatchFetch('https://fixture.test' + path);
+    return { status: r.status, data: (await r.json()) as any };
+  };
+
+  try {
+    await call('/seed');
+    // Mac A (priority 100) has workspace + ai-video-studio; Mac B (priority 50) has workspace + sony-tv-agent
+    const macA = await connectWorker(mf, {
+      headers: {
+        'X-Worker-Id': 'mac-a-agy',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Label': 'Mac-A',
+        'X-Worker-Priority': '100',
+      },
+    });
+    const macB = await connectWorker(mf, {
+      headers: {
+        'X-Worker-Id': 'mac-b-agy',
+        'X-Worker-Runtime': 'agy',
+        'X-Worker-Label': 'Mac-B',
+        'X-Worker-Priority': '50',
+      },
+    });
+    macA.send({
+      type: 'capabilities',
+      ready: true,
+      supportsWorkspace: true,
+      workspaces: [
+        { name: 'workspace', label: '默认总工作区' },
+        { name: 'ai-video-studio', label: 'ai-video-studio' },
+      ],
+    });
+    macB.send({
+      type: 'capabilities',
+      ready: true,
+      supportsWorkspace: true,
+      workspaces: [
+        { name: 'workspace', label: '默认总工作区' },
+        { name: 'sony-tv-agent', label: 'sony-tv-agent' },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Switch session to agy pool and select Mac-B-only workspace 'sony-tv-agent'
+    nextMsgs = [textMsg('cmd-r', '/route agy'), textMsg('cmd-w', '/ws sony-tv-agent')];
+    await call('/poll');
+
+    // Even though Mac A has higher priority (100 > 50), message MUST route directly to Mac B!
+    nextMsgs = [textMsg('m-aff-1', '打开客厅电视')];
+    await call('/poll');
+    const deliveredB = await macB.waitFor((m) => m.type === 'dispatch' && m.event.messageId === 'm-aff-1');
+    assert.equal(deliveredB.event.workspace, 'sony-tv-agent');
+    assert.equal(macA.received.some((m) => m.type === 'dispatch' && m.event?.messageId === 'm-aff-1'), false);
+
+    // Now Mac B disconnects while workspace is still sony-tv-agent -> MUST NOT silently run on Mac A or fall back to Grok!
+    macB.close();
+    await new Promise((r) => setTimeout(r, 80));
+    nextMsgs = [textMsg('m-aff-2', '调大电视音量')];
+    await call('/poll');
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(macA.received.some((m) => m.type === 'dispatch' && m.event?.messageId === 'm-aff-2'), false);
+    assert.equal(grokHooks.length, 0);
+    assert.ok(wechatSent.some((t) => t.includes('sony-tv-agent') && t.includes('暂存')));
+
+    macA.close();
+  } finally {
+    await mf.dispose();
+  }
+});
